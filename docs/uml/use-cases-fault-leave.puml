@@ -1,0 +1,31 @@
+@startuml use-cases-fault-leave
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam nodesep 36
+skinparam ranksep 48
+left to right direction
+title 故障与请假
+actor "本实验室成员（含负责人）" as M
+actor "本实验室负责人" as L
+rectangle "校园科研实验室安全与设备预约管理平台" {
+  usecase "UC-18 报告设备故障" as u18
+  usecase "UC-18 确认故障 / 误报" as u18b
+  usecase "UC-19 恢复或报废" as u19
+  usecase "UC-22 提交请假" as u22
+  usecase "UC-22 审批请假" as u22b
+  usecase "UC-23 撤回 / 取消 / 提前结束" as u23
+}
+M -- u18
+L -- u18b
+L -- u19
+M -- u22
+L -- u22b
+M -- u23
+@enduml

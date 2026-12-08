@@ -1,0 +1,38 @@
+@startuml misuse-injection
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam nodesep 36
+skinparam ranksep 48
+left to right direction
+title 注入与请求伪造防护
+actor "攻击者" as X07
+actor "成员 / 负责人" as X08
+actor "攻击者" as X09
+rectangle "平台安全边界" {
+  usecase "MU-07\n数据库注入" as M07 <<misuse>> #FBECEF
+  usecase "UC-01 登录" as T07
+  usecase "SEC-REQ-12\nORM / 参数化查询" as C07 <<security>> #E7F3EC
+  usecase "MU-08\n公告或备注注入脚本" as M08 <<misuse>> #FBECEF
+  usecase "UC-20 公告管理" as T08
+  usecase "SEC-REQ-13\n服务端输入校验；\n安全输出" as C08 <<security>> #E7F3EC
+  usecase "MU-09\n伪造状态变更请求" as M09 <<misuse>> #FBECEF
+  usecase "UC-14 审批预约" as T09
+  usecase "SEC-REQ-14\nCSRF 校验" as C09 <<security>> #E7F3EC
+}
+X07 -- M07
+M07 ..> T07 : <<threatens>>
+C07 ..> M07 : <<mitigates>>
+X08 -- M08
+M08 ..> T08 : <<threatens>>
+C08 ..> M08 : <<mitigates>>
+X09 -- M09
+M09 ..> T09 : <<threatens>>
+C09 ..> M09 : <<mitigates>>
+@enduml
