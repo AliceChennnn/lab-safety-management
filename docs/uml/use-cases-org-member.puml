@@ -1,0 +1,40 @@
+@startuml use-cases-org-member
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam nodesep 36
+skinparam ranksep 48
+left to right direction
+title 成员关系、公告通知与审计
+actor "有效注册用户" as R
+actor "本实验室成员（含负责人）" as M
+actor "本实验室负责人" as L
+actor "平台管理员" as A
+rectangle "校园科研实验室安全与设备预约管理平台" {
+  usecase "UC-04 申请加入" as u04
+  usecase "UC-04 加入审批 / 移除" as u04b
+  usecase "UC-04 退出实验室" as u04c
+  usecase "UC-07 查询授权信息 / 本人历史" as u07
+  usecase "UC-20 管理全局公告" as u20
+  usecase "UC-20 管理本地公告" as u20b
+  usecase "UC-20 查看授权公告" as u20c
+  usecase "UC-21 查看本人通知 / 已读" as u21
+  usecase "UC-24 查询授权审计" as u24
+}
+R -- u04
+M -- u04c
+R -- u07
+R -- u20c
+R -- u21
+L -- u04b
+A -- u20
+L -- u20b
+A -- u24
+L -- u24
+@enduml

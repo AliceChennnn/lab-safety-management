@@ -1,0 +1,40 @@
+@startuml use-cases-equipment
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam activityBackgroundColor #F1F5F9
+skinparam activityBorderColor #475569
+skinparam activityDiamondBackgroundColor #FFFFFF
+skinparam activityDiamondBorderColor #475569
+
+left to right direction
+title 设备与资格
+actor "本实验室成员（含负责人）" as M
+actor "本实验室负责人" as L
+rectangle "校园科研实验室安全与设备预约管理平台" {
+  usecase "UC-08 分类 / 添加 / 普通编辑" as u08
+  usecase "UC-09 变更 / 审批安全策略" as u09
+  usecase "UC-10 归档设备" as u10
+  usecase "UC-11 申请资格" as u11
+  usecase "UC-11 授予 / 重新授予 / 审批" as u11b
+  usecase "UC-12 撤销资格" as u12
+  usecase "校验当前授权及职责分离" as auth
+  usecase "记录关键操作审计" as audit
+}
+L -- u08
+L -- u09
+L -- u10
+M -- u11
+L -- u11b
+L -- u12
+u09 ..> auth : <<include>>
+u09 ..> audit : <<include>>
+u11b ..> auth : <<include>>
+u11b ..> audit : <<include>>
+@enduml

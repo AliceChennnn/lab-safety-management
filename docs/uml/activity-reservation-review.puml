@@ -1,0 +1,51 @@
+@startuml activity-reservation-review
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam activityBackgroundColor #F1F5F9
+skinparam activityBorderColor #475569
+skinparam activityDiamondBackgroundColor #FFFFFF
+skinparam activityDiamondBorderColor #475569
+title 人工审批（UC-14）
+start
+:负责人提交待审核预约的审批决定;
+:校验请求、当前审批身份、职责分离、
+PENDING 状态及未到预约开始时间;
+if (初次审批校验通过？) then (是)
+  :事务内重验当前审批权、职责分离、
+预约状态及审批期限;
+  if (重验通过？) then (是)
+    if (审批决定为同意？) then (同意)
+      :重验申请人身份、资格、请假、
+设备健康与开放、有效预约冲突;
+      if (批准条件满足？) then (是)
+        :准备 APPROVED；原子防重叠;
+      else (否)
+        :终止事务；拒绝本次批准；
+重要失败独立审计;
+        stop
+      endif
+    else (驳回)
+      :准备 REJECTED;
+    endif
+    :合法状态变更及成功审计一起提交;
+    if (原子提交成功？) then (是)
+      :返回实际审批结果；通知申请人;
+      stop
+    else (否)
+      :回滚事务;
+    endif
+  else (否)
+    :终止事务；不产生审批结果;
+  endif
+else (否)
+endif
+:明确拒绝或失败；重要失败独立审计;
+stop
+@enduml

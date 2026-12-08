@@ -1,0 +1,38 @@
+@startuml misuse-auth
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam nodesep 36
+skinparam ranksep 48
+left to right direction
+title 认证与对象级访问安全
+actor "未认证访问者" as X01
+actor "攻击者" as X02
+actor "普通成员 / 失权用户" as X03
+rectangle "平台安全边界" {
+  usecase "MU-01\n猜测密码 / 账号枚举" as M01 <<misuse>> #FBECEF
+  usecase "UC-01 登录" as T01
+  usecase "SEC-REQ-01 / 02\nPBKDF2；\n5次失败锁定；\n统一提示" as C01 <<security>> #E7F3EC
+  usecase "MU-02\n会话固定 / 旧会话复用" as M02 <<misuse>> #FBECEF
+  usecase "UC-01 会话管理" as T02
+  usecase "SEC-REQ-03 / 19\n更新 Session ID；\n超时及旧会话失效" as C02 <<security>> #E7F3EC
+  usecase "MU-03\n跨实验室 / 篡改ID / 失权复用" as M03 <<misuse>> #FBECEF
+  usecase "UC-07 查询授权信息" as T03
+  usecase "SEC-REQ-04 / 05 / 15\n当前权限与对象范围；\n历史字段最小化" as C03 <<security>> #E7F3EC
+}
+X01 -- M01
+M01 ..> T01 : <<threatens>>
+C01 ..> M01 : <<mitigates>>
+X02 -- M02
+M02 ..> T02 : <<threatens>>
+C02 ..> M02 : <<mitigates>>
+X03 -- M03
+M03 ..> T03 : <<threatens>>
+C03 ..> M03 : <<mitigates>>
+@enduml

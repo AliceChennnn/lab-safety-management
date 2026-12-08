@@ -1,0 +1,38 @@
+@startuml misuse-authz
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam nodesep 36
+skinparam ranksep 48
+left to right direction
+title 审批、动态授权与并发安全
+actor "普通成员 / 负责人" as X04
+actor "成员" as X05
+actor "成员 / 负责人" as X06
+rectangle "平台安全边界" {
+  usecase "MU-04\n越级审批 / 自批 / 篡改策略" as M04 <<misuse>> #FBECEF
+  usecase "UC-09 安全策略变更" as T04
+  usecase "SEC-REQ-06 / 07 / 20\nRBAC；\n职责分离；\n限定字段及状态" as C04 <<security>> #E7F3EC
+  usecase "MU-05\n绕过资格 / 请假 / 过期限制" as M05 <<misuse>> #FBECEF
+  usecase "UC-15 开始使用" as T05
+  usecase "SEC-REQ-08\n每阶段重验当前授权和时间条件" as C05 <<security>> #E7F3EC
+  usecase "MU-06\n并发重复预约 / 占用 / 请假绕过" as M06 <<misuse>> #FBECEF
+  usecase "UC-13 提交预约" as T06
+  usecase "SEC-REQ-09 / 10 / 11\n预约互斥；\n实际占用唯一；\n请假一致性" as C06 <<security>> #E7F3EC
+}
+X04 -- M04
+M04 ..> T04 : <<threatens>>
+C04 ..> M04 : <<mitigates>>
+X05 -- M05
+M05 ..> T05 : <<threatens>>
+C05 ..> M05 : <<mitigates>>
+X06 -- M06
+M06 ..> T06 : <<threatens>>
+C06 ..> M06 : <<mitigates>>
+@enduml

@@ -1,0 +1,38 @@
+@startuml misuse-data-audit
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam defaultFontColor #17212B
+skinparam ArrowColor #334155
+skinparam usecaseBackgroundColor #F1F5F9
+skinparam usecaseBorderColor #475569
+skinparam actorBorderColor #334155
+skinparam nodesep 36
+skinparam ranksep 48
+left to right direction
+title 配置、审计与故障安全
+actor "攻击者" as X10
+actor "成员 / 负责人 / 管理员" as X11
+actor "成员" as X12
+rectangle "平台安全边界" {
+  usecase "MU-10\n凭证泄露 / 不安全部署" as M10 <<misuse>> #FBECEF
+  usecase "UC-01 认证与会话" as T10
+  usecase "SEC-REQ-16 / 22\n配置隔离；\nHTTPS；\n关闭 DEBUG" as C10 <<security>> #E7F3EC
+  usecase "MU-11\n否认操作 / 篡改日志 / 伪造成功" as M11 <<misuse>> #FBECEF
+  usecase "UC-24 审计追溯" as T11
+  usecase "SEC-REQ-17 / 18 / 21 / 24\n结构化审计；\n访问保护；\n事务与通知一致" as C11 <<security>> #E7F3EC
+  usecase "MU-12\n故障停用绕过 / 重复报告" as M12 <<misuse>> #FBECEF
+  usecase "UC-18 故障处理" as T12
+  usecase "SEC-REQ-23\n停用约束；\n开放故障事件唯一" as C12 <<security>> #E7F3EC
+}
+X10 -- M10
+M10 ..> T10 : <<threatens>>
+C10 ..> M10 : <<mitigates>>
+X11 -- M11
+M11 ..> T11 : <<threatens>>
+C11 ..> M11 : <<mitigates>>
+X12 -- M12
+M12 ..> T12 : <<threatens>>
+C12 ..> M12 : <<mitigates>>
+@enduml
