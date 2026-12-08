@@ -1,0 +1,50 @@
+@startuml seq-login
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam componentStyle rectangle
+title SD-06 登录认证时序（UC-01）
+actor Browser as B
+participant "CSRF Middleware" as M
+participant "Login View" as V
+participant "Auth Service" as A
+participant "DB Session" as S
+participant "Audit Service" as L
+database MySQL as D
+B -> M : POST 口令 + CSRF token
+alt CSRF 无效
+ M --> B : 403
+else CSRF 通过
+ M -> V : 登录请求
+ V -> A : 校验字段 / 入口账号类型
+ A -> D : ORM 参数化查询；账号行锁
+ A -> A : PBKDF2 比对 / 模拟哈希\n检查当前锁定、有效性和类型
+ alt 认证失败
+  A -> D : 更新适用失败次数 / 锁定；提交
+  A -> L : 失败事件独立尽力写入
+  L -> D : 安全审计
+  A --> V : 统一失败
+  V --> B : 通用登录失败提示
+ else 认证通过
+  A -> D : 成功计数清零
+  A -> S : login() 轮换 Session ID\n版本和 last_activity_at
+  S -> D : 受控显式持久化
+  A -> L : 成功审计（同事务）
+  L -> D : 写成功事件
+  alt 持久化与提交成功
+   A -> D : COMMIT
+   A --> V : 服务端 Session 已建立
+   V --> B : 成功响应 / 新 Cookie
+  else 保存或事务失败
+   A -> D : ROLLBACK
+   A --> V : 失败，不建立有效会话
+   V --> B : 通用失败
+  end
+ end
+end
+note over A,S
+User 锁协调认证/注销及关键写事务
+不在响应阶段复活已撤销会话
+具体 Session 后端待专项验证
+end note
+@enduml

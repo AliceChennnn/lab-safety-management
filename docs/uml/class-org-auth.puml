@@ -1,0 +1,94 @@
+@startuml class-org-auth
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontSize 13
+hide empty methods
+
+title class-org-auth
+class User {
+  id : PK
+  username : Char(150)
+  password : Char(128)
+  account_type : Char(16)
+  is_active : Boolean
+  locked_until : DateTime
+  session_version : PositiveBigInteger
+}
+class Lab {
+  id : PK
+  name : Char(100)
+  status : Char(16)
+  created_by : FK
+}
+class LabMembership {
+  id : PK
+  user : FK
+  lab : FK
+  role : Char(16)
+  status : Char(16)
+  active_marker : PositiveSmallInteger
+  ended_at : DateTime
+}
+class LabCreationRequest {
+  id : PK
+  applicant : FK
+  status : Char(16)
+  reviewed_by : FK
+  created_lab : OneToOne
+}
+class LabJoinRequest {
+  id : PK
+  applicant : FK
+  lab : FK
+  status : Char(16)
+  reviewed_by : FK
+  created_membership : OneToOne
+}
+User "1" -- "0..*" LabMembership
+Lab "1" -- "0..*" LabMembership
+User "1" -- "0..*" LabCreationRequest : applicant
+LabCreationRequest "0..1" -- "0..1" Lab : result
+User "1" -- "0..*" LabJoinRequest : applicant
+Lab "1" -- "0..*" LabJoinRequest
+LabJoinRequest "0..1" -- "0..1" LabMembership : result
+note bottom of LabMembership
+UNIQUE(user,lab,active_marker)
+ACTIVE => marker=1 非NULL
+管理账号禁止建立成员关系
+end note
+enum UserAccountType {
+  BUSINESS
+  ADMIN
+}
+User ..> UserAccountType
+enum LabStatus {
+  ACTIVE
+  ARCHIVED
+}
+Lab ..> LabStatus
+enum LabMembershipRole {
+  MEMBER
+  LEADER
+}
+LabMembership ..> LabMembershipRole
+enum LabMembershipStatus {
+  ACTIVE
+  ENDED
+}
+LabMembership ..> LabMembershipStatus
+enum LabCreationRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  INVALIDATED
+}
+LabCreationRequest ..> LabCreationRequestStatus
+enum LabJoinRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  INVALIDATED
+}
+LabJoinRequest ..> LabJoinRequestStatus
+@enduml

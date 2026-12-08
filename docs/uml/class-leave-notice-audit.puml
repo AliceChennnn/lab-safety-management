@@ -1,0 +1,94 @@
+@startuml class-leave-notice-audit
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontSize 13
+hide empty methods
+
+title class-leave-notice-audit
+class LeaveRequest {
+  id : PK
+  membership : FK
+  start_at : DateTime
+  end_at : DateTime
+  effective_end_at : DateTime
+  status : Char(16)
+  reviewed_by : FK
+}
+class Announcement {
+  id : PK
+  lab : FK
+  source : Char(16)
+  status : Char(16)
+  published_by : FK
+  updated_by : FK
+  withdrawn_by : FK
+  event_key : Char(191)
+}
+class AnnouncementRevision {
+  id : PK
+  announcement : FK
+  revision_no : PositiveInteger
+  created_by : FK
+}
+class Notification {
+  id : PK
+  recipient : FK
+  lab : FK
+  event_key : Char(191)
+  target_type : Char(32)
+  read_at : DateTime
+}
+class AuditLog {
+  id : PK
+  event_id : UUID
+  actor : FK
+  scope : Char(16)
+  lab : FK
+  target_type : Char(32)
+  result : Char(16)
+}
+class Lab <<reference>>
+class LabMembership <<reference>>
+class User <<reference>>
+LabMembership "1" -- "0..*" LeaveRequest
+Lab "0..1" -- "0..*" Announcement
+Announcement "1" -- "1..*" AnnouncementRevision
+User "1" -- "0..*" Notification : recipient
+Lab "0..1" -- "0..*" Notification
+User "0..1" -- "0..*" AuditLog : actor
+Lab "0..1" -- "0..*" AuditLog
+note bottom of Notification
+UNIQUE(recipient,event_key)
+链接重新授权
+end note
+note bottom of AuditLog
+追加记录；白名单；不含凭证/私人正文
+end note
+enum LeaveRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+  CANCELLED
+  EXPIRED
+  COMPLETED
+  TERMINATED
+}
+LeaveRequest ..> LeaveRequestStatus
+enum LeaveRequestApprovalMethod {
+  MANUAL
+  SOLE_LEADER
+}
+LeaveRequest ..> LeaveRequestApprovalMethod
+enum AnnouncementSource {
+  MANUAL
+  SYSTEM
+}
+Announcement ..> AnnouncementSource
+enum AnnouncementStatus {
+  PUBLISHED
+  WITHDRAWN
+}
+Announcement ..> AnnouncementStatus
+@enduml

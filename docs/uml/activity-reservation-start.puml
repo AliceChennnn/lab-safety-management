@@ -1,46 +1,32 @@
 @startuml activity-reservation-start
-skinparam defaultFontName Microsoft YaHei
-skinparam defaultFontSize 15
-skinparam shadowing false
-skinparam backgroundColor white
-skinparam defaultFontColor #17212B
-skinparam ArrowColor #334155
-skinparam usecaseBackgroundColor #F1F5F9
-skinparam usecaseBorderColor #475569
-skinparam actorBorderColor #334155
-skinparam activityBackgroundColor #F1F5F9
-skinparam activityBorderColor #475569
-skinparam activityDiamondBackgroundColor #FFFFFF
-skinparam activityDiamondBorderColor #475569
-title 开始使用（UC-15）
-start
-:本人提交开始使用请求;
-:校验请求、账号、成员身份、本人 APPROVED 预约；
-开始时间在 [预约开始, 开始+15分钟) 内;
-if (前置校验通过？) then (是)
-  :确认使用前设备状态;
+:POST / CSRF / 初步对象范围检查;
+:获取公共业务锁与账号锁;
+:锁内重验 Session、当前身份和范围;
+:处理相关已到期事实;
+if (本人有效已批准预约及适用条件满足？) then (是)
+  :确认设备状态;
   if (发现故障？) then (是)
-    :不得开始；进入 UC-18 故障报告流程;
+    :调用统一故障报告；不创建使用记录;
+    :提交故障报告及审计；报告失败则明确提示;
     stop
   else (否)
-    :事务内重验授权、资格、请假、设备、
-预约及实际占用;
-    if (条件满足且无未结束使用？) then (是)
-      :创建唯一使用记录（服务器时间）；
-预约转 IN_USE；写成功审计;
-      if (原子提交成功？) then (是)
-        :返回开始成功；保持实际占用;
+    :重验当前时刻、资格、请假、健康、开放及实际占用;
+    if (条件满足？) then (是)
+      :保存点内创建 UsageRecord、ActiveUsage；
+预约置 IN_USE；成功审计;
+      if (外层提交成功？) then (是)
+        :返回开始成功;
         stop
       else (否)
-        :回滚事务;
+        :整体失败；不虚报成功;
       endif
     else (否)
-      :终止事务；不释放前序占用;
+      :回滚本次操作，保留独立到期事实;
     endif
   endif
 else (否)
-  :到期预约按既有规则处理;
+  :拒绝本次开始；有效到期处理独立提交;
 endif
-:明确拒绝或失败；重要失败独立审计;
+:重要失败独立审计（存储可用时）;
 stop
 @enduml

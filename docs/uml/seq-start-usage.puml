@@ -1,0 +1,60 @@
+@startuml seq-start-usage
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam componentStyle rectangle
+title SD-07 开始设备使用（UC-15）
+actor Member as M
+participant "Middleware / View" as V
+participant "Usage Workflow" as W
+participant "Common Tx" as T
+participant "AUTH / ORG" as A
+participant "QUAL / LEAVE / EQUIP / RES" as Q
+participant "USAGE / FAULT" as U
+participant "NOTICE / AUDIT" as L
+database MySQL as D
+M -> V : POST reservation_id / 状态确认 + CSRF
+V -> W : 初步认证 / 对象范围
+W -> T : outer atomic
+T -> D : 全局锁 -> User 行锁
+W -> A : 锁内重验 Session、当前成员与所有权
+alt 身份/范围拒绝
+ W -> T : 无业务修改；结束事务
+ W -> L : 独立失败审计
+ W --> V : 403/404 或要求登录
+else 当前有权
+ W -> Q : 锁后取时；相关到期处理
+ Q -> D : 到期、释放及系统审计
+ W -> T : 内层保存点
+ W -> Q : 预约、窗口、资格、请假、健康、开放、占用
+ alt 开始条件不满足
+  W -> T : 回滚用户操作；提交独立到期事实
+  W -> L : 独立失败审计
+  W --> V : 409
+ else 发现故障
+  W -> U : 合法故障报告 / 去重
+  U -> D : 停止预约开放；保留实际占用
+  W -> L : 故障通知与成功审计
+  L -> D : 同事务写入
+  W -> T : 提交报告，不创建使用
+  W --> V : 报告成功，未开始
+ else 可开始
+  W -> U : 创建唯一 UsageRecord / ActiveUsage
+  U -> D : 预约 IN_USE、写占用
+  W -> L : 开始成功审计
+  L -> D : 同事务写入
+  W -> T : 提交
+  alt 提交成功
+   W --> V : 开始成功
+  else DB/审计失败
+   W -> T : 整体回滚
+   W --> V : 明确失败
+  end
+ end
+end
+V --> M : 安全响应
+note over W,T
+任何 DB 整体失败均不得返回成功
+已到期事实由下一次检查补偿
+end note
+@enduml

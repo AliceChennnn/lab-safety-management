@@ -38,4 +38,6 @@ M -- u18
 u15 ..> auth : <<include>>
 u15 ..> audit : <<include>>
 u18 ..> u15 : <<extend>>\n[开始前发现故障]
+u18 ..> u16 : <<extend>>\n[结束时发现新故障]
+u18 ..> u16b : <<extend>>\n[结束时发现新故障]
 @enduml
