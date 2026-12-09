@@ -1,8 +1,17 @@
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from django.db import models
+from django.db import (
+    DEFAULT_DB_ALIAS,
+    DatabaseError,
+    NotSupportedError,
+    connections,
+    models,
+    transaction,
+)
+from django.db.backends.mysql.base import Database, DatabaseWrapper
+from django.db.transaction import TransactionManagementError
 from django.test import SimpleTestCase
 
 from common.exceptions import (
@@ -12,12 +21,14 @@ from common.exceptions import (
     CommitOutcomeUnknown,
     ExpectedBusinessError,
     InvalidInput,
+    PostCommitError,
     ResourceConflict,
     ResourceNotFound,
     ServiceUnavailable,
     StateConflict,
 )
 from common.models import SystemWriteLock
+from common.transactions import TransactionOutcome, business_savepoint, business_transaction
 
 
 class SystemWriteLockTests(SimpleTestCase):
@@ -90,3 +101,307 @@ class BusinessErrorTests(SimpleTestCase):
             error.safe_message,
             "操作结果暂时无法确认，请先查询当前状态，不要重复提交。",
         )
+
+    def test_post_commit_error_describes_confirmed_commit_and_prohibits_retry(self):
+        error = PostCommitError()
+        self.assertIsInstance(error, BusinessError)
+        self.assertNotIsInstance(error, (ExpectedBusinessError, ServiceUnavailable, CommitOutcomeUnknown))
+        self.assertEqual(error.code, "POST_COMMIT_ERROR")
+        self.assertIn("操作已提交", error.safe_message)
+        self.assertIn("不要重复提交", error.safe_message)
+
+
+class BusinessTransactionTests(SimpleTestCase):
+    def setUp(self):
+        # 运行 Django 的真实 atomic 和 MySQL wrapper，底层驱动及 ORM 查询使用替身。
+        settings = connections[DEFAULT_DB_ALIAS].settings_dict
+        self.connection = DatabaseWrapper(settings, DEFAULT_DB_ALIAS)
+        self.driver = Mock(spec=["autocommit", "close", "commit", "cursor", "rollback"])
+        self.connection.connection = self.driver
+        self.connection.autocommit = True
+        self.connect = self.enterContext(
+            patch.object(self.connection, "get_new_connection", side_effect=AssertionError("意外连接数据库"))
+        )
+        wrappers = {DEFAULT_DB_ALIAS: self.connection}
+        self.enterContext(patch("django.db.transaction.connections", wrappers))
+        self.enterContext(patch("common.transactions.connections", wrappers))
+        self.using = self.enterContext(patch.object(SystemWriteLock.objects, "using"))
+        self.locked_query = self.using.return_value.select_for_update.return_value
+
+    def test_acquires_global_lock_and_confirms_commit_after_exit(self):
+        with business_transaction(lab_ids=(2, 5)) as receipt:
+            self.using.assert_called_once_with(DEFAULT_DB_ALIAS)
+            self.using.return_value.select_for_update.assert_called_once_with()
+            self.locked_query.get.assert_called_once_with(pk=1)
+            self.assertTrue(self.connection.in_atomic_block)
+            self.assertIsNone(receipt.outcome)
+            self.driver.commit.assert_not_called()
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+        self.driver.commit.assert_called_once_with()
+        self.driver.rollback.assert_not_called()
+        self.assertNotIn("commit", vars(self.connection))
+        self.assertNotIn("rollback", vars(self.connection))
+
+    def test_missing_lock_fails_closed(self):
+        self.locked_query.get.side_effect = SystemWriteLock.DoesNotExist()
+        with self.assertRaises(ServiceUnavailable), business_transaction():
+            self.fail("缺少锁记录时禁止执行业务")
+        self.locked_query.get.assert_called_once_with(pk=1)
+        self.locked_query.get_or_create.assert_not_called()
+        self.assertEqual(len(self.using.mock_calls), 3)
+        self.driver.rollback.assert_called_once_with()
+        self.driver.commit.assert_not_called()
+
+    def test_lock_query_database_error_propagates_before_business(self):
+        failure = DatabaseError("lock query failed")
+        self.locked_query.get.side_effect = failure
+        with self.assertRaises(DatabaseError) as caught, business_transaction():
+            self.fail("锁查询失败时禁止执行业务")
+        self.assertIs(caught.exception, failure)
+        self.driver.rollback.assert_called_once_with()
+        self.driver.commit.assert_not_called()
+
+    def test_rejects_nested_entry(self):
+        with business_transaction() as receipt:
+            with self.assertRaises(TransactionManagementError), business_transaction():
+                self.fail("禁止嵌套进入公共事务")
+        self.locked_query.get.assert_called_once_with(pk=1)
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+
+    def test_rejects_external_atomic(self):
+        with transaction.atomic():
+            with self.assertRaises(TransactionManagementError), business_transaction():
+                self.fail("禁止进入外部事务")
+        self.using.assert_not_called()
+
+    def test_rejects_disabled_autocommit(self):
+        self.connection.autocommit = False
+        with self.assertRaises(TransactionManagementError), business_transaction():
+            self.fail("进入前必须启用 autocommit")
+        self.using.assert_not_called()
+        self.driver.autocommit.assert_not_called()
+
+    def test_rejects_backend_without_mysql_row_locks(self):
+        self.connection.vendor = "sqlite"
+        with self.assertRaises(NotSupportedError), business_transaction():
+            self.fail("禁止使用无锁事务后端")
+        self.using.assert_not_called()
+        self.driver.autocommit.assert_not_called()
+
+    def test_savepoint_requires_public_transaction(self):
+        with transaction.atomic():
+            with self.assertRaises(TransactionManagementError), business_savepoint():
+                self.fail("保存点必须属于公共事务")
+        self.driver.cursor.assert_not_called()
+
+    def test_catches_expected_rejection_only_after_savepoint_rollback(self):
+        rejection = StateConflict()
+        before_savepoint = Mock()
+        rejected_branch = Mock()
+        after_exit = Mock()
+        with business_transaction() as receipt:
+            transaction.on_commit(before_savepoint)
+            try:
+                with business_savepoint():
+                    transaction.on_commit(rejected_branch)
+                    raise rejection
+            except ExpectedBusinessError as error:
+                self.assertIs(error, rejection)
+                self.assertFalse(transaction.get_rollback())
+                queries = self.driver.cursor.return_value.execute.call_args_list
+                self.assertEqual(len(queries), 3)
+                self.assertTrue(queries[0].args[0].startswith("SAVEPOINT "))
+                self.assertTrue(queries[1].args[0].startswith("ROLLBACK TO SAVEPOINT "))
+                self.assertTrue(queries[2].args[0].startswith("RELEASE SAVEPOINT "))
+                self.assertIsNone(receipt.outcome)
+            transaction.on_commit(after_exit)
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+        self.driver.commit.assert_called_once_with()
+        before_savepoint.assert_called_once_with()
+        rejected_branch.assert_not_called()
+        after_exit.assert_called_once_with()
+
+    def test_successful_savepoint_does_not_commit_outer_transaction(self):
+        with business_transaction() as receipt:
+            with business_savepoint():
+                pass
+            self.assertIsNone(receipt.outcome)
+            self.driver.commit.assert_not_called()
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+
+    def test_infrastructure_and_unexpected_exceptions_propagate(self):
+        for failure in (ServiceUnavailable(), CommitOutcomeUnknown(), DatabaseError(), RuntimeError()):
+            with self.subTest(error=type(failure).__name__):
+                with self.assertRaises(type(failure)) as caught:
+                    with business_transaction() as receipt:
+                        try:
+                            with business_savepoint():
+                                raise failure
+                        except ExpectedBusinessError:
+                            self.fail("意外捕获为普通业务拒绝")
+                self.assertIs(caught.exception, failure)
+                self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.assertEqual(self.driver.rollback.call_count, 4)
+        self.driver.commit.assert_not_called()
+
+    def test_failure_to_rollback_savepoint_propagates_and_aborts_outer(self):
+        execute = self.driver.cursor.return_value.execute
+        execute.side_effect = [None, Database.OperationalError("savepoint unavailable")]
+        with self.assertRaises(ServiceUnavailable), business_transaction() as receipt:
+            try:
+                with business_savepoint():
+                    raise StateConflict()
+            except ExpectedBusinessError:
+                self.fail("保存点回滚失败后禁止继续外层业务")
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.driver.rollback.assert_called_once_with()
+        self.driver.commit.assert_not_called()
+        self.assertEqual(execute.call_count, 2)
+
+    def test_outer_rollback_only_never_reports_success(self):
+        with self.assertRaises(ServiceUnavailable), business_transaction() as receipt:
+            transaction.set_rollback(True)
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.driver.rollback.assert_called_once_with()
+        self.driver.commit.assert_not_called()
+
+    def test_rollback_only_refuses_further_savepoints(self):
+        with self.assertRaises(ServiceUnavailable), business_transaction() as receipt:
+            transaction.set_rollback(True)
+            with business_savepoint():
+                self.fail("损坏的事务禁止执行保存点业务")
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.driver.cursor.assert_not_called()
+        self.driver.commit.assert_not_called()
+
+    def test_inner_rollback_only_propagates_instead_of_committing_outer(self):
+        with self.assertRaises(ServiceUnavailable), business_transaction() as receipt:
+            with business_savepoint():
+                transaction.set_rollback(True)
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.driver.rollback.assert_called_once_with()
+        self.driver.commit.assert_not_called()
+
+    def test_connection_closed_inside_atomic_does_not_commit(self):
+        with self.assertRaises(ServiceUnavailable), business_transaction() as receipt:
+            self.connection.close()
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.assertIsNone(self.connection.connection)
+        self.driver.commit.assert_not_called()
+
+    def test_unknown_commit_discards_connection_does_not_retry_and_only_logs_code_and_id(self):
+        self.driver.commit.side_effect = Database.OperationalError("driver detail")
+        with self.assertLogs("common.transactions", "ERROR") as logs:
+            with self.assertRaises(CommitOutcomeUnknown):
+                with business_transaction(request_id="req-42") as receipt:
+                    self.assertIsNone(receipt.outcome)
+        self.assertIs(receipt.outcome, TransactionOutcome.UNKNOWN)
+        self.assertEqual(logs.output, ["ERROR:common.transactions:COMMIT_OUTCOME_UNKNOWN request_id=req-42"])
+        self.assertIsNone(logs.records[0].exc_info)
+        self.driver.commit.assert_called_once_with()
+        self.driver.rollback.assert_called_once_with()
+        self.driver.close.assert_called_once_with()
+        self.locked_query.get.assert_called_once_with(pk=1)
+        self.connect.assert_not_called()
+        self.assertIsNone(self.connection.connection)
+        self.assertNotIn("commit", vars(self.connection))
+        self.assertNotIn("rollback", vars(self.connection))
+
+    def test_unknown_commit_omits_unsafe_request_id(self):
+        self.driver.commit.side_effect = Database.OperationalError()
+        with self.assertLogs("common.transactions", "ERROR") as logs:
+            with self.assertRaises(CommitOutcomeUnknown):
+                with business_transaction(request_id="req\nunsafe"):
+                    pass
+        self.assertEqual(logs.output, ["ERROR:common.transactions:COMMIT_OUTCOME_UNKNOWN"])
+
+    def test_interface_error_during_commit_closes_before_autocommit_restore(self):
+        self.driver.commit.side_effect = Database.InterfaceError("lost commit response")
+        # Django 退出时可能尝试在新连接上恢复 autocommit。仍禁止真实连接。
+        self.connect.side_effect = Database.OperationalError("cannot open another connection")
+        with self.assertLogs("common.transactions", "ERROR"):
+            with self.assertRaises(CommitOutcomeUnknown), business_transaction() as receipt:
+                pass
+        self.assertIs(receipt.outcome, TransactionOutcome.UNKNOWN)
+        self.driver.commit.assert_called_once_with()
+        self.driver.autocommit.assert_called_once_with(False)
+        self.driver.close.assert_called_once_with()
+        self.assertIsNone(self.connection.connection)
+
+    def test_autocommit_restore_failure_after_commit_preserves_commit_evidence(self):
+        self.driver.autocommit.side_effect = [None, Database.OperationalError("cleanup error")]
+        with self.assertRaises(PostCommitError) as caught, business_transaction() as receipt:
+            pass
+        self.assertIsInstance(caught.exception.__context__, DatabaseError)
+        self.assertTrue(caught.exception.__suppress_context__)
+        self._assert_confirmed_commit_without_retry(receipt)
+        self.driver.close.assert_called_once_with()
+        self.assertIsNone(self.connection.connection)
+
+    def test_autocommit_restore_failure_after_rollback_preserves_rollback_evidence(self):
+        self.driver.autocommit.side_effect = [None, Database.OperationalError("cleanup error")]
+        with self.assertRaises(DatabaseError), business_transaction() as receipt:
+            raise StateConflict()
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.driver.rollback.assert_called_once_with()
+        self.driver.commit.assert_not_called()
+        self.driver.close.assert_called_once_with()
+
+    def test_post_commit_callback_cannot_reenter_and_does_not_change_outcome(self):
+        original_commit = Mock(wraps=self.connection.commit)
+        original_rollback = Mock(wraps=self.connection.rollback)
+
+        def callback():
+            self.assertIsNone(receipt.outcome)
+            self.assertIs(self.connection.commit, original_commit)
+            self.assertIs(self.connection.rollback, original_rollback)
+            with business_transaction():
+                self.fail("外层退出前禁止重入")
+
+        with (
+            patch.object(self.connection, "commit", original_commit),
+            patch.object(self.connection, "rollback", original_rollback),
+        ):
+            with self.assertRaises(PostCommitError) as caught, business_transaction() as receipt:
+                transaction.on_commit(callback)
+            self.assertIsInstance(caught.exception.__context__, TransactionManagementError)
+            self.assertIs(self.connection.commit, original_commit)
+            self.assertIs(self.connection.rollback, original_rollback)
+        self._assert_confirmed_commit_without_retry(receipt)
+
+    def test_post_commit_callback_service_unavailable_is_wrapped(self):
+        failure = ServiceUnavailable()
+        error = self._assert_post_commit_callback_error(failure, PostCommitError)
+        self.assertIs(error.__context__, failure)
+
+    def test_post_commit_callback_expected_rejection_is_wrapped(self):
+        failure = StateConflict()
+        error = self._assert_post_commit_callback_error(failure, PostCommitError)
+        self.assertIs(error.__context__, failure)
+
+    def test_post_commit_callback_keyboard_interrupt_propagates(self):
+        failure = KeyboardInterrupt()
+        error = self._assert_post_commit_callback_error(failure, KeyboardInterrupt)
+        self.assertIs(error, failure)
+
+    def test_post_commit_callback_system_exit_propagates(self):
+        failure = SystemExit(2)
+        error = self._assert_post_commit_callback_error(failure, SystemExit)
+        self.assertIs(error, failure)
+
+    def _assert_post_commit_callback_error(self, failure, error_type):
+        callback = Mock(side_effect=failure)
+        with self.assertRaises(error_type) as caught, business_transaction() as receipt:
+            transaction.on_commit(callback)
+        callback.assert_called_once_with()
+        self._assert_confirmed_commit_without_retry(receipt)
+        return caught.exception
+
+    def _assert_confirmed_commit_without_retry(self, receipt):
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+        self.driver.commit.assert_called_once_with()
+        self.driver.rollback.assert_not_called()
+        self.locked_query.get.assert_called_once_with(pk=1)
+        self.connect.assert_not_called()
+        self.assertNotIn("commit", vars(self.connection))
+        self.assertNotIn("rollback", vars(self.connection))

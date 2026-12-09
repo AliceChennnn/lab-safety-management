@@ -56,3 +56,13 @@ class CommitOutcomeUnknown(BusinessError):
             "COMMIT_OUTCOME_UNKNOWN",
             "操作结果暂时无法确认，请先查询当前状态，不要重复提交。",
         )
+
+
+class PostCommitError(BusinessError):
+    """事务已确认提交，后续处理失败。业务结果及审计仍按已提交处理。"""
+
+    def __init__(self):
+        super().__init__(
+            "POST_COMMIT_ERROR",
+            "操作已提交，但后续处理失败。请不要重复提交。",
+        )
