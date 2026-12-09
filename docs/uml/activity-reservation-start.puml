@@ -1,46 +1,68 @@
 @startuml activity-reservation-start
 skinparam defaultFontName Microsoft YaHei
-skinparam defaultFontSize 15
+skinparam defaultFontSize 14
 skinparam shadowing false
-skinparam backgroundColor white
-skinparam defaultFontColor #17212B
-skinparam ArrowColor #334155
-skinparam usecaseBackgroundColor #F1F5F9
-skinparam usecaseBorderColor #475569
-skinparam actorBorderColor #334155
-skinparam activityBackgroundColor #F1F5F9
-skinparam activityBorderColor #475569
-skinparam activityDiamondBackgroundColor #FFFFFF
-skinparam activityDiamondBorderColor #475569
 title 开始使用（UC-15）
 start
-:本人提交开始使用请求;
-:校验请求、账号、成员身份、本人 APPROVED 预约；
-开始时间在 [预约开始, 开始+15分钟) 内;
-if (前置校验通过？) then (是)
-  :确认使用前设备状态;
-  if (发现故障？) then (是)
-    :不得开始；进入 UC-18 故障报告流程;
-    stop
-  else (否)
-    :事务内重验授权、资格、请假、设备、
-预约及实际占用;
-    if (条件满足且无未结束使用？) then (是)
-      :创建唯一使用记录（服务器时间）；
-预约转 IN_USE；写成功审计;
-      if (原子提交成功？) then (是)
-        :返回开始成功；保持实际占用;
-        stop
-      else (否)
-        :回滚事务;
-      endif
-    else (否)
-      :终止事务；不释放前序占用;
-    endif
-  endif
+:检查格式、POST / CSRF、初步身份及对象范围;
+if (入口检查通过？) then (是)
 else (否)
-  :到期预约按既有规则处理;
+  :拒绝请求，按规则独立审计;
+  stop
 endif
-:明确拒绝或失败；重要失败独立审计;
+:进入外层 atomic，获取全局锁、升序 User 行锁及必要 Session 等记录锁;
+:锁后取时，重验 Session、账号和当前成员、本人预约及设备范围;
+if (身份和范围有效？) then (是)
+else (否)
+  :结束事务，不处理该范围到期
+使用 DeniedAuditContext 独立尽力记录重要拒绝;
+  stop
+endif
+:在授权范围内先处理到期事实、SYSTEM 审计及必要通知;
+:进入内层保存点，如又等锁或可能跨过截止，决定前重新取时及重验;
+if (发现故障？) then (是)
+  :按报告自身条件校验有效实验室、当地成员、非归档设备
+核实描述、阶段及适用的使用关联;
+else (正常开始)
+  :校验 APPROVED、开始窗口、资格、请假、
+设备健康、开放及无实际占用;
+endif
+if (业务条件满足？) then (是)
+  if (发现故障？) then (是)
+    :故障 workflow 调 C 的 report_fault;
+    if (created？) then (首次)
+      :C 保存 FaultReport 和 ActiveFault
+B 将设备置为疑似故障并停止预约开放;
+      :C 标记适用的使用异常并保留实际占用
+故障 workflow 调 NOTICE、AUDIT 写首报消息及成功审计;
+    else (已有)
+      :保留开放事件，跳过首次报告联动;
+    endif
+    :本次不创建使用记录;
+  else (正常开始)
+    :创建唯一 UsageRecord、ActiveUsage，预约置 IN_USE
+写成功审计及必要通知;
+  endif
+else (预期拒绝)
+  :抛出业务拒绝并退出内层 atomic
+回滚本次业务修改，在保存点外捕获;
+endif
+:健康外层尝试提交，按数据库证据判定事务结果;
+note right
+  任一步数据库或必要写入异常均向外传播。
+  损坏事务退出，跳过提交，按实际结果处理。
+end note
+switch (外层结果？)
+case (COMMITTED)
+  :返回实际分支结果
+若为业务拒绝，保留独立到期事实，事务外尽力审计拒绝;
+case (ROLLED_BACK)
+  :报告已确认失败，事务外尽力审计
+到期事实可由后续合法检查补办;
+case (UNKNOWN)
+  :丢弃连接，安全运行日志关联 request_id
+按当前权限用新连接核实，未能确认则返回 503
+COMMIT_OUTCOME_UNKNOWN，提示先查询，禁止自动重放;
+endswitch
 stop
 @enduml

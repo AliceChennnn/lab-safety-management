@@ -1,0 +1,111 @@
+@startuml class-equipment-qualification
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontSize 13
+hide empty methods
+
+title class-equipment-qualification
+class EquipmentCategory {
+  id : PK
+  lab : FK
+  name : Char(100)
+  requires_qualification : Boolean
+  approval_mode : Char(16)
+  policy_version : PositiveBigInteger
+  training_version : PositiveBigInteger
+}
+class Equipment {
+  id : PK
+  lab : FK
+  category : FK
+  asset_code : Char(64)
+  name : Char(100)
+  status : Char(24)
+  booking_open : Boolean
+  policy_version : PositiveBigInteger
+}
+class EquipmentPolicyRequest {
+  id : PK
+  lab : FK
+  requested_by : FK
+  target_type : Char(24)
+  expected_policy_version : PositiveBigInteger
+  status : Char(16)
+  reviewed_by : FK
+}
+class Qualification {
+  id : PK
+  membership : FK
+  category : FK
+  status : Char(16)
+  active_marker : PositiveSmallInteger
+  expires_at : DateTime
+  granted_by : FK
+  training_version : PositiveBigInteger
+}
+class QualificationRequest {
+  id : PK
+  requested_by : FK
+  beneficiary_membership : FK
+  category : FK
+  status : Char(16)
+  reviewed_by : FK
+  granted_qualification : OneToOne
+}
+class Lab <<reference>>
+class LabMembership <<reference>>
+class User <<reference>>
+Lab "1" -- "0..*" EquipmentCategory
+Lab "1" -- "0..*" Equipment
+EquipmentCategory "1" -- "0..*" Equipment
+Lab "1" -- "0..*" EquipmentPolicyRequest
+User "1" -- "0..*" EquipmentPolicyRequest : applicant
+LabMembership "1" -- "0..*" Qualification
+EquipmentCategory "1" -- "0..*" Qualification
+LabMembership "1" -- "0..*" QualificationRequest
+EquipmentCategory "1" -- "0..*" QualificationRequest
+QualificationRequest "0..1" -- "0..1" Qualification : result
+note bottom of Qualification
+当前 marker 唯一；时间和培训版本动态检查
+end note
+note bottom of Equipment
+UNIQUE(lab,asset_code)
+booking_open 独立于健康和实际占用
+end note
+enum EquipmentCategoryApprovalMode {
+  AUTO
+  MANUAL
+}
+EquipmentCategory ..> EquipmentCategoryApprovalMode
+enum EquipmentStatus {
+  AVAILABLE
+  SUSPECTED_FAULT
+  FAULTED
+  ARCHIVED
+}
+Equipment ..> EquipmentStatus
+enum EquipmentPolicyRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  INVALIDATED
+  CANCELLED
+}
+EquipmentPolicyRequest ..> EquipmentPolicyRequestStatus
+enum QualificationStatus {
+  ACTIVE
+  EXPIRED
+  REVOKED
+  INVALIDATED
+  SUPERSEDED
+}
+Qualification ..> QualificationStatus
+enum QualificationRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  INVALIDATED
+}
+QualificationRequest ..> QualificationRequestStatus
+@enduml

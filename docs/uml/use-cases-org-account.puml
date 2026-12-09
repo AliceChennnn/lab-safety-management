@@ -13,10 +13,11 @@ skinparam ranksep 48
 left to right direction
 title 账号与实验室治理
 actor "访客" as V
-actor "有效注册用户" as R
-actor "平台管理员" as A
+actor "有效业务账号" as R
+actor "平台管理账号" as A
 rectangle "校园科研实验室安全与设备预约管理平台" {
-  usecase "UC-01 注册 / 登录" as u01
+  usecase "UC-01 业务注册 / 业务登录" as u01
+  usecase "UC-01 管理登录" as u01a
   usecase "UC-01 修改密码 / 退出" as u01b
   usecase "UC-02 禁用 / 恢复账号" as u02
   usecase "UC-03 申请创建实验室" as u03
@@ -25,9 +26,14 @@ rectangle "校园科研实验室安全与设备预约管理平台" {
   usecase "UC-06 解散实验室" as u06
 }
 V -- u01
+V -- u01a
 R -- u01b
+A -- u01b
 R -- u03
 A -- u02
+note right of u02
+禁止自我禁用或禁用最后有效管理账号
+end note
 A -- u03b
 A -- u05
 A -- u06

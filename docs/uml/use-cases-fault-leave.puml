@@ -17,7 +17,7 @@ actor "本实验室负责人" as L
 rectangle "校园科研实验室安全与设备预约管理平台" {
   usecase "UC-18 报告设备故障" as u18
   usecase "UC-18 确认故障 / 误报" as u18b
-  usecase "UC-19 恢复或报废" as u19
+  usecase "UC-19 确认修复 / 重新开放 / 报废" as u19
   usecase "UC-22 提交请假" as u22
   usecase "UC-22 审批请假" as u22b
   usecase "UC-23 撤回 / 取消 / 提前结束" as u23

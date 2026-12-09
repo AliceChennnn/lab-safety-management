@@ -1,0 +1,66 @@
+@startuml dfd-detail
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 14
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam ArrowColor #475569
+skinparam rectangleBackgroundColor #F8FAFC
+skinparam rectangleBorderColor #94A3B8
+skinparam usecaseBackgroundColor #E8F0F8
+skinparam usecaseBorderColor #64748B
+skinparam databaseBackgroundColor #F1F5F9
+skinparam nodesep 24
+skinparam ranksep 35
+left to right direction
+title DFD-02 服务端处理与逻辑数据存储
+usecase "P1 请求入口\n当前会话与授权范围" as P1
+rectangle "服务端处理单元（TB2 / TB3 逻辑授权适用于各相关业务）" {
+  usecase "P2 认证 / 会话" as P2
+  usecase "P3 组织" as P3
+  usecase "P4 设备资格" as P4
+  usecase "P5 预约使用故障" as P5
+  usecase "P6 请假" as P6
+  usecase "P7 公告通知" as P7
+  usecase "P8 安全审计" as P8
+  P2 -[hidden]down-> P3
+  P3 -[hidden]down-> P4
+  P4 -[hidden]down-> P5
+  P5 -[hidden]down-> P6
+  P6 -[hidden]down-> P7
+  P7 -[hidden]down-> P8
+}
+rectangle "TB4 数据库边界（同一 MySQL）" {
+  database "DS1 用户 / 会话" as D1
+  database "DS2 组织" as D2
+  database "DS3 设备 / 资格" as D3
+  database "DS4 预约 / 使用 / 故障" as D4
+  database "DS5 请假" as D5
+  database "DS6 公告通知" as D6
+  database "DS7 审计" as D7
+  D1 -[hidden]down-> D2
+  D2 -[hidden]down-> D3
+  D3 -[hidden]down-> D4
+  D4 -[hidden]down-> D5
+  D5 -[hidden]down-> D6
+  D6 -[hidden]down-> D7
+}
+P1 <--> P2 : F5 身份 / Session
+P1 <--> P3 : F6 组织申请 / 治理
+P1 <--> P4 : F7 策略 / 培训资格
+P1 <--> P5 : F8 预约 / 登记 / 故障
+P1 <--> P6 : F9 请假审批
+P1 <--> P7 : F10 消息 / 公告
+P1 <--> P8 : F11 授权日志查询
+P2 <--> D1 : 认证 / 会话
+P3 <--> D2 : 成员 / 角色
+P4 <--> D3 : 策略 / 资格
+P5 <--> D4 : 时段 / 占用 / 故障
+P6 <--> D5 : 请假
+P7 <--> D6 : 消息
+P8 <--> D7 : 审计
+legend bottom
+  本图仅展示请求分发与 ORM 逻辑存储映射。
+  P9 周期任务、跨模块联动、通知和审计事件不在此重复画线，见 DFD-01 与数据流说明。
+  外部实体和 DS8 受控运维资产见 DFD-01。
+endlegend
+@enduml

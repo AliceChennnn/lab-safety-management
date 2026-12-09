@@ -12,10 +12,10 @@ skinparam nodesep 36
 skinparam ranksep 48
 left to right direction
 title 成员关系、公告通知与审计
-actor "有效注册用户" as R
+actor "有效业务账号" as R
 actor "本实验室成员（含负责人）" as M
 actor "本实验室负责人" as L
-actor "平台管理员" as A
+actor "平台管理账号" as A
 rectangle "校园科研实验室安全与设备预约管理平台" {
   usecase "UC-04 申请加入" as u04
   usecase "UC-04 加入审批 / 移除" as u04b
@@ -33,6 +33,8 @@ R -- u07
 R -- u20c
 R -- u21
 L -- u04b
+A -- u20c
+A -- u21
 A -- u20
 L -- u20b
 A -- u24

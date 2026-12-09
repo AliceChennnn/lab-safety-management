@@ -1,0 +1,28 @@
+@startuml deployment
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam defaultFontSize 13
+skinparam componentStyle rectangle
+title SD-08 华为云候选部署
+actor "浏览器" as Client
+actor "部署人员" as Ops
+node "华为云 ECS Ubuntu 22.04.5\n1核 / 1.7 GiB / 40 GB" as ECS {
+ node "Nginx" as N
+ node "非root Django应用进程\nPython 3.13独立venv\nuWSGI候选" as App
+ node "系统调度器\nprocess_due_events" as S
+ database "MySQL InnoDB\n独立项目库和账号\n仅回环监听" as DB
+ artifact "受限配置 / 备份 / 运行日志" as C
+}
+Client --> N : HTTPS 443（待配置）
+Ops --> ECS : 受控 SSH 22
+N --> App : Unix socket / loopback
+App --> DB : 本机3306 / ORM
+S --> DB : 同项目ORM / 公共锁
+App ..> C : 环境配置、日志
+Ops ..> C : 备份恢复 / 权限管理
+note bottom of ECS
+保留 Lab4 和系统 Python 3.10
+不暴露公网3306；不以root运行应用
+部署及HTTPS尚未验证
+end note
+@enduml

@@ -1,0 +1,106 @@
+@startuml class-reservation-usage-fault
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam defaultFontSize 13
+hide empty methods
+
+title class-reservation-usage-fault
+class Reservation {
+  id : PK
+  membership : FK
+  equipment : FK
+  start_at : DateTime
+  end_at : DateTime
+  effective_end_at : DateTime
+  status : Char(16)
+  reviewed_by : FK
+  cancelled_by : FK
+}
+class ReservationSlot {
+  id : PK
+  reservation : FK
+  equipment : FK
+  slot_start : DateTime
+}
+class UsageRecord {
+  id : PK
+  reservation : OneToOne
+  started_at : DateTime
+  ended_at : DateTime
+  ended_by : FK
+  authorization_ended_at : DateTime
+}
+class ActiveUsage {
+  id : PK
+  equipment : OneToOne
+  usage : OneToOne
+}
+class UsageAnomaly {
+  id : PK
+  usage : FK
+  anomaly_type : Char(32)
+}
+class FaultReport {
+  id : PK
+  equipment : FK
+  reporter : FK
+  usage : FK
+  status : Char(16)
+  confirmed_by : FK
+  closed_by : FK
+}
+class ActiveFault {
+  id : PK
+  equipment : OneToOne
+  fault : OneToOne
+}
+class LabMembership <<reference>>
+class Equipment <<reference>>
+LabMembership "1" -- "0..*" Reservation
+Equipment "1" -- "0..*" Reservation
+Reservation "1" -- "0..8" ReservationSlot
+Equipment "1" -- "0..*" ReservationSlot
+Reservation "1" -- "0..1" UsageRecord
+UsageRecord "1" -- "0..1" ActiveUsage
+Equipment "1" -- "0..1" ActiveUsage
+UsageRecord "1" -- "0..*" UsageAnomaly
+Equipment "1" -- "0..*" FaultReport
+LabMembership "1" -- "0..*" FaultReport : reporter
+UsageRecord "0..1" -- "0..*" FaultReport
+FaultReport "1" -- "0..1" ActiveFault
+Equipment "1" -- "0..1" ActiveFault
+note bottom of ReservationSlot
+UNIQUE(equipment,slot_start)
+待审无时段占用
+end note
+note bottom of UsageRecord
+终止授权 ≠ 确认结束
+异常不得删除 ActiveUsage
+end note
+enum ReservationStatus {
+  PENDING
+  APPROVED
+  IN_USE
+  COMPLETED
+  REJECTED
+  CANCELLED
+  EXPIRED
+}
+Reservation ..> ReservationStatus
+enum ReservationApprovalMethod {
+  AUTO
+  MANUAL
+  SOLE_LEADER
+}
+Reservation ..> ReservationApprovalMethod
+enum FaultReportStatus {
+  REPORTED
+  CONFIRMED
+  DISMISSED
+  RESOLVED
+  SCRAPPED
+  LAB_CLOSED
+}
+FaultReport ..> FaultReportStatus
+@enduml

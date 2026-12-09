@@ -21,7 +21,7 @@ rectangle "平台安全边界" {
   usecase "SEC-REQ-01 / 02\nPBKDF2；\n5次失败锁定；\n统一提示" as C01 <<security>> #E7F3EC
   usecase "MU-02\n会话固定 / 旧会话复用" as M02 <<misuse>> #FBECEF
   usecase "UC-01 会话管理" as T02
-  usecase "SEC-REQ-03 / 19\n更新 Session ID；\n超时及旧会话失效" as C02 <<security>> #E7F3EC
+  usecase "SEC-REQ-03 / 19\n更新 Session ID；\n超时、版本、锁内会话重验" as C02 <<security>> #E7F3EC
   usecase "MU-03\n跨实验室 / 篡改ID / 失权复用" as M03 <<misuse>> #FBECEF
   usecase "UC-07 查询授权信息" as T03
   usecase "SEC-REQ-04 / 05 / 15\n当前权限与对象范围；\n历史字段最小化" as C03 <<security>> #E7F3EC

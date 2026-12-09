@@ -1,0 +1,45 @@
+@startuml component
+skinparam defaultFontName Microsoft YaHei
+skinparam defaultFontSize 15
+skinparam shadowing false
+skinparam backgroundColor white
+skinparam ArrowColor #475569
+skinparam componentStyle rectangle
+skinparam componentBackgroundColor #F1F5F9
+skinparam componentBorderColor #64748B
+skinparam packageBackgroundColor #F8FAFC
+skinparam packageBorderColor #CBD5E1
+skinparam nodesep 25
+skinparam ranksep 38
+top to bottom direction
+title SD-01 组件与依赖边界
+actor "浏览器" as Browser
+component "表示与请求入口\nURLs / Middleware / Views / Forms\nTemplates / Static（安全渲染）" as Web
+component "跨模块业务协调\nworkflows" as W
+component "公共基础 common\n事务锁 / 异常 / 类型 / 上下文" as C
+package "业务 App：services（写） / selectors（读）" as Apps {
+  component "认证与组织\naccounts / org" as AO
+  component "设备与资格\nequipment / qualification" as EQ
+  component "预约与使用安全\nreservation / usage / fault" as RUF
+  component "事务与追溯\nleave / notice / audit" as LNA
+  AO -[hidden]right-> EQ
+  EQ -[hidden]down-> LNA
+  AO -[hidden]down-> RUF
+  RUF -[hidden]right-> LNA
+}
+component "各 App Models / ORM\n范围过滤 / 参数化 / 数据约束" as ORM
+database "MySQL InnoDB" as DB
+Browser -down-> Web : HTTPS / CSRF / Session
+Web -down-> W : 跨模块写入
+Web -down-> Apps : 认证 / 单模块写 / 授权查询
+W -right-> C : 事务与上下文
+W -down-> Apps : 调用业务服务
+Apps -down-> ORM : 数据访问
+C -down-> ORM : SystemWriteLock
+ORM -down-> DB : 参数化 SQL
+legend bottom
+  跨模块写入统一由 workflows 协调；services 不反向调用 workflows。
+  查询通过已授权的 scoped selectors，不直接绕过服务端授权访问 ORM。
+  App 分组仅用于展示，仍为原有 10 个独立 Django App。
+endlegend
+@enduml
