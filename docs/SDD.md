@@ -53,7 +53,7 @@ AI 辅助内部开发评审稿；依据 PR #1 合并基线、组长确认的 D01
 - Reservation：PENDING→APPROVED/REJECTED/CANCELLED/EXPIRED；APPROVED→IN_USE/CANCELLED/EXPIRED；IN_USE→COMPLETED。自动或单负责人免审批可直接 APPROVED。审批方式 AUTO/MANUAL/SOLE_LEADER；旧待审不随策略自动转换。提交完整 [start,end) 位于未来14天，30分钟对齐、30分钟至4小时，开始窗口 [start,start+15min)。PENDING 到 start、APPROVED 到 start+15min 未开始即过期。
 - ReservationSlot：批准原子分配最多8个 slot；唯一 (equipment,slot_start)，待审无占用。取消/过期释放；提前结束按 ceil30(ended_at) 释放到原 end，当前不足30分钟不提前释放；有效结束时间取 min(原 end, ceil30(ended_at))，超时不延长原预约。历史由预约及使用记录保存，已过时间的无用占用可在后续清理，不能提前清除仍有效时段。
 - UsageRecord：每预约至多一条，开始同步创建 ActiveUsage；同设备最多一个 ActiveUsage。原预约结束/失权/故障终止继续授权并记录异常，保留实际占用；authorization_ended_at 首次终止后不可恢复或延后，按最先发生的事实记录（时间到期可追溯到真实截止时间）。本人当前身份有效可结束，即使资格已失效；禁用或失去成员身份后由有权负责人确认安全停止、填写理由。结束释放实际占用、置 COMPLETED，检查结束前已发生的超时；发现新故障同步调用统一报告，不重复开放事件。
-- Equipment：AVAILABLE/SUSPECTED_FAULT/FAULTED/ARCHIVED；独立 booking_open；非 AVAILABLE 必须 false，AVAILABLE 也可能 false。第一次故障报告立即停用，开放事件唯一；确认故障取消全部未执行预约，误报保留其他合法预约。FaultReport：REPORTED→CONFIRMED/DISMISSED/LAB_CLOSED；CONFIRMED→RESOLVED/SCRAPPED/LAB_CLOSED。维修完成/误报可关闭事件，确认安全且无实际占用、无开放故障及实验室有效才可通过恢复流程开放；归档永不开放。确认故障时仍占用不自动释放。恢复不复活取消、过期或终止授权。
+- Equipment：AVAILABLE/SUSPECTED_FAULT/FAULTED/ARCHIVED；独立 booking_open；非 AVAILABLE 必须 false，AVAILABLE 也可能 false。未归档设备第一次合法故障报告立即停用，开放事件唯一；归档设备禁止新报告及状态复活；确认故障取消全部未执行预约，误报保留其他合法预约。FaultReport：REPORTED→CONFIRMED/DISMISSED/LAB_CLOSED；CONFIRMED→RESOLVED/SCRAPPED/LAB_CLOSED。维修完成/误报可关闭事件，确认安全且无实际占用、无开放故障及实验室有效才可通过恢复流程开放；归档永不开放。确认故障时仍占用不自动释放。恢复不复活取消、过期或终止授权。
 - LeaveRequest：PENDING→APPROVED/REJECTED/WITHDRAWN/CANCELLED/EXPIRED/TERMINATED（按原因）；APPROVED→CANCELLED（未开始本人取消）/COMPLETED（到期或提前结束）/TERMINATED（退出/解散）；生效中由时间派生。原区间保留，有效结束时间不超过原结束；已批准未来请假也限制重叠预约。批准和冲突取消同事务，申请人当地未结束超时使用或实际预约区间冲突时拒绝批准并保留 PENDING；单负责人直接批准冲突则整个提交失败。禁用取消待审，保留已批准请假。
 - Announcement：PUBLISHED→WITHDRAWN（仅手动）；编辑产生不可变 Revision，初始版本也记录；系统公告只能由事件产生。Notification.read_at 只由本人标记，不删除；内容和链接不得泄露当前无权信息。AuditLog 应用层追加，不支持修改/删除/导出。
 
@@ -87,7 +87,7 @@ AI 辅助内部开发评审稿；依据 PR #1 合并基线、组长确认的 D01
 
 SystemWriteLock 单行 id=1 由数据迁移初始化，缺失 fail closed。所有关键写操作使用最外层 transaction.atomic 和 SELECT FOR UPDATE 获取全局锁；不在等待用户审核期间持锁，不在事务中外部 I/O。锁顺序 global→User（涉及多账号时升序，含操作者）→Session/其他业务行；只需要 User 锁的登录/注销不得反向获取全局锁。以 READ COMMITTED 工作；不要开启 ATOMIC_REQUESTS。事务内重读当前 Session、账号、成员、角色、目标、策略及时间；安全决定必须基于锁后事实。并发注销和关键写入以同一 User 锁形成先后关系；已完成业务不因随后注销撤销。M4 可评估实验室级锁，但跨实验室事务需重新设计协调范围，不能简单切换。
 
-外层负责事务与最终响应；在范围授权之后处理相关已到期事实（系统身份、通知和审计），内层保存点执行本次业务操作。预期业务拒绝时回滚保存点而提交独立到期事实；数据库死锁、连接断开、整体失败则回滚并明确失败，重试前重新校验。操作失败日志在业务事务结束后独立尽力记录。开始前发现故障作为成功上报、未开始使用的业务结果，不能将报告因开始失败一同回滚；若报告写入失败提示真实失败并提示线下处置。关键业务、成功审计和必要站内通知同一事务；不在提交前发送外部消息。失败计数不因失败审计写入故障撤销。
+外层负责事务与最终响应；在范围授权之后处理相关已到期事实（系统身份、通知和审计），内层保存点执行本次业务操作。预期业务拒绝时回滚保存点而提交独立到期事实；数据库死锁、连接断开、整体失败则回滚并明确失败，重试前重新校验。操作失败日志在业务事务结束后独立尽力记录。开始入口在锁内确认当前身份、本人预约与设备范围并处理相关到期事实后，先分流发现故障的请求：按故障报告自身授权（有效当地成员、有效实验室、未归档设备）处理，不要求预约有效、资格、开始窗口、无请假冲突或无实际占用；普通故障入口不要求预约。只有正常开始分支执行完整开始条件。首次合法报告或已有开放事件均不创建使用记录，不能将合法报告因开始失败一同回滚；若报告写入失败提示真实失败并提示线下处置。关键业务、成功审计和必要站内通知同一事务；不在提交前发送外部消息。失败计数不因失败审计写入故障撤销。未认证登录失败使用独立 AnonymousAuditContext，actor=NULL、ANONYMOUS、PLATFORM、lab=NULL；已解析候选账号只能按白名单作为目标，不作为已认证操作者。该上下文不得授权任何业务操作。
 
 ### 4.3 跨模块联动
 
@@ -156,4 +156,4 @@ DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at�
 
 ## 评审与验证门槛
 
-D01–D92 为技术讨论编号；本稿落实其主题与已确认 P0/P1/P2 修正，不声称逐项形式化验证。P0 会话并发/持久化、事务外失败审计、NULL CHECK、全局锁和真实 MySQL 多连接必须专项测试。D76–D82 的风险矩阵及限流为候选设计，未实现。数据字段名、精确接口、时区、文本上限、依赖与部署服务需三人核对；变更须经 PR。8张图源和 DFD 需本地渲染、确认图文一致；暂无代码或测试证据。
+D01–D92 为技术讨论编号；本稿落实其主题与已确认 P0/P1/P2 修正，不声称逐项形式化验证。P0 会话并发/持久化、事务外失败审计、NULL CHECK、全局锁和真实 MySQL 多连接必须专项测试。D76–D82 的风险矩阵及限流为候选设计，未实现。数据字段名、精确接口、时区、文本上限、依赖与部署服务需三人核对；变更须经 PR。PR #2 的22张 SVG 已由组长本地渲染；本次修订的5张图须重新渲染及复核。补充验收场景：无资格、已过开始窗口或前序占用时合法故障报告仍可登记且不创建使用；归档设备拒绝报告；未知账号登录失败审计无 actor、不会伪造认证身份；预约提交/审批通知写入失败时对应业务变更不提交，独立到期事实按事务约定处理。均待实现与测试；暂无代码或测试证据。

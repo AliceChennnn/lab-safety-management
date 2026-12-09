@@ -5,7 +5,7 @@ AI 辅助内部实现契约候选；D83–D92 与一致性修正。先由 A/B/C 
 ## 1 通用规则
 
 - `ID = int`，`datetime` 带时区，时间以服务端锁后值为准。输入仅业务允许字段；ID 不是权限。内部查询辅助不得直接暴露 HTTP。
-- `RequestContext`：actor_id、session_key（敏感，repr=False）、request_id、source_ip；仅由受信请求入口构造。`OperationContext`：actor_id 或 SYSTEM、actor_role、scope、lab_id 或 None、now、request_id、event_key、source_ip；在锁内验证后产生，不接受客户端赋值。跨实验室平台操作按每个事件派生范围，系统事件不冒充原操作者。
+- `RequestContext`：actor_id、session_key（敏感，repr=False）、request_id、source_ip；仅由受信请求入口构造。`OperationContext`：actor_id 或 SYSTEM、actor_role、scope、lab_id 或 None、now、request_id、event_key、source_ip；在锁内验证后产生，不接受客户端赋值。跨实验室平台操作按每个事件派生范围，系统事件不冒充原操作者。另设 `AnonymousAuditContext`：actor_id=None、actor_role=ANONYMOUS、scope=PLATFORM、lab_id=None、now、request_id、source_ip；由可信认证入口/服务构造，专用于未建立认证身份的失败或拒绝认证审计，不是 OperationContext，不授予业务操作权限。已查到候选账号也不能把未认证请求者标记为该账号；目标账号 ID 仅在确已服务端解析且审计白名单允许时记录，否则为 None。不得记录原始用户名输入、口令、哈希、Session 或请求正文。
 - `BusinessError(code, safe_message)`，子类 AuthRequired、AccessDenied、ResourceNotFound、InvalidInput、StateConflict、ResourceConflict、ServiceUnavailable。状态映射见 SDD；无权具体对象先404。`require_` 返回校验后的对象或抛异常，`has_`/`is_` 返回 bool。所有内部读接口无状态变更；结果不一定可直接展示。
 - 外层 workflow/单模块入口取得公共锁，锁 User 升序，重验 Session，获取当前时间，重验当前业务范围，处理到期，再执行内层保存点。底层写接口必须在已授权事务内调用，禁止自行 commit 或 reacquire 不合规的锁；失败日志在外层结束后写。所有批量 ID 必须来自已授权/锁内重新选出的范围。
 
@@ -30,7 +30,7 @@ AI 辅助内部实现契约候选；D83–D92 与一致性修正。先由 A/B/C 
 | `require_business_account(ctx)` | User | 前者 + BUSINESS |
 | `require_platform_admin(ctx)` | User | 前者 + ADMIN |
 | `revalidate_session(ctx, *, now: datetime)` | User | 关键写事务中已锁操作者；重新读当前 session、账号、版本及空闲，不依赖 request.user 缓存 |
-| `authenticate_login(*, username, password, expected_type, request_ctx)` | 登录结果 | 账号行锁，5次10min、统一提示；锁定不延长；成功 Session 持久化/成功审计受控；失败计数独立可靠 |
+| `authenticate_login(*, username, password, expected_type, request_ctx)` | 登录结果 | 账号行锁，5次10min、统一提示；锁定不延长；成功 Session 持久化/成功审计受控；失败计数独立可靠；未建立认证身份的失败使用 AnonymousAuditContext，未知账号无 User 行可锁/计数，仍做适用模拟哈希及统一响应 |
 | `logout_current(ctx)` | None | User 锁协调关键业务；删除当前 Session；不可撤销其他设备 Session |
 | `change_password(ctx, *, old_password, new_password)` | None | 统一校验、版本递增、所有旧会话失效；重新登录 |
 
@@ -89,15 +89,15 @@ AI 辅助内部实现契约候选；D83–D92 与一致性修正。先由 A/B/C 
 | `mark_usage_anomaly(*, usage_id, anomaly_type, occurred_at, ctx)` | UsageAnomaly | (usage,type) 唯一；首次终止授权时间/原因不可复活；通知/审计；不得释放 ActiveUsage |
 | `finish_usage(*, usage_id, condition, remark, reason, ctx)` | UsageRecord | 本人有效身份或当地负责人、确认实际安全停止；处理此前到期/超时；释放实际与完整剩余 slot；发现故障由 workflow 协调 |
 | `get_open_fault(equipment_id)` | FaultReport or None | 通过 ActiveFault，内部范围查询 |
-| `report_fault(*, equipment_id, description, occurrence_stage, usage_id=None, ctx)` | FaultReport | 有效当地成员（或合法代结束流程），同设备开放事件唯一；重复提示、原报告不覆盖；首次停用并标异常，通知与审计同事务 |
+| `report_fault(*, equipment_id, description, occurrence_stage, usage_id=None, ctx)` | FaultReport | 有效当地成员（或合法代结束流程），锁内校验有效实验室、设备同 lab 且非 ARCHIVED；不要求资格、有效预约、开始窗口、无请假冲突或空闲；可选 usage_id 必须由服务端核实关联及授权，不允许借此读他人记录；同设备开放事件唯一；重复提示、原报告不覆盖；首次停用并标异常，通知与审计同事务 |
 | `close_fault_for_archiving(*, equipment_id, reason, ctx)` | None | 有权归档且无未结束实际使用；报废非修复 |
 | `close_fault_for_lab_dissolution(*, equipment_id, ctx)` | None | 已授权解散协调；关闭为 LAB_CLOSED，设备不开放 |
 
-`report_fault` 可由开始/结束使用 workflow 调用。开始报告成功但开始未执行是独立合法结果；不可作为一般失败抛异常导致报告回滚。结束发现新故障时先按报告和实际停止事实协调，确认结束后仍不得自动恢复预约开放。
+`report_fault` 可由开始/结束使用 workflow 调用。开始入口先重验当前会话、成员、本人预约与设备范围，处理相关到期事实，再根据是否发现故障分支：发现故障按 report_fault 的独立授权条件处理；正常开始才校验 APPROVED、窗口、资格、请假、健康、开放、实际占用。普通报告入口无需预约。归档或无权目标拒绝报告；报告成功或已有开放事件均不创建使用记录，不得作为一般开始失败抛异常导致报告回滚。重复报告不新增成功上报通知。结束发现新故障时先按报告和实际停止事实协调，确认结束后仍不得自动恢复预约开放。
 
 ## 8 audit（B）
 
-`record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。成功事件同事务；失败外层回滚后独立尽力写入，不递归。读取范围按当前账号/成员授权。
+`record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；ctx 为已验证 OperationContext 或仅限未认证登录失败/拒绝的 AnonymousAuditContext。匿名上下文固定 actor=None、ANONYMOUS、PLATFORM、lab=None，不允许 SUCCESS 或业务写入；候选账号仅能作为受控 target，不作为 actor。每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。成功事件同事务；失败外层回滚后独立尽力写入，不递归。读取范围按当前账号/成员授权。
 
 ## 9 workflows 与实现顺序
 

@@ -21,7 +21,7 @@ else CSRF 通过
  A -> A : PBKDF2 比对 / 模拟哈希\n检查当前锁定、有效性和类型
  alt 认证失败
   A -> D : 更新适用失败次数 / 锁定；提交
-  A -> L : 失败事件独立尽力写入
+  A -> L : AnonymousAuditContext；失败事件独立尽力写入\nactor=NULL；候选账号仅为受控 target
   L -> D : 安全审计
   A --> V : 统一失败
   V --> B : 通用登录失败提示

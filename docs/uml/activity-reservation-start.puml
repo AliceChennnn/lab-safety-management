@@ -1,32 +1,56 @@
 @startuml activity-reservation-start
+skinparam defaultFontName Microsoft YaHei
+skinparam shadowing false
+skinparam defaultFontSize 15
+title 开始使用（UC-15）
+start
 :POST / CSRF / 初步对象范围检查;
-:获取公共业务锁与账号锁;
-:锁内重验 Session、当前身份和范围;
-:处理相关已到期事实;
-if (本人有效已批准预约及适用条件满足？) then (是)
-  :确认设备状态;
+:获取公共业务锁与必要账号锁;
+:锁内重验 Session、当前身份、本人预约及设备范围;
+if (身份与范围合法？) then (是)
+  :处理相关已到期事实（必要通知及系统审计）;
+  :建立内层保存点;
   if (发现故障？) then (是)
-    :调用统一故障报告；不创建使用记录;
-    :提交故障报告及审计；报告失败则明确提示;
-    stop
+    :独立校验故障报告条件；
+有效实验室、当地成员、非归档设备;
+    if (报告条件满足？) then (是)
+      if (已有开放事件？) then (是)
+        :保留原事件，不重复上报及通知;
+      else (否)
+        :创建故障报告及开放事件；
+停用预约，标异常，保留实际占用；
+写必要通知及成功审计;
+      endif
+      :提交外层事务;
+      if (提交成功？) then (是)
+        :返回上报成功或已有事件；未开始;
+        stop
+      else (否)
+        :整体失败，不虚报成功;
+      endif
+    else (否)
+      :回滚保存点；提交独立到期事实;
+    endif
   else (否)
-    :重验当前时刻、资格、请假、健康、开放及实际占用;
-    if (条件满足？) then (是)
-      :保存点内创建 UsageRecord、ActiveUsage；
-预约置 IN_USE；成功审计;
-      if (外层提交成功？) then (是)
+    :校验 APPROVED、窗口、资格、请假、
+健康、开放及实际占用;
+    if (开始条件满足？) then (是)
+      :创建 UsageRecord、ActiveUsage；
+预约置 IN_USE；成功审计及必要通知;
+      :提交外层事务;
+      if (提交成功？) then (是)
         :返回开始成功;
         stop
       else (否)
-        :整体失败；不虚报成功;
+        :整体失败，不虚报成功;
       endif
     else (否)
-      :回滚本次操作，保留独立到期事实;
+      :回滚保存点；提交独立到期事实;
     endif
   endif
 else (否)
-  :拒绝本次开始；有效到期处理独立提交;
+  :拒绝请求，不修改业务数据;
 endif
-:重要失败独立审计（存储可用时）;
+:明确拒绝或失败；重要失败独立审计（存储可用时）;
 stop
 @enduml

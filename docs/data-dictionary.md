@@ -359,13 +359,13 @@ event_id 唯一；应用层 append-only，≥90天；范围、前后值、详情
 |---|---|---|---|
 | event_id | UUID | 服务端 | 唯一事件 ID |
 | occurred_at | DateTime | now | 事件时间 |
-| actor | FK User | null | 匿名/系统可空 |
+| actor | FK User | null | ANONYMOUS/SYSTEM 为 NULL；未认证登录失败即使解析出候选账号也不归因给该账号 |
 | actor_role | Char(24) | 非空 | ANONYMOUS/BUSINESS_USER/MEMBER/LEADER/PLATFORM_ADMIN/SYSTEM |
 | scope | Char(16) | 非空 | PLATFORM/LAB |
 | lab | FK Lab | null | LAB 必填 |
 | action | Char(64) | 非空 | 动作 allowlist |
 | target_type | Char(32) | 空串 | 类型 allowlist |
-| target_id | PositiveBigInteger | null | 对象标识 |
+| target_id | PositiveBigInteger | null | 对象标识；未认证登录失败仅在服务端确已解析且白名单允许时记录目标账号 ID，否则 NULL |
 | result | Char(16) | 非空 | SUCCESS/DENIED/FAILED |
 | reason_code | Char(64) | 空串 | 原因编码 |
 | detail | Text(500) | 空串 | 安全详情 |
