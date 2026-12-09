@@ -1,0 +1,191 @@
+.card {
+    padding: clamp(1rem, 2vw, 1.5rem);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-surface);
+}
+
+.button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 2.5rem;
+    padding: 0.375rem 0.875rem;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    background: var(--color-primary);
+    color: var(--color-surface);
+    font-weight: 600;
+    text-align: center;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.button:hover {
+    background: var(--color-primary-hover);
+}
+
+.button--secondary {
+    border-color: var(--color-control-border);
+    background: var(--color-surface);
+    color: var(--color-primary);
+}
+
+.button--secondary:hover {
+    background: var(--color-info-bg);
+}
+
+.button--danger {
+    background: var(--color-danger);
+}
+
+.button--danger:hover {
+    background: #802126;
+}
+
+.button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.form-field {
+    margin-block-end: 1rem;
+}
+
+.form-field > label {
+    display: block;
+    margin-block-end: 0.25rem;
+    font-weight: 600;
+}
+
+.form-field :where(
+    input:not([type]), input[type="text"], input[type="search"], input[type="email"],
+    input[type="password"], input[type="tel"], input[type="url"], input[type="number"],
+    input[type="date"], input[type="datetime-local"], input[type="time"],
+    input[type="month"], input[type="week"], input[type="file"], select, textarea
+) {
+    inline-size: 100%;
+    min-inline-size: 0;
+    min-block-size: 2.5rem;
+    padding: 0.375rem 0.625rem;
+    border: 1px solid var(--color-control-border);
+    border-radius: var(--radius);
+    background: var(--color-surface);
+    color: var(--color-text);
+}
+
+.form-field textarea {
+    min-block-size: 6rem;
+    resize: vertical;
+}
+
+.form-field :where(input, select, textarea)[aria-invalid="true"] {
+    border-color: var(--color-danger);
+}
+
+.form-help, .form-field .helptext {
+    margin-block: 0.25rem 0;
+    color: var(--color-muted);
+    font-size: 0.875rem;
+}
+
+.errorlist {
+    margin-block: 0.25rem;
+    padding-inline-start: 1.25rem;
+    color: var(--color-danger);
+    font-size: 0.875rem;
+}
+
+.form-actions, .pagination {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+    margin-block-start: 1rem;
+}
+
+.pagination__current {
+    color: var(--color-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    background: var(--color-surface);
+}
+
+.data-table {
+    inline-size: 100%;
+    border-collapse: collapse;
+    overflow-wrap: normal;
+}
+
+.data-table :is(th, td) {
+    padding: 0.625rem 0.875rem;
+    border-block-end: 1px solid var(--color-border);
+    text-align: start;
+    vertical-align: top;
+}
+
+.data-table thead th {
+    background: var(--color-page);
+    font-weight: 600;
+}
+
+.data-table tbody:last-child tr:last-child > * {
+    border-block-end: 0;
+}
+
+.messages {
+    display: grid;
+    gap: 0.5rem;
+    margin: 0 0 1rem;
+    padding: 0;
+    list-style: none;
+}
+
+.message {
+    display: flex;
+    gap: 0.5rem;
+    padding: 0.625rem 0.875rem;
+    border-inline-start: 3px solid currentColor;
+    border-radius: var(--radius);
+    background: var(--tone-bg, var(--color-info-bg));
+    color: var(--tone-text, var(--color-info));
+}
+
+.message > strong {
+    flex: none;
+}
+
+.status {
+    display: inline-block;
+    padding: 0.125rem 0.5rem;
+    border-radius: 999px;
+    background: var(--tone-bg, var(--color-page));
+    color: var(--tone-text, var(--color-muted));
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.message--info, .status--info {
+    --tone-text: var(--color-info);
+    --tone-bg: var(--color-info-bg);
+}
+
+.message--success, .status--success {
+    --tone-text: var(--color-success);
+    --tone-bg: var(--color-success-bg);
+}
+
+.message--warning, .status--warning {
+    --tone-text: var(--color-warning);
+    --tone-bg: var(--color-warning-bg);
+}
+
+.message--danger, .status--danger {
+    --tone-text: var(--color-danger);
+    --tone-bg: var(--color-danger-bg);
+}
