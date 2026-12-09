@@ -14,7 +14,7 @@ AI 辅助内部开发评审稿；依据 PR #1 合并基线、组长确认的 D01
 
 采用 Django 模块化单体，浏览器 HTML/CSS/原生 JavaScript，Django Templates 渲染。传统表示、业务、数据三层细分为表示、请求处理、业务协调/服务、ORM 数据访问。请求由 URL、Middleware、View、Form 处理；selectors 只读查询，services 维护本模块状态，workflows 组织跨模块写入；common 提供公共锁、异常、类型。禁止 View 直接完成复杂跨模块写入，禁止 service 循环调用 workflow；跨模块只读依赖必须单向可解释。
 
-组件图：[SD-01](uml/component.puml)。业务 App 共10个；common 是含锁模型的 Django App，workflows 是 Python 协调包，不设业务表。
+组件图：[SD-01](img/component.svg)。业务 App 共10个；common 是含锁模型的 Django App，workflows 是 Python 协调包，不设业务表。
 
 | 技术 | 开发候选/实际证据 |
 |---|---|
@@ -28,7 +28,7 @@ AI 辅助内部开发评审稿；依据 PR #1 合并基线、组长确认的 D01
 
 ### 2.2 部署草图
 
-[SD-08](uml/deployment.puml)。公网只暴露必要 HTTPS/受控 SSH；Nginx 终止 TLS，应用以非 root 专用身份运行，经受控 socket 或回环连接；MySQL 仅本机监听，独立项目数据库及账号；调度器周期调用同一项目 Management Command。保留 Lab4 的目录、数据库、服务及系统 Python 3.10，不覆盖。拟另装 Python 3.13；应用 worker 初始1–2，按资源测试调整。正式部署才配置 HTTPS、登录限流、最小权限、备份恢复和服务监控；当前未验证证书、应用进程、云安全组或部署安全性。
+[SD-08](img/deployment.svg)。公网只暴露必要 HTTPS/受控 SSH；Nginx 终止 TLS，应用以非 root 专用身份运行，经受控 socket 或回环连接；MySQL 仅本机监听，独立项目数据库及账号；调度器周期调用同一项目 Management Command。保留 Lab4 的目录、数据库、服务及系统 Python 3.10，不覆盖。拟另装 Python 3.13；应用 worker 初始1–2，按资源测试调整。正式部署才配置 HTTPS、登录限流、最小权限、备份恢复和服务监控；当前未验证证书、应用进程、云安全组或部署安全性。
 
 ## 3 数据设计（D13–D42 及 P0/P1 修正）
 
@@ -36,10 +36,10 @@ AI 辅助内部开发评审稿；依据 PR #1 合并基线、组长确认的 D01
 
 | 图 | 自定义模型 | 数量 |
 |---|---|---:|
-| [SD-02](uml/class-org-auth.puml) | User、Lab、LabMembership、LabCreationRequest、LabJoinRequest | 5 |
-| [SD-03](uml/class-equipment-qualification.puml) | EquipmentCategory、Equipment、EquipmentPolicyRequest、Qualification、QualificationRequest | 5 |
-| [SD-04](uml/class-reservation-usage-fault.puml) | Reservation、ReservationSlot、UsageRecord、ActiveUsage、UsageAnomaly、FaultReport、ActiveFault | 7 |
-| [SD-05](uml/class-leave-notice-audit.puml) | LeaveRequest、Announcement、AnnouncementRevision、Notification、AuditLog | 5 |
+| [SD-02](img/class-org-auth.svg) | User、Lab、LabMembership、LabCreationRequest、LabJoinRequest | 5 |
+| [SD-03](img/class-equipment-qualification.svg) | EquipmentCategory、Equipment、EquipmentPolicyRequest、Qualification、QualificationRequest | 5 |
+| [SD-04](img/class-reservation-usage-fault.svg) | Reservation、ReservationSlot、UsageRecord、ActiveUsage、UsageAnomaly、FaultReport、ActiveFault | 7 |
+| [SD-05](img/class-leave-notice-audit.svg) | LeaveRequest、Announcement、AnnouncementRevision、Notification、AuditLog | 5 |
 | 公共事务 | SystemWriteLock | 1 |
 
 共23个自定义模型，Django 框架表不计入此数。User 使用 AbstractUser；BUSINESS/ADMIN 互斥，平台管理员不设 is_staff/is_superuser 权限，不暴露 Django Admin。BUSINESS 才可建立成员关系，同一自然人两种账号不建立系统关联。临时登录锁定不等于禁用。正式负责人包含仍持角色但被禁用者；有效负责人还要求账号、成员与实验室有效。正常退出/免职不得使有效负责人归零；紧急禁用业务账号例外。管理账号不得自禁用或禁用最后有效管理账号。
@@ -81,13 +81,17 @@ AI 辅助内部开发评审稿；依据 PR #1 合并基线、组长确认的 D01
 | audit | B | 审计事件白名单、范围查询 |
 | common/workflows | A 统筹 | 锁/上下文/异常；按触发业务分文件协调 |
 
-精确候选接口见 interfaces.md。SD-06 [登录时序](uml/seq-login.puml)，SD-07 [开始使用时序](uml/seq-start-usage.puml)。
+精确候选接口见 interfaces.md。SD-06 [登录时序](img/seq-login.svg)，SD-07 [开始使用时序](img/seq-start-usage.svg)。
 
 ### 4.2 关键事务与锁顺序
 
-SystemWriteLock 单行 id=1 由数据迁移初始化，缺失 fail closed。所有关键写操作使用最外层 transaction.atomic 和 SELECT FOR UPDATE 获取全局锁；不在等待用户审核期间持锁，不在事务中外部 I/O。锁顺序 global→User（涉及多账号时升序，含操作者）→Session/其他业务行；只需要 User 锁的登录/注销不得反向获取全局锁。以 READ COMMITTED 工作；不要开启 ATOMIC_REQUESTS。事务内重读当前 Session、账号、成员、角色、目标、策略及时间；安全决定必须基于锁后事实。并发注销和关键写入以同一 User 锁形成先后关系；已完成业务不因随后注销撤销。M4 可评估实验室级锁，但跨实验室事务需重新设计协调范围，不能简单切换。
+SystemWriteLock 单行 id=1 由数据迁移初始化，缺失 fail closed。所有关键写操作使用最外层 transaction.atomic 和 SELECT FOR UPDATE 获取全局锁；不在等待用户审核期间持锁，不在事务中外部 I/O。锁顺序 global→User（涉及多账号时升序，含操作者）→Session/其他业务行；登录/注销仅走认证锁路径，按需先锁 User 再锁 Session，不得反向获取全局锁。以 READ COMMITTED 工作；不要开启 ATOMIC_REQUESTS。取得必要 User、Session 等记录锁后才取服务端当前时间，先重验 Session 和账号，再重验成员、角色、目标和策略。若后续发生锁等待或可能跨过空闲、审批或开始窗口的截止时间，须在相应决定前重新取时并重验。并发注销和关键写入以同一 User 锁形成先后关系；已完成业务不因随后注销撤销。M4 可评估实验室级锁，但跨实验室事务需重新设计协调范围，不能简单切换。
 
-外层负责事务与最终响应；在范围授权之后处理相关已到期事实（系统身份、通知和审计），内层保存点执行本次业务操作。预期业务拒绝时回滚保存点而提交独立到期事实；数据库死锁、连接断开、整体失败则回滚并明确失败，重试前重新校验。操作失败日志在业务事务结束后独立尽力记录。开始入口在锁内确认当前身份、本人预约与设备范围并处理相关到期事实后，先分流发现故障的请求：按故障报告自身授权（有效当地成员、有效实验室、未归档设备）处理，不要求预约有效、资格、开始窗口、无请假冲突或无实际占用；普通故障入口不要求预约。只有正常开始分支执行完整开始条件。首次合法报告或已有开放事件均不创建使用记录，不能将合法报告因开始失败一同回滚；若报告写入失败提示真实失败并提示线下处置。关键业务、成功审计和必要站内通知同一事务；不在提交前发送外部消息。失败计数不因失败审计写入故障撤销。未认证登录失败使用独立 AnonymousAuditContext，actor=NULL、ANONYMOUS、PLATFORM、lab=NULL；已解析候选账号只能按白名单作为目标，不作为已认证操作者。该上下文不得授权任何业务操作。
+入口先校验请求格式、CSRF、初步身份及范围。锁内身份或对象范围不合法时直接拒绝，不处理该范围的到期。授权通过后，外层先以 SYSTEM 处理已到期事实、成功审计和必要通知，再进入内层 atomic 保存点。业务校验、关键状态变更、对应成功审计和必要站内通知在保存点内一起执行。预期业务拒绝须传出内层 atomic，待其回滚后才在外层捕获。外层健康时提交独立到期事实，结束后独立尽力审计拒绝。审批请求在等锁期间到期时，应保留 EXPIRED 及其合法通知和审计。数据库或必要写入异常要传播到外层，损坏的事务禁止继续执行或提交。[Django 事务与保存点](https://docs.djangoproject.com/en/5.2/topics/db/transactions/)
+
+公共事务入口区分 COMMITTED（已确认提交，按实际业务结果响应）、ROLLED_BACK（已确认未提交或整体回滚，后续可重新处理到期事实）和 UNKNOWN（提交结果未知）。COMMIT 阶段断线时，服务端可能已经提交。丢弃原连接，在安全 Application Log 中记录 COMMIT_OUTCOME_UNKNOWN 与 request_id，禁止自动重放或补记推测的成功、失败及回滚事件。若有可唯一定位的已有业务记录、稳定事件标识或成功审计，先用新连接按当前权限核实。未命中或不能唯一确认时仍为 UNKNOWN，响应见第 6 节。事务结果不进入业务状态机。[MySQL 提交阶段通信故障说明](https://dev.mysql.com/doc/connector-j/en/connector-j-usagenotes-troubleshooting.html)
+
+开始入口先验证本人预约和设备范围并处理到期，再分流。发现故障时，仅校验报告所需的有效实验室、当地成员及未归档设备。普通报告入口无需预约。只有正常开始分支校验预约状态、窗口、资格、请假、设备开放及实际占用。首次合法报告或已有开放事件均结束本次开始请求，不创建使用记录。紧急停用写入已确认失败或结果未知时分别如实提示，并提示线下安全处置。
 
 ### 4.3 跨模块联动
 
@@ -97,7 +101,7 @@ SystemWriteLock 单行 id=1 由数据迁移初始化，缺失 fail closed。所�
 | 账号禁用 | 保护最后管理账号；session_version++；全部实验室未执行预约/待审请假取消、相关策略申请失效、实际使用异常保留占用；已批准请假保留 |
 | 资格撤销/到期/重授 | 按依赖与新覆盖范围取消未执行预约；不符合当前条件的实际使用异常并终止授权 |
 | 安全策略变化 | 严格版本及申请人/审批人校验；按 EQUIP-17/22 分类变更及联动；旧人工待审仍人工 |
-| 故障 | 首报停用及异常；确认取消；误报/修复关闭事件，满足条件方重新开放 |
+| 故障 | C 的故障 workflow 按 report_fault 返回的 created 分流。首次报告由 C 创建 FaultReport/ActiveFault，调用 B 的受限设备接口停用预约，适用时由 C 标异常并保留实际占用。该 workflow 统一调用 A 的通知和 B 的审计记录首次报告，异常事件按自身规则去重。重复报告保留原事件。确认才批量取消，误报/修复关闭事件，满足条件方可重新开放。 |
 | 请假批准 | 先检查实际使用冲突；取消申请人当地全部重叠 PENDING/APPROVED 预约，释放时段 |
 | 实验室解散 | 无实际占用才能归档，终止权限及待办、关闭故障、关闭预约 |
 
@@ -111,7 +115,7 @@ SystemWriteLock 单行 id=1 由数据迁移初始化，缺失 fail closed。所�
 
 密码8–128字符、至少一个字母和数字（ASCII 字母数字判断为本稿实现候选，待 B 确认），PBKDF2 加盐；统一验证器，创建与修改均调用。登录入口 `/login/` 和 `/platform/login/` 校验类型，未知账号模拟哈希，错误/禁用/锁定/错误入口提示统一。账号行锁维护失败计数：连续5次锁10min，锁定请求不延长，过期重新计数，成功清零；临时锁不撤销现有会话。密码变更验证原密码，session_version++ 并退出当前会话；禁用版本递增、恢复不还原。管理账号仅受控命令创建，紧急恢复经受控部署，不扩展线上密码重置。
 
-DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at。每次受保护请求验证账号、版本、Session 及30分钟空闲；静态、后台轮询不刷新；关键写锁内再读当前会话。登录成功 Session 持久化和成功审计受控同一事务，提交后才返回成功；浏览器是否收到 Cookie 不作保证。B 必须避免默认响应阶段 stale session 写回造成复活/时间倒退，统一持久化策略（必要时自定义 DB session 后端/中间件，具体实现待专项测试）；并发注销锁内重验，普通响应不得重建已删除会话。服务器端当前状态为准，不从 Session 缓存角色/资格。
+DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at。每次受保护请求验证账号、版本、Session 及30分钟空闲；静态、后台轮询不刷新；关键写锁内再读当前会话。登录完成必要账号及会话锁定后取时判断锁定期和账号状态。只有新 Session 和成功审计确认提交后才返回成功和新认证 Cookie。提交结果未知时依公共契约响应，不发送新认证 Cookie，不断言服务端未建立 Session，响应阶段禁止补写、覆盖或复活状态未知的 Session。失败计数独立于失败审计，计数提交结果未知时不自动重复增加。B 必须避免默认响应阶段 stale session 写回造成复活/时间倒退，统一持久化策略（必要时自定义 DB session 后端/中间件，具体实现待专项测试）；并发注销锁内重验，普通响应不得重建已删除会话。服务器端当前状态为准，不从 Session 缓存角色/资格。
 
 ### 5.2 授权与 Web 安全
 
@@ -150,10 +154,11 @@ DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at�
 | INVALID_INPUT | 400 | 表单错误，不暴露敏感内部状态 |
 | STATE_CONFLICT / RESERVATION_CONFLICT | 409 | 明确合法范围内业务冲突 |
 | SERVICE_UNAVAILABLE | 503 | 锁超时/DB暂不可用，真实失败，不虚报成功 |
+| COMMIT_OUTCOME_UNKNOWN | 503 | 操作结果暂时无法确认，请先查询当前状态，不要重复提交。 |
 | INTERNAL_ERROR | 500 | 通用错误与 request_id，内部日志定位 |
 
-审计日志结构化记录操作者/角色快照、实验室范围、事件、目标、结果、原因、安全的前后值、时间和适用 IP。应用层只追加，≥90天，不承诺 DBA 或主机超级权限下防篡改。管理员全局范围无私人正文，负责人仅当前授权当地业务日志，不含平台认证及日志访问；日志查询自身审计但不递归。失败/拒绝日志业务回滚后尽力写入，整体存储故障不保证保存。Application Log 记录运行异常，禁止 raw request、密码、哈希、Session/CSRF、凭证及私人正文；安全事件与业务事实不可虚构。
+审计日志结构化记录操作者/角色快照、实验室范围、事件、目标、结果、原因、安全的前后值、时间和适用 IP。应用层只追加，≥90天，不承诺 DBA 或主机超级权限下防篡改。管理员全局范围无私人正文，负责人仅当前授权当地业务日志，不含平台认证及日志访问；日志查询自身审计但不递归。已证实的失败/拒绝在业务事务结束后独立尽力记录。登录未认证使用 AnonymousAuditContext，候选账号仅作白名单目标。在受保护请求取得完整 OperationContext 前发生拒绝时，B 的 record_denial 仅接受 DeniedAuditContext 及 DENIED/FAILED。会话仍有效但成员失权时，记录账号及已证实的基础角色，默认 PLATFORM；会话无法证实时记录匿名、无 actor。仅独立验证当地范围且该事件允许当地日志访问时使用 LAB。目标无法验证或未列入白名单时留空。两类审计上下文均无业务授权能力，审计写入异常不改变拒绝结果，也不递归记录。Application Log 记录运行异常，禁止 raw request、密码、哈希、Session/CSRF、凭证及私人正文；安全事件与业务事实不可虚构。
 
 ## 评审与验证门槛
 
-D01–D92 为技术讨论编号；本稿落实其主题与已确认 P0/P1/P2 修正，不声称逐项形式化验证。P0 会话并发/持久化、事务外失败审计、NULL CHECK、全局锁和真实 MySQL 多连接必须专项测试。D76–D82 的风险矩阵及限流为候选设计，未实现。数据字段名、精确接口、时区、文本上限、依赖与部署服务需三人核对；变更须经 PR。PR #2 的22张 SVG 已由组长本地渲染；本次修订的5张图须重新渲染及复核。补充验收场景：无资格、已过开始窗口或前序占用时合法故障报告仍可登记且不创建使用；归档设备拒绝报告；未知账号登录失败审计无 actor、不会伪造认证身份；预约提交/审批通知写入失败时对应业务变更不提交，独立到期事实按事务约定处理。均待实现与测试；暂无代码或测试证据。
+D01–D92 为技术讨论编号；本稿落实其主题与已确认 P0/P1/P2 修正，不声称逐项形式化验证。P0 会话并发/持久化、事务外失败审计、NULL CHECK、全局锁和真实 MySQL 多连接必须专项测试。D76–D82 的风险矩阵及限流为候选设计，未实现。数据字段名、精确接口、时区、文本上限、依赖与部署服务需三人核对；变更须经 PR。22 对图源和 SVG 的渲染记录及人工评审待办见 [项目进度](PROGRESS.md)。补充验收场景：无资格、已过开始窗口或前序占用时合法故障报告仍可登记且不创建使用；归档设备拒绝报告；未知账号登录失败审计无 actor、不会伪造认证身份；预约提交/审批通知写入失败时对应业务变更不提交，独立到期事实按事务约定处理。均待实现与测试；暂无代码或测试证据。

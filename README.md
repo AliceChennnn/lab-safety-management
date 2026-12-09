@@ -21,7 +21,7 @@ A：ORG/NOTICE/LEAVE、common 与协调；B：AUTH/EQUIP/QUAL/AUDIT、安全编�
 - [数据字典](docs/data-dictionary.md)：23个暂定模型
 - [接口约定](docs/interfaces.md)：公共接口候选
 - [威胁模型](docs/threat-model.md)：DFD 源、20条候选威胁与验证索引
-- [UML 源](docs/uml/)；[已有未变化的 SVG](docs/img/)；受影响与新增图待本地渲染
+- [22 份 PlantUML 源文件](docs/uml/)及[对应的 22 张 SVG](docs/img/)。本轮修订的三张活动图和两张时序图已重新渲染，待成员核对。
 - [开发规范](AGENTS.md)；[进度](docs/PROGRESS.md)
 
 首版不包含物理设备控制、活动考勤、在线培训考试、维修工单、实时通信；计划策略变更、线上管理员密码重置、可视化预约日历延后。验收目标为10模块、24安全需求可追踪、STRIDE 六类、≥20功能测试及≥5安全测试、Bandit 高危整改和部署检查；均待实施。

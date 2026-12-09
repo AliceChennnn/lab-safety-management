@@ -9,59 +9,67 @@ participant "Middleware / View" as V
 participant "Usage Workflow" as W
 participant "Common Tx" as T
 participant "AUTH / ORG" as A
-participant "QUAL / LEAVE / EQUIP / RES" as Q
-participant "USAGE / FAULT" as U
+participant "故障 workflow（C）" as F
+participant "RES / USAGE / FAULT（C）" as U
+participant "EQUIP（B）" as E
 participant "NOTICE / AUDIT" as L
 database MySQL as D
-M -> V : POST reservation_id / 状态确认 + CSRF
-V -> W : 初步认证 / 对象范围
-W -> T : outer atomic
-T -> D : 全局锁 -> 必要 User 行锁（升序）
-W -> A : 锁内重验 Session、成员、本人预约及设备范围
-alt 身份/范围拒绝
- W -> T : 无业务修改；结束事务
- W -> L : 独立失败审计
- W --> V : 拒绝或要求登录
-else 当前有权
- W -> Q : 锁后取时；相关到期处理
- Q -> D : 到期事实、释放、必要通知及系统审计
- W -> T : 内层保存点
+M -> V : POST / CSRF，格式、初步身份及对象范围
+V -> W : 入口检查通过
+W -> T : 外层 atomic
+T -> D : 全局锁、升序 User 行锁、必要 Session 等记录锁
+T --> W : 取得锁后服务端时间
+W -> A : 重验 Session、账号、当前成员、本人预约及设备范围
+alt 身份或范围拒绝
+ W -> T : 结束事务，不处理该范围到期
+ W -> L : record_denial(DeniedAuditContext)，独立尽力写入
+ note over A,L
+   会话有效而成员失权，记真实账号、基础角色、默认 PLATFORM。
+   会话撤销，记 ANONYMOUS、无 actor。目标只取已核实的白名单值。
+ end note
+ W --> V : 拒绝或要求重新登录
+else 身份及范围已验证
+ W -> T : 先处理本范围到期、SYSTEM 审计及必要通知
+ W -> T : 建立内层保存点
+ note over W,T
+   后续等锁或可能跨过截止时，在安全决定前取时并重验。
+ end note
  alt 发现故障
-  W -> U : 独立报告校验：有效实验室、当地成员、未归档设备
-  alt 合法首次报告
-   U -> D : 创建 FaultReport / ActiveFault；停止预约开放；标异常并保留实际占用
-   W -> L : 必要故障通知与成功审计
-   L -> D : 同事务写入
-   W -> T : 提交报告，不创建使用
-   W --> V : 上报成功，未开始
-  else 已有开放事件
-   W -> T : 保留原报告；提交独立到期事实
-   W --> V : 提示已有事件，未开始
-  else 报告被拒绝
-   W -> T : 回滚保存点；提交独立到期事实
-   W -> L : 独立失败审计
-   W --> V : 拒绝报告，未开始
+  W -> F : 复用原事务，按故障报告条件处理
+  F -> U : report_fault，验证有效当地成员、设备范围及非归档
+  U --> F : FaultReportResult(report, created) 或业务拒绝
+  opt created=True
+   F -> E : mark_equipment_suspected_fault，置疑似并关闭预约
+   F -> U : 有实际使用时标异常，保留占用，异常事件独立去重
+   F -> L : 仅故障 workflow 组织首次报告通知与成功审计
   end
- else 正常开始请求
-  W -> Q : APPROVED、窗口、资格、请假、健康、开放、实际占用
-  alt 开始条件不满足
-   W -> T : 回滚保存点；提交独立到期事实
-   W -> L : 独立失败审计
-   W --> V : 409
-  else 可开始
-   W -> U : 创建唯一 UsageRecord / ActiveUsage
-   U -> D : 预约 IN_USE、写占用
-   W -> L : 成功审计及必要通知
-   L -> D : 同事务写入
-   W -> T : 提交
-   W --> V : 开始成功
+  F --> W : 首次 / 已有事件均未开始，或传出拒绝
+ else 正常开始
+  W -> W : 重验 APPROVED、窗口、资格、请假、健康、开放及实际占用
+  opt 通过全部开始条件
+   W -> U : 创建唯一 UsageRecord 和 ActiveUsage，预约置 IN_USE
+   W -> L : 同事务写成功审计及必要通知
   end
+ end
+ opt 预期业务拒绝
+  W -> T : 异常退出内层 atomic，回滚保存点后在外捕获
+ end
+ W -> T : 结束外层，健康时提交
+ note over T,D
+   任一步必要写入失败均传播到外层，禁止继续提交损坏事务。
+ end note
+ alt COMMITTED
+  opt 本次业务被拒绝
+   W -> L : 独立尽力记录拒绝，已提交的到期事实保留
+  end
+  W --> V : 返回开始、首次报告、已有事件或拒绝的实际结果
+ else ROLLED_BACK
+  W -> L : 事务结束后尽力记录已确认失败
+  W --> V : 报告失败，到期可由后续合法检查补办
+ else UNKNOWN
+  T -> T : 丢弃连接，安全运行日志记 request_id\n按当前权限用新连接核实，不自动重放
+  W --> V : 未确认则 503 / COMMIT_OUTCOME_UNKNOWN，提示先查询
  end
 end
 V --> M : 安全响应
-note over W,T
-所有成功响应以外层提交成功为前提。
-整体 DB/审计/必要通知失败：回滚并返回失败；
-已到期事实由下次检查补偿。
-end note
 @enduml

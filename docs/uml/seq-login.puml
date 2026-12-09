@@ -16,35 +16,46 @@ alt CSRF 无效
  M --> B : 403
 else CSRF 通过
  M -> V : 登录请求
- V -> A : 校验字段 / 入口账号类型
- A -> D : ORM 参数化查询；账号行锁
- A -> A : PBKDF2 比对 / 模拟哈希\n检查当前锁定、有效性和类型
- alt 认证失败
-  A -> D : 更新适用失败次数 / 锁定；提交
-  A -> L : AnonymousAuditContext；失败事件独立尽力写入\nactor=NULL；候选账号仅为受控 target
-  L -> D : 安全审计
-  A --> V : 统一失败
-  V --> B : 通用登录失败提示
+ V -> A : 校验字段及入口类型
+ A -> D : 查候选账号，锁必要 User、Session 等行\n仅认证锁，无全局锁
+ A -> A : 锁后取时，核实账号状态、类型、锁定期\n校验口令，未知账号做模拟哈希
+ note over A,D
+   后续等锁或可能跨过截止时，决定前重新取时并重验。
+   未知账号无 User 行可锁或计数。
+ end note
+ alt 已证实认证失败
+  A -> D : 按规则写适用计数 / 锁定，并提交计数事务
+  alt COMMITTED 或无计数可写
+   A -> L : 事务外独立尽力写登录失败（AnonymousAuditContext）\nactor=NULL，候选账号仅作受控目标
+   A --> B : 统一登录失败
+  else ROLLED_BACK
+   A -> L : 独立尽力记录已知失败，不声称计数已保存
+   A --> B : 通用失败，无新认证 Cookie
+  else UNKNOWN
+   A --> B : 503 / COMMIT_OUTCOME_UNKNOWN，无新认证 Cookie\n不重加计数，不声称计数已保存或已回滚
+  end
  else 认证通过
-  A -> D : 成功计数清零
-  A -> S : login() 轮换 Session ID\n版本和 last_activity_at
-  S -> D : 受控显式持久化
-  A -> L : 成功审计（同事务）
-  L -> D : 写成功事件
-  alt 持久化与提交成功
-   A -> D : COMMIT
-   A --> V : 服务端 Session 已建立
-   V --> B : 成功响应 / 新 Cookie
-  else 保存或事务失败
-   A -> D : ROLLBACK
-   A --> V : 失败，不建立有效会话
-   V --> B : 通用失败
+  A -> D : 清零计数
+  A -> S : 轮换 Session ID，写版本及最后活动时间
+  S -> D : 显式保存新 Session
+  A -> L : 同事务写成功审计
+  A -> D : 健康事务尝试提交
+  alt COMMITTED
+   A --> V : 已确认新 Session 与成功审计一同提交
+   V --> B : 登录成功及新认证 Cookie
+  else ROLLED_BACK
+   A --> V : 已确认未提交或整体回滚
+   V --> B : 通用失败，无新认证 Cookie
+  else UNKNOWN
+   A --> V : 未收到提交确认，服务端 Session 可能已建立
+   V --> B : 503 / COMMIT_OUTCOME_UNKNOWN，无新认证 Cookie
   end
  end
 end
-note over A,S
-User 锁协调认证/注销及关键写事务
-不在响应阶段复活已撤销会话
-具体 Session 后端待专项验证
+note over V,D
+  任一必要写入失败，异常退出事务。UNKNOWN 时丢弃连接，
+  写安全 Application Log 与 request_id，按当前权限用新连接核实。
+  未命中仍属未知，提示先查询，禁止自动重放。
+  响应阶段不得补写、复活或覆盖已撤销或状态未知的 Session。
 end note
 @enduml

@@ -19,4 +19,4 @@ DFD-01 为总体边界概览，DFD-02 为服务端处理与存储映射。为避
 
 上述联动是逻辑数据流，不代表独立网络 RPC。关键业务成功变更、成功审计和必要通知原子提交；失败审计按原设计独立记录。
 
-图源使用原项目的本地 PlantUML / Smetana 渲染方式，尚未在该环境实际验证。将两个原图源替换并新增 dfd-detail.puml；将本说明放在 docs/，在 threat-model.md 的 DFD 部分引用新增图及本说明。渲染后共 22 张图。仅在本地核对成功后更新文档链接。
+仓库已收录 [DFD-01 总体图](img/dfd.svg) 和 [DFD-02 详细图](img/dfd-detail.svg)，分别对应[总体图源](uml/dfd.puml)与[详细图源](uml/dfd-detail.puml)。两图沿用本地 PlantUML / Smetana 渲染方式，信任边界与联动路径待成员评审。

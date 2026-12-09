@@ -1,45 +1,55 @@
 @startuml activity-reservation-submit
 skinparam defaultFontName Microsoft YaHei
-skinparam defaultFontSize 15
+skinparam defaultFontSize 14
 skinparam shadowing false
-skinparam backgroundColor white
-skinparam defaultFontColor #17212B
-skinparam ArrowColor #334155
-skinparam usecaseBackgroundColor #F1F5F9
-skinparam usecaseBorderColor #475569
-skinparam actorBorderColor #334155
-skinparam activityBackgroundColor #F1F5F9
-skinparam activityBorderColor #475569
-skinparam activityDiamondBackgroundColor #FFFFFF
-skinparam activityDiamondBorderColor #475569
 title 预约提交（UC-13）
 start
-:成员选择设备、时段并提交;
-:服务端检查请求、账号、成员、资格、请假、设备、
-时段合法性（含完整14天窗口）及预约冲突;
-if (初次校验通过？) then (是)
-  :事务内重验当前适用条件、预约冲突、
-审核方式及免审批资格;
-  if (重验通过？) then (是)
-    if (自动审核或单负责人免人工审批？) then (是)
-      :准备 APPROVED；
-原子防止有效预约重叠;
-    else (否)
-      :准备 PENDING；不占用时段;
-    endif
-    :保存业务变更、成功审计及必要站内通知；
-待审按规则通知审批人；同一事务;
-    if (原子提交成功？) then (是)
-      :返回实际预约结果;
-      stop
-    else (否)
-      :回滚事务;
-    endif
-  else (否)
-    :终止事务；不建立预约;
-  endif
+:检查格式、POST / CSRF、初步身份及对象范围;
+if (入口检查通过？) then (是)
 else (否)
+  :拒绝请求，按规则独立审计;
+  stop
 endif
-:明确拒绝或失败；重要失败独立审计;
+:进入外层 atomic，获取全局锁、升序 User 行锁及必要 Session 等记录锁;
+:锁后取时，重验 Session、账号和当前成员、实验室及设备范围;
+if (身份和范围有效？) then (是)
+else (否)
+  :结束事务，不处理该范围到期
+使用 DeniedAuditContext 独立尽力记录重要拒绝;
+  stop
+endif
+:在授权范围内先处理到期事实、SYSTEM 审计及必要通知;
+:进入内层保存点，如又等锁或可能跨过截止，决定前重新取时及重验;
+:身份、设备健康及开放、完整区间资格、请假和预约冲突
+检查 14 天窗口、30 分钟对齐及持续时间;
+if (业务条件满足？) then (是)
+  if (自动审核或适用单负责人免审批？) then (是)
+    :创建 APPROVED 预约，原子分配唯一时段;
+  else (人工审核)
+    :创建 PENDING 预约，不分配时段;
+  endif
+  :同一事务写成功审计及必要通知
+待审按规则通知审批人;
+else (预期拒绝)
+  :抛出业务拒绝并退出内层 atomic
+回滚本次业务修改，在保存点外捕获;
+endif
+:健康外层尝试提交，按数据库证据判定事务结果;
+note right
+  任一步数据库或必要写入异常均向外传播。
+  损坏事务退出，跳过提交，按实际结果处理。
+end note
+switch (外层结果？)
+case (COMMITTED)
+  :返回实际分支结果
+若为业务拒绝，保留独立到期事实，事务外尽力审计拒绝;
+case (ROLLED_BACK)
+  :报告已确认失败，事务外尽力审计
+到期事实可由后续合法检查补办;
+case (UNKNOWN)
+  :丢弃连接，安全运行日志关联 request_id
+按当前权限用新连接核实，未能确认则返回 503
+COMMIT_OUTCOME_UNKNOWN，提示先查询，禁止自动重放;
+endswitch
 stop
 @enduml
