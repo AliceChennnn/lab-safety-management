@@ -1,0 +1,217 @@
+{
+  "purpose": "M1.14e 内部决策同步清单",
+  "baseline": {
+    "entities": 6,
+    "processes": 12,
+    "data_stores": 9,
+    "flows": 114,
+    "trust_boundaries": 5,
+    "original_candidates": 453,
+    "applicable_candidates": 452,
+    "not_applicable_candidates": 1,
+    "threats": 21
+  },
+  "original_candidates": {
+    "path": "threats-candidates.csv",
+    "sha256": "ce4772ba0c6a87b3f748040afd6a52b7bc1f231c14eceff3a9783bc96aa2fb4e",
+    "id_policy": "教师原表编号为空。独立分诊表保留原编号和原始 CSV 行号，C-001 至 C-453 按原始数据行顺序生成。"
+  },
+  "open_items": [
+    "账号禁用时创建和加入申请的处理规则仍由组员确认。",
+    "F11-T 关联 T-10 的范围需核对。F11 承载审计查询条件，只有条件进入页面渲染时才涉及 T-10。",
+    "F73-T 关联 T-09 的范围需核对。F73 承载查询结果，属于查询语义被改变后的下游影响。",
+    "F90/F91/F98～F113 的 D 类候选关联 T-21，反映恢复进度或安全复服受阻。T-21 的固有风险类型仍为 T/E/R。"
+  ],
+  "decisions": [
+    {
+      "id": "D93",
+      "title": "确立唯一权威 DFD",
+      "decision": "dfd-level1.puml 是唯一权威 DFD，DFD-01 和 DFD-02 均为辅助展示。",
+      "phase": "M1.14e",
+      "status": "已同步图源",
+      "threat_ids": []
+    },
+    {
+      "id": "D94",
+      "title": "显式建模已确认角色与组件",
+      "decision": "区分普通业务用户、当地成员和当地负责人。显式表示 workflows、common、SystemWriteLock、周期任务与运维路径。",
+      "phase": "M1.14e",
+      "status": "已同步图源",
+      "threat_ids": []
+    },
+    {
+      "id": "D95",
+      "title": "保留编号与分开评级",
+      "decision": "保留 T-01～T-20，按已确认矩阵记录固有风险。剩余风险待真实测试评定。",
+      "phase": "M1.14e",
+      "status": "已同步评级数据",
+      "threat_ids": []
+    },
+    {
+      "id": "D96",
+      "title": "计划增加 CSP 与后续验证",
+      "decision": "增加 CSP，暂不增加验证码。后续执行 pip-audit、ZAP、状态图审查和全局锁性能评估。",
+      "phase": "按对应模块接入，后续验证",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-10",
+        "T-17",
+        "T-19"
+      ]
+    },
+    {
+      "id": "D97",
+      "title": "限制 SYSTEM 及周期任务执行范围",
+      "decision": "Web 请求不得指定或伪造 SYSTEM。系统周期任务通过公共事务按范围和批次执行。",
+      "phase": "按对应模块接入",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-04",
+        "T-08",
+        "T-19"
+      ]
+    },
+    {
+      "id": "D98",
+      "title": "备份恢复的授权和事实保护",
+      "decision": "新增 T-21，通过维护模式与人工恢复核查，防止旧会话、资格、安全状态复活以及实际占用、审计记录丢失。",
+      "phase": "M4",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-21"
+      ]
+    },
+    {
+      "id": "D99",
+      "title": "区分提交结果和提交后异常",
+      "decision": "T-14 包含提交结果误判及重复操作。分别处理 COMMITTED、ROLLED_BACK、UNKNOWN 和已提交后的 PostCommitError。PostCommitError 保留 COMMITTED 回执，禁止自动重放。",
+      "phase": "按对应模块接入",
+      "status": "待纳入业务调用与验证",
+      "threat_ids": [
+        "T-14"
+      ]
+    },
+    {
+      "id": "D100",
+      "title": "拒绝审计使用当前已证实身份",
+      "decision": "仅记录拒绝时可证实的当前身份与范围，丢弃旧角色。无法证实身份时记录 ANONYMOUS。",
+      "phase": "按对应模块接入",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-12",
+        "T-13"
+      ]
+    },
+    {
+      "id": "D101",
+      "title": "运维权限与独立留痕",
+      "decision": "SSH 使用独立凭据，部署、恢复和关键配置变更留痕。恢复记录须保存在被恢复数据库之外，并保留 root 能修改主机记录的信任限制。",
+      "phase": "M4",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-16",
+        "T-21"
+      ]
+    },
+    {
+      "id": "D102",
+      "title": "服务最终授权与事务前置条件",
+      "decision": "关键写入经过公共事务与最终授权。服务检查必要事务前置条件，OperationContext 本身不授予业务权限。保留独立认证事务等已有例外。",
+      "phase": "按对应模块接入",
+      "status": "待纳入业务调用与验证",
+      "threat_ids": [
+        "T-04",
+        "T-07",
+        "T-08"
+      ]
+    },
+    {
+      "id": "D103",
+      "title": "限制资源开销",
+      "decision": "限制请求体、字段长度、分页、筛选排序、轮询、事务长度和任务批次。",
+      "phase": "按对应模块接入",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-19"
+      ]
+    },
+    {
+      "id": "D104",
+      "title": "从可信上下文和业务事实生成审计",
+      "decision": "使用可信上下文中的主体、服务端定义的事件类型，以及实际业务事实中的前后值及结果。",
+      "phase": "按对应模块接入",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-12",
+        "T-13",
+        "T-14"
+      ]
+    },
+    {
+      "id": "D105",
+      "title": "按资产最小化保护",
+      "decision": "对密码、Session、私人请假、通知、审计和备份采用相应最小化保护措施。普遍字段加密不纳入本次决策。",
+      "phase": "按对应模块接入",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-13",
+        "T-16"
+      ]
+    },
+    {
+      "id": "D106",
+      "title": "保护公共锁记录",
+      "decision": "缺失锁记录时 fail closed，业务入口禁止修改，受控迁移初始化。恢复后检查锁记录和约束。正常加锁无需逐次审计。",
+      "phase": "按对应模块接入，恢复检查在 M4",
+      "status": "待验证",
+      "threat_ids": [
+        "T-07",
+        "T-19",
+        "T-21"
+      ]
+    },
+    {
+      "id": "D107",
+      "title": "备份完整性与恢复演练",
+      "decision": "记录备份时间、来源和 SHA-256，受控保存校验信息，恢复前校验并开展真实恢复演练。",
+      "phase": "M4",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-21"
+      ]
+    },
+    {
+      "id": "D108",
+      "title": "可信代理与入口限制",
+      "decision": "可信反向代理清理或覆盖不可信转发头，WSGI 不直接暴露公网。验证审计 IP 与限流策略在收到伪造头时仍按可信来源处理。",
+      "phase": "M4",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-12",
+        "T-16",
+        "T-17"
+      ]
+    },
+    {
+      "id": "D109",
+      "title": "日志最小化、轮转及监控",
+      "decision": "限制日志字段，省略完整恶意请求体，轮转运行日志并监控存储。必要成功审计写入失败须按已定事务规则处理，禁止静默丢弃。",
+      "phase": "按对应模块接入",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-13",
+        "T-19"
+      ]
+    },
+    {
+      "id": "D110",
+      "title": "事务一致性备份及整体恢复",
+      "decision": "对同一 MySQL 项目库做事务一致性备份和整体恢复。停止业务及周期任务，清除旧 Session，核查权限、设备状态、实际占用、锁记录与审计缺口后恢复服务。",
+      "phase": "M4",
+      "status": "待落实与验证",
+      "threat_ids": [
+        "T-21"
+      ]
+    }
+  ]
+}

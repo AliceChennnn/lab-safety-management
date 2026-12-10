@@ -1,0 +1,702 @@
+{
+  "purpose": "M1.14e 内部评审辅助数据",
+  "authoritative_dfd": "dfd-level1.puml",
+  "baseline_threat_model": "../threat-model.md",
+  "triage_source": "threats-triage.csv",
+  "traceability": "按分诊 CSV 中 threat_ids 的斜杠分隔编号关联全部来源。每个候选在分诊表中保留一行。",
+  "risk_matrix": {
+    "method": "I×L",
+    "risk_level_by_score": {
+      "1": "低",
+      "2": "低",
+      "3": "中",
+      "4": "中",
+      "6": "高",
+      "9": "高"
+    }
+  },
+  "residual_risk_status": "待真实测试评定",
+  "threats": [
+    {
+      "id": "T-01",
+      "title": "弱口令猜测与账号枚举",
+      "stride": [
+        "S",
+        "D"
+      ],
+      "dfd_references": [
+        "E1",
+        "F1",
+        "P2",
+        "DS1",
+        "TB1"
+      ],
+      "candidate_count": 6,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-01"
+        ],
+        "scope": "核对密码校验和统一失败响应，验证账号锁定边界。"
+      }
+    },
+    {
+      "id": "T-02",
+      "title": "会话固定、旧会话复用与注销竞态",
+      "stride": [
+        "S",
+        "E"
+      ],
+      "dfd_references": [
+        "F1",
+        "F12",
+        "F16",
+        "DS1",
+        "TB1"
+      ],
+      "candidate_count": 25,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-02",
+          "CT-18",
+          "CT-19",
+          "CT-28"
+        ],
+        "scope": "验证会话轮换、超时、注销及禁用后的失效，以及登录持久化失败和等锁会话重验。"
+      }
+    },
+    {
+      "id": "T-03",
+      "title": "跨实验室或对象越权",
+      "stride": [
+        "I",
+        "E"
+      ],
+      "dfd_references": [
+        "P1",
+        "P3",
+        "P5",
+        "P6",
+        "P7",
+        "TB3"
+      ],
+      "candidate_count": 60,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-03",
+          "CT-27"
+        ],
+        "scope": "核对跨实验室和他人对象请求的拒绝，验证失权后本人有限历史的字段边界。"
+      }
+    },
+    {
+      "id": "T-04",
+      "title": "账号字段、角色、SYSTEM 或调用权限越权",
+      "stride": [
+        "E",
+        "T"
+      ],
+      "dfd_references": [
+        "P1",
+        "P2",
+        "P3",
+        "P9",
+        "P10",
+        "P11",
+        "F27",
+        "F55",
+        "TB2"
+      ],
+      "candidate_count": 40,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-04",
+          "CT-16",
+          "CT-17"
+        ],
+        "scope": "核对注册字段、管理账号隔离、Web 身份上下文和服务事务前置条件。验证非系统入口不能取得 SYSTEM 能力。"
+      }
+    },
+    {
+      "id": "T-05",
+      "title": "违规自批、正式与有效负责人判断错误或旧策略复活",
+      "stride": [
+        "E",
+        "T"
+      ],
+      "dfd_references": [
+        "P3",
+        "P4",
+        "P5",
+        "P6",
+        "TB2"
+      ],
+      "candidate_count": 18,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-05",
+          "CT-24"
+        ],
+        "scope": "核对正式与有效负责人分别计数，验证适用交叉审批、策略版本与失权待办。"
+      }
+    },
+    {
+      "id": "T-06",
+      "title": "无有效资格、请假冲突或依赖旧授权",
+      "stride": [
+        "E",
+        "T"
+      ],
+      "dfd_references": [
+        "P4",
+        "P5",
+        "P6",
+        "DS3",
+        "DS5"
+      ],
+      "candidate_count": 14,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-06",
+          "CT-20",
+          "CT-23"
+        ],
+        "scope": "验证资格覆盖完整预约区间，审批与开始重验当前条件，资格缩短只取消不再合法的预约。"
+      }
+    },
+    {
+      "id": "T-07",
+      "title": "并发重叠预约、重复占用或事务前置条件缺失",
+      "stride": [
+        "T"
+      ],
+      "dfd_references": [
+        "P5",
+        "P10",
+        "P11",
+        "DS4",
+        "DS9",
+        "TB4"
+      ],
+      "candidate_count": 14,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "CT-01",
+          "CT-02",
+          "CT-03",
+          "CT-04"
+        ],
+        "scope": "在真实 MySQL 多连接核对互斥与原子性，验证关键写入不能绕过公共事务。"
+      }
+    },
+    {
+      "id": "T-08",
+      "title": "撤权、使用授权及到期事务竞态",
+      "stride": [
+        "T",
+        "E"
+      ],
+      "dfd_references": [
+        "P3",
+        "P4",
+        "P5",
+        "P6",
+        "P9",
+        "P10",
+        "P11",
+        "F45",
+        "F46",
+        "F47",
+        "F55"
+      ],
+      "candidate_count": 52,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "CT-06",
+          "CT-07",
+          "CT-08",
+          "CT-09",
+          "CT-10",
+          "CT-11",
+          "CT-12",
+          "CT-13",
+          "CT-14",
+          "CT-15",
+          "CT-21"
+        ],
+        "scope": "验证锁后身份、范围和时间，覆盖撤权与审批或开始的竞争，以及合法独立到期事件、SYSTEM 批次和已终止授权。"
+      }
+    },
+    {
+      "id": "T-09",
+      "title": "业务输入改变数据库查询语义",
+      "stride": [
+        "T",
+        "I",
+        "E"
+      ],
+      "dfd_references": [
+        "P1",
+        "F5",
+        "F6",
+        "F60",
+        "F62",
+        "TB4"
+      ],
+      "candidate_count": 25,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-07"
+        ],
+        "scope": "核对 ORM 参数化、筛选排序字段白名单与查询范围。"
+      }
+    },
+    {
+      "id": "T-10",
+      "title": "不可信内容进入页面脚本上下文",
+      "stride": [
+        "T",
+        "I",
+        "S"
+      ],
+      "dfd_references": [
+        "P1",
+        "P7",
+        "F10",
+        "F21",
+        "TB1"
+      ],
+      "candidate_count": 22,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 3,
+        "score": 9,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-08"
+        ],
+        "scope": "验证模板及 DOM 安全输出和计划接入的 CSP，覆盖公告、备注及故障文本的渲染。"
+      }
+    },
+    {
+      "id": "T-11",
+      "title": "浏览器伪造受保护状态变更",
+      "stride": [
+        "T",
+        "E"
+      ],
+      "dfd_references": [
+        "F1",
+        "F2",
+        "F3",
+        "F27",
+        "TB1"
+      ],
+      "candidate_count": 8,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-09"
+        ],
+        "scope": "验证状态变更的 CSRF、POST 及跳转约束。"
+      }
+    },
+    {
+      "id": "T-12",
+      "title": "否认操作、错误归属或篡改审计",
+      "stride": [
+        "R",
+        "T"
+      ],
+      "dfd_references": [
+        "P8",
+        "DS7",
+        "F72",
+        "F73",
+        "F89",
+        "F114"
+      ],
+      "candidate_count": 43,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-10",
+          "ST-03",
+          "CT-14",
+          "ST-02",
+          "CT-19"
+        ],
+        "scope": "验证日志只追加、查询留痕、可信代理下的审计 IP、拒绝主体及范围，以及事件类型与实际业务事实。"
+      }
+    },
+    {
+      "id": "T-13",
+      "title": "凭证或私人数据经消息、审计和日志泄露",
+      "stride": [
+        "I"
+      ],
+      "dfd_references": [
+        "P7",
+        "P8",
+        "DS6",
+        "DS7",
+        "F89",
+        "F94",
+        "F114"
+      ],
+      "candidate_count": 93,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-11",
+          "CT-27"
+        ],
+        "scope": "核对字段白名单、最小化和范围控制，验证拒绝身份、链接重验、历史快照和日志不保留完整恶意请求体。"
+      }
+    },
+    {
+      "id": "T-14",
+      "title": "提交结果误判、重复操作或审计与通知不一致",
+      "stride": [
+        "R",
+        "T"
+      ],
+      "dfd_references": [
+        "P7",
+        "P8",
+        "P10",
+        "P11",
+        "DS6",
+        "DS7",
+        "F28",
+        "F30",
+        "F80",
+        "F88",
+        "F95"
+      ],
+      "candidate_count": 54,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-12",
+          "CT-12",
+          "CT-13",
+          "CT-28"
+        ],
+        "scope": "覆盖 COMMITTED、ROLLED_BACK、UNKNOWN 及已提交后的 PostCommitError。验证事实与消息一致、结果未知时安全核实、任何分支均不自动重放。"
+      }
+    },
+    {
+      "id": "T-15",
+      "title": "故障事件重复、过早开放或旧授权复活",
+      "stride": [
+        "T",
+        "D"
+      ],
+      "dfd_references": [
+        "P5",
+        "DS4",
+        "F41",
+        "F42",
+        "F53",
+        "F54"
+      ],
+      "candidate_count": 12,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-15",
+          "CT-05",
+          "CT-25",
+          "CT-26"
+        ],
+        "scope": "验证并发首报唯一、故障确认取消范围、恢复前实际停止及持续保留的授权终止事实。"
+      }
+    },
+    {
+      "id": "T-16",
+      "title": "部署配置、凭证、备份或代理边界失守",
+      "stride": [
+        "I",
+        "E"
+      ],
+      "dfd_references": [
+        "E4",
+        "P12",
+        "DS8",
+        "TB1",
+        "TB5"
+      ],
+      "candidate_count": 55,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-13"
+        ],
+        "scope": "核对 HTTPS、禁 DEBUG、最小权限、独立 SSH 凭据、备份与日志访问，以及 WSGI 公网隔离和可信代理边界。D101、D108 的部署验证主要在 M4。"
+      }
+    },
+    {
+      "id": "T-17",
+      "title": "账号锁定或认证资源耗尽",
+      "stride": [
+        "D"
+      ],
+      "dfd_references": [
+        "P2",
+        "F1",
+        "F5",
+        "TB1"
+      ],
+      "candidate_count": 8,
+      "inherent_risk": {
+        "impact": 2,
+        "likelihood": 3,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-14"
+        ],
+        "scope": "验证锁定窗口不延长、登录限流、共享出口影响及可信代理下的来源识别。验证码暂不纳入。"
+      }
+    },
+    {
+      "id": "T-18",
+      "title": "反复虚报故障阻止预约",
+      "stride": [
+        "D"
+      ],
+      "dfd_references": [
+        "P5",
+        "DS4",
+        "TB3"
+      ],
+      "candidate_count": 3,
+      "inherent_risk": {
+        "impact": 2,
+        "likelihood": 3,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-15"
+        ],
+        "scope": "核对当地有效成员权限、开放事件唯一及误报关闭后的预约开放规则。"
+      }
+    },
+    {
+      "id": "T-19",
+      "title": "请求资源开销、周期任务或全局锁阻塞",
+      "stride": [
+        "D"
+      ],
+      "dfd_references": [
+        "P9",
+        "P10",
+        "P11",
+        "DS9",
+        "F29",
+        "F31",
+        "F55"
+      ],
+      "candidate_count": 124,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-16"
+        ],
+        "scope": "核对请求体和字段长度、分页、筛选排序、轮询、事务时长及任务批次，验证运行日志存储监控，并在 M4 评估全局锁性能。"
+      }
+    },
+    {
+      "id": "T-20",
+      "title": "平台治理因自禁用或最后管理员禁用而不可用",
+      "stride": [
+        "D",
+        "E"
+      ],
+      "dfd_references": [
+        "P2",
+        "P3",
+        "F3",
+        "F35",
+        "TB2"
+      ],
+      "candidate_count": 4,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 2,
+        "score": 6,
+        "level": "高"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-17"
+        ],
+        "scope": "核对自禁用拒绝、最后有效管理员的并发保护及受控部署恢复入口。"
+      }
+    },
+    {
+      "id": "T-21",
+      "title": "备份恢复导致旧权限、安全状态复活或实际占用与审计丢失",
+      "stride": [
+        "T",
+        "E",
+        "R"
+      ],
+      "dfd_references": [
+        "E4",
+        "P12",
+        "DS8",
+        "DS9",
+        "F98",
+        "F99",
+        "F100",
+        "F101",
+        "F102",
+        "F103",
+        "F104",
+        "F105",
+        "F106",
+        "F107",
+        "F108",
+        "F109",
+        "F110",
+        "F111",
+        "F112",
+        "F113",
+        "TB4",
+        "TB5"
+      ],
+      "candidate_count": 45,
+      "inherent_risk": {
+        "impact": 3,
+        "likelihood": 1,
+        "score": 3,
+        "level": "中"
+      },
+      "verification_plan": {
+        "status": "待验证",
+        "existing_test_references": [
+          "ST-13"
+        ],
+        "scope": "M4 在隔离环境演练项目库事务一致性备份和整体恢复。记录时间、来源及 SHA-256，恢复前校验。暂停业务及周期任务，清除旧 Session，核查权限与资格、设备安全状态、实际占用、锁记录、约束及审计缺口，再恢复服务。核对恢复记录独立保存。",
+        "phase": "M4",
+        "planned_location": "部署运维、恢复检查及相关管理命令"
+      }
+    }
+  ]
+}
