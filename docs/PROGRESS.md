@@ -1,6 +1,6 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-11。当前处于 M1。v1.2-MVP 为已冻结需求基线。PR #2 的 v1.3-MVP 候选与设计材料已合并至 `main`，仍待全组正式评审。
+更新于 2026-12-11。M1 工程骨架已验收并合入 `main`，M2 从公共测试基础任务 A0 开始。v1.2-MVP 为已冻结需求基线。PR #2 的 v1.3-MVP 候选与设计材料已合并至 `main`，全组正式需求与设计评审仍待完成。
 
 本文为内部工程进度记录。讨论确认表示组长已确认技术讨论方案。全组评审、正式文档和代码验收按各自证据记录，已整理的课程材料仍须按教师要求核对。
 
@@ -8,8 +8,8 @@
 
 | 阶段 | 时间 | 验收目标 | 状态 |
 | --- | --- | --- | --- |
-| M1 | 第1–4天 | 需求、设计、接口、骨架及基础认证/成员关系 | 进行中 |
-| M2 | 第5–10天 | 加入、资格、预约、开始/结束使用、通知审计闭环 | 未开始 |
+| M1 | 第1–4天 | 需求、设计、接口、骨架及基础认证/成员关系 | 工程骨架 `MERGED`。候选需求和设计仍待正式评审，认证服务与成员关系实现待办。 |
+| M2 | 第5–10天 | 加入、资格、预约、开始/结束使用、通知审计闭环 | `IN_PROGRESS`，从 A0 公共 MySQL 测试基础开始 |
 | M3 | 第11–16天 | 完成10个 MVP 模块及安全联动，第16天功能冻结 | 未开始 |
 | M4 | 第17–21天 | 回归、静态分析整改、部署检查、文档与汇报 | 未开始 |
 
@@ -29,9 +29,9 @@
 | M1.8 | STRIDE 威胁建模 | A 牵头，B/C 参与 | D76–D82 讨论确认；内部 DFD 源与威胁工作稿已整理，待评审 |
 | M1.9 | 公共接口约定 | A/B/C | D83–D92 讨论确认；候选接口文件已整理，待全组评审 |
 | M1.10 | AGENTS.md 与基线同步 | A/B/C | 基础版已入库；工程约定候选更新待评审，需求候选稿已修订，待全组评审 |
-| M1.11 | Git 仓库与项目骨架 | A/B/C | Django 骨架、公共前端模板和工程接入指南已完成。B 的自定义 `User` 及初始迁移已汇入 `feature/project-bootstrap`。骨架 PR 待评审合并。 |
-| M1.12 | 公共基础实现与验收 | A/B/C | 公共锁、异常、事务、保存点、事务回执、上下文及账号行锁已实现。A 的 Windows 独立库首次迁移及真实 MySQL 基础测试已通过。 |
-| M1.14 | 工程进度与验收证据收尾 | A/B/C | Windows 阶段验收结果已记录，待全组复核。 |
+| M1.11 | Git 仓库与项目骨架 | A/B/C | `MERGED`。Django 骨架、自定义 `User`、初始迁移、公共前端模板和接入指南随 PR #5 合入 `main`。 |
+| M1.12 | 公共基础实现与验收 | A/B/C | `TESTED`、`REVIEWED`、`MERGED`。A 和 C 验证首次迁移及完整回归，B 独立验证普通测试并批准修复。 |
+| M1.14 | 工程进度与验收证据收尾 | A/B/C | `IMPLEMENTED`。已归档 Windows、macOS arm64 和 PR #5 的最终验收及评审证据。 |
 
 上述编号为组内任务管理编号；分工和验收范围以章程及全组决议为准。
 
@@ -45,11 +45,11 @@
 - [x] PR #2 已合并至 `main`，合并提交 `4c67492`。
 - [x] `feature/project-bootstrap` 已初始化 Django 工程，骨架提交 `c72d155`。
 - [x] PR #4 已将 `accounts.User`、`AUTH_USER_MODEL` 及账号初始迁移汇入骨架分支，合并提交 `37955e6`。账号行锁随后在 `f4f93cf` 实现。
+- [x] PR #5 于 2026-12-11 合并至 `main`，合并提交 `25fdee3`，最终评审代码为 `24fe092`。[PR #5](https://github.com/AliceChennnn/lab-safety-management/pull/5)
 - [ ] 确认 B/C 已接受协作邀请。
 - [ ] 确认需求的人工交叉评审情况（PR #1 查询时无正式 Review 记录）。
 - [ ] 按教师规定核对课程交付材料并处理不符合要求的内容。
 - [ ] 全组正式评审设计与需求变更，确认 v1.3-MVP 候选后再决定是否冻结。
-- [ ] 完成 M1 骨架 PR 的人工评审与合并。
 
 ## 4. 设计基线同步待办
 
@@ -77,7 +77,7 @@
 | 存储引擎与字符集 | InnoDB、`utf8mb4` |
 | 项目连接隔离级别 | `READ COMMITTED` |
 | 开发数据库 | `lab_safety_dev`，已配置独立开发库与专用账号 |
-| 测试数据库 | `test_lab_safety_dev`，本次全量测试自动创建和销毁成功 |
+| 测试数据库 | `test_lab_safety_dev`，M1 验收自动创建和销毁成功 |
 
 环境和数据库结果来自 2026-12-11 的 Windows 验收，检查结果见[第 7 节](#7-m1-骨架验收证据)。
 
@@ -96,9 +96,8 @@
 
 ### macOS 与统一依赖
 
-- [ ] B/C 的操作系统、CPU 架构、Python、MySQL 与编译依赖兼容性检查。
-- [ ] 验证 macOS 上 Python 3.13.x、项目依赖安装和导入、独立库连接及基础测试。
-- [ ] 核对跨平台依赖清单及数据库配置。
+- [x] C 在 macOS arm64、Python 3.13.12、MySQL 8.0.46 上完成项目依赖接入、独立库连接、首次迁移和全量测试，开发库与测试库隔离正常。[C 的验收记录](#7-m1-骨架验收证据)
+- [ ] 核对 B 的开发环境兼容性，以及其他目标平台的依赖清单和数据库配置。
 
 ## 6. 模块跟踪
 
@@ -110,9 +109,17 @@
 
 各自负责模块测试，C 统筹集成；跨模块联动由触发业务主责成员组织。
 
+### M2 公共准备任务
+
+| 编号 | 任务 | 主责 | 状态 |
+| --- | --- | --- | --- |
+| M2.A0 | 公共 MySQL 测试基础及 M1 工程记录收尾 | A | `TESTED`。A 在 Windows 上完成真实 MySQL 验收，86/86 通过。人工代码评审与合并待完成。 |
+
+本轮验证见[第 9 节](#9-m2a0-验证记录)。
+
 ## 7. M1 骨架验收证据
 
-### Windows 本机验收（2026-12-11）
+### Windows 本机验收（P2 修复前，2026-12-11）
 
 以下结果由组长在 Windows 本机实测并提供，运行环境和库名见[第 5 节](#5-开发环境与初始化状态)。
 
@@ -122,35 +129,75 @@
 | `python manage.py makemigrations --check --dry-run` | `No changes detected` |
 | 首次 MySQL 迁移 | 18 项全部成功，共创建 10 张表。`accounts_user` 存在，`auth_user` 不存在。 |
 | 迁移后初始数据 | `SystemWriteLock` 的初始主键为 `[1]`，初始 `User` 数量为 0。 |
-| Django 全量测试 | 83 项全部通过，耗时 7.417 秒，含 72 项普通测试和 11 项真实 MySQL 测试。测试库自动创建和销毁成功，测试后开发库状态复核正常。 |
+| Django 全量测试 | 83 项全部通过，耗时 7.417 秒，含 72 项普通测试和 11 项真实 MySQL 测试。测试库自动创建和销毁成功，测试后开发库状态复核正常。此耗时属于 P2 修复前的历史验收。 |
 | `python -m pip check` 与 Git 差异检查 | 均通过。 |
 
-### Bandit 扫描与人工研判
+### Bandit 最终扫描与人工研判
 
-组长在同次验收中运行了以下命令。
+M1 最终扫描覆盖以下范围，扫描进程关闭了插件磁盘缓存。
 
 ```sh
 python -m bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows
 ```
 
-扫描 1521 行，High 0、Medium 0、Low 1，跳过文件 0 个，`nosec` 跳过 0 行。唯一告警为 B105，指向 `accounts/tests.py` 第 72 行的固定测试字符串。人工研判确认为密码哈希单元测试的合成输入，保留原测试并让 Bandit 继续报告该告警。[测试代码](../accounts/tests.py#L72)
+扫描 1531 行，High 0、Medium 0、Low 1，退出码 1，跳过文件 0 个，`nosec` 跳过 0 行。唯一告警为 B105，指向 `accounts/tests.py` 第 72 行的固定测试字符串。人工研判确认为密码哈希单元测试的合成输入，保留原测试和扫描告警。P2 修复前扫描为 1521 行，告警统计相同。[测试代码](../accounts/tests.py#L72)
 
-### PR #5 P2 保存点回归（2026-12-11）
+### PR #5 最终代码评审与人工回归（2026-12-11）
 
-`business_savepoint()` 与 `lock_users()` 共用事务边界检查，确认当前连接仍处于已取得 `SystemWriteLock` 的业务事务主体。新增用例在修复前复现问题，修复后验证 `on_commit` 回调中的普通 `atomic()` 会收到 `TransactionManagementError`，外层回执仍为 `COMMITTED`。当前共发现 84 项测试，含 73 项普通测试和 11 项 MySQL 集成测试。[回归用例](../common/tests.py#L311)
+B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开启业务保存点。`24fe092` 让 `business_savepoint()` 与 `lock_users()` 共用事务边界检查。新增用例验证该场景收到 `TransactionManagementError`，外层回执仍为 `COMMITTED`。最终评审代码共 84 项测试，含 73 项普通测试和 11 项真实 MySQL 测试。[回归用例](../common/tests.py#L311)
 
-| 检查 | 本轮结果 |
+| 成员 | 最终证据 |
 | --- | --- |
-| `python manage.py test common.tests common.test_context accounts.tests --verbosity 2` | 73 项全部通过，耗时 2.633 秒。覆盖合法保存点、保存点回滚及提交后异常处理。 |
-| `python manage.py test --noinput --verbosity 2` | 调整为人工回归前，临时独立 MySQL 8.0.46 实例上的 Django 测试命令返回 0，并复核测试库已销毁。临时实例已清理。组长在已配置环境中的手动回归结果待记录。 |
-| Bandit 同范围复扫 | 扫描 1531 行，High 0、Medium 0、Low 1，跳过文件 0 个，`nosec` 跳过 0 行。退出码为 1，唯一告警仍为 `accounts/tests.py` 第 72 行的 B105。扫描进程内关闭插件磁盘缓存。 |
+| B | 修复后评审为 `APPROVED`，评审编号 `6292217593`。独立复跑 73 项普通测试并通过。11 项 MySQL 结果引用 A 的验收记录，B 未独立重跑该部分。[B 的评审](https://github.com/AliceChennnn/lab-safety-management/pull/5#pullrequestreview-6292217593) |
+| A | 在 PR 回复确认修复后的完整 84 项回归通过。修复后人工回归耗时未知。 |
+| C | 评审编号 `6292379686`。macOS arm64、Python 3.13.12、MySQL 8.0.46。首次迁移 18 项成功，共 10 张 InnoDB 表。84/84 通过（73 普通 + 11 MySQL），3.482 秒，0 跳过。开发库与测试库隔离正常。[C 的评审](https://github.com/AliceChennnn/lab-safety-management/pull/5#pullrequestreview-6292379686) |
+
+修复后的早期工程检查另有记录。普通测试命令跑完 73 项（2.633 秒）。`python manage.py test --noinput --verbosity 2` 在当时的临时独立 MySQL 8.0.46 实例上退出码为 0，测试库及临时实例随后已清理。
 
 ## 8. 遗留事项
 
-- [ ] macOS 环境接入验证。
+- [ ] 完成 M2.A0 的人工代码评审与合并。
 - [ ] 完整注册、登录、Session 重验及认证授权。
 - [ ] `prepare_operation_context` 完整联调。
 - [ ] ORG、NOTICE、LEAVE 及其他业务模块实现与联动。
 - [ ] 真实 MySQL 提交回执丢失场景验证。
-- [ ] 全组正式评审及 M1 骨架 PR 合并。v1.3-MVP 候选的正式评审与冻结确认仍待完成。
+- [ ] 全组正式评审 v1.3-MVP 候选需求及设计，再决定是否冻结。
 - [ ] 最终业务功能测试、安全测试、ZAP 扫描及生产部署。
+
+## 9. M2.A0 验证记录
+
+2026-12-11，工作分支 `feature/common-mysql-test-support`，基准提交 `25fdee3ef9b95b99607c6e770ade63dfb42ce33a`。原有 11 项 MySQL 用例均保留，新增 2 项独立用例分别检查标准 `flush` 后的业务事务提交和回滚。
+
+### A 的 Windows 人工验收
+
+A 在已配置的 PowerShell 中完成真实 MySQL 验收，解除离线检查阶段的数据库验证阻塞。
+
+| 检查 | 实测结果 |
+| --- | --- |
+| `python manage.py check` | 0 issues。 |
+| `python manage.py check --database default` | 0 issues。 |
+| `python manage.py makemigrations --check --dry-run` | `No changes detected`，0 条数据库连接告警。 |
+| `python manage.py test --noinput --verbosity 2` | 86/86 通过，8.307 秒，0 失败、0 跳过。73 项普通测试和 13 项真实 MySQL 测试全部通过。 |
+| 公共 MySQL 回归 | 两个新增用例均通过，验证 `flush` 后初始化全局锁及业务事务的提交和回滚。原有迁移播种和缺锁拒绝用例均通过。 |
+| 独立测试库 | `test_lab_safety_dev` 成功创建，执行全部 18 项迁移并在测试结束后销毁。 |
+| `python -m pip check` | `No broken requirements found`。 |
+| Bandit（A 直接运行，扫描范围含 `tests/`） | 扫描 1566 行，High 0、Medium 0、Low 1，跳过文件 0 个，`nosec` 跳过 0 行。唯一告警为 `accounts/tests.py:72` 的 B105 固定测试字符串。 |
+| `git diff --check` | 通过。 |
+
+### Codex 离线检查（历史）
+
+| 检查 | 当时结果 |
+| --- | --- |
+| `python manage.py test common.tests common.test_context accounts.tests` | 73/73 通过，2.159 秒，0 跳过。 |
+| `python manage.py check` | 0 issues。 |
+| `python manage.py makemigrations --check --dry-run` | 退出码 0，`No changes detected`。使用离线占位配置，连接不可用，实际数据库迁移历史未核对。 |
+| `python -m pip check` | `No broken requirements found`。 |
+| Bandit（下方命令） | 扫描 1566 行，High 0、Medium 0、Low 1，跳过文件 0 个，`nosec` 跳过 0 行。退出码 1，唯一告警是原有 `accounts/tests.py` 第 72 行的 B105 固定测试字符串。 |
+| `git diff --check` | 通过。 |
+| 真实 MySQL 与数据库系统检查 | 当时进程未继承项目数据库环境变量，13 项真实 MySQL 用例和 `python manage.py check --database default` 留待 A 人工执行。 |
+
+Bandit 的直接启动未返回扫描结果，随后在扫描进程内关闭插件磁盘缓存并完成扫描。
+
+```powershell
+& .\.venv\Scripts\python.exe -c 'from stevedore import _cache; _cache._c._disable_caching = True; from bandit.cli import main; main.main()' -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests
+```
