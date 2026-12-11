@@ -2,27 +2,19 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from datetime import timedelta
 from threading import Event, Thread
-from unittest import SkipTest
 
 from django.contrib.auth import get_user_model
 from django.contrib.sessions.models import Session
+from django.core.management import call_command
 from django.db import DEFAULT_DB_ALIAS, IntegrityError, OperationalError, connection, connections, transaction
 from django.db.migrations.loader import MigrationLoader
 from django.db.transaction import TransactionManagementError
-from django.test import TransactionTestCase
 from django.utils import timezone
 
 from common.exceptions import ResourceNotFound, ServiceUnavailable, StateConflict
 from common.models import SystemWriteLock
 from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
-
-
-class MySQLTransactionTestCase(TransactionTestCase):
-    @classmethod
-    def setUpClass(cls):
-        if connection.vendor != "mysql" or connection.mysql_is_mariadb:
-            raise SkipTest("本组测试需要真实 MySQL/InnoDB。")
-        super().setUpClass()
+from tests.mysql import BusinessMySQLTestCase, MySQLTransactionTestCase
 
 
 class SystemWriteLockMigrationTests(MySQLTransactionTestCase):
@@ -45,27 +37,9 @@ class SystemWriteLockMigrationTests(MySQLTransactionTestCase):
         self.assertEqual(list(SystemWriteLock.objects.values_list("pk", flat=True)), [1])
 
 
-class BusinessTransactionMySQLTests(MySQLTransactionTestCase):
-    wait_timeout = 12
-    join_timeout = 20
-
-    def setUp(self):
-        lock_table = SystemWriteLock._meta.db_table
-        session_table = Session._meta.db_table
-        user_table = get_user_model()._meta.db_table
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s, %s)",
-                [lock_table, session_table, user_table],
-            )
-            self.assertEqual(
-                dict(cursor.fetchall()),
-                {lock_table: "InnoDB", session_table: "InnoDB", user_table: "InnoDB"},
-            )
-        SystemWriteLock.objects.get_or_create(pk=1)
-
+class MissingSystemWriteLockTests(MySQLTransactionTestCase):
     def test_missing_lock_rejects_operation(self):
+        self.assert_innodb_tables(SystemWriteLock, Session, get_user_model())
         SystemWriteLock.objects.filter(pk=1).delete()
 
         with self.assertRaises(ServiceUnavailable) as caught, business_transaction():
@@ -74,6 +48,44 @@ class BusinessTransactionMySQLTests(MySQLTransactionTestCase):
         self.assertEqual(caught.exception.code, "SERVICE_UNAVAILABLE")
         self.assertFalse(SystemWriteLock.objects.exists())
         self.assertTrue(connection.get_autocommit())
+
+
+class BusinessMySQLSetupTests(BusinessMySQLTestCase):
+    def setUp(self):
+        # 每个回归用例单独运行时也从 flush 后的空锁表开始。
+        call_command("flush", database=DEFAULT_DB_ALIAS, interactive=False, verbosity=0)
+        self.assertFalse(SystemWriteLock.objects.exists())
+        super().setUp()
+        self.assertEqual(connection.vendor, "mysql")
+        self.assertFalse(connection.mysql_is_mariadb)
+        self.assert_innodb_tables(Session)
+        self.assertEqual(list(SystemWriteLock.objects.values_list("pk", flat=True)), [1])
+
+    def test_lock_is_initialized_after_flush_and_business_transaction_commits(self):
+        with business_transaction() as receipt:
+            Session.objects.create(session_key="mysql-flush-commit", session_data="", expire_date=timezone.now())
+
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+        self.assertTrue(Session.objects.filter(pk="mysql-flush-commit").exists())
+        self.assertEqual(list(SystemWriteLock.objects.values_list("pk", flat=True)), [1])
+
+    def test_lock_is_initialized_after_flush_and_business_transaction_rolls_back(self):
+        with self.assertRaises(StateConflict), business_transaction() as receipt:
+            SystemWriteLock.objects.get(pk=1).delete()
+            self.assertFalse(SystemWriteLock.objects.exists())
+            raise StateConflict()
+
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.assertEqual(list(SystemWriteLock.objects.values_list("pk", flat=True)), [1])
+
+
+class BusinessTransactionMySQLTests(BusinessMySQLTestCase):
+    wait_timeout = 12
+    join_timeout = 20
+
+    def setUp(self):
+        super().setUp()
+        self.assert_innodb_tables(Session, get_user_model())
 
     def test_outer_transaction_commits_database_write(self):
         with business_transaction() as receipt:

@@ -2,11 +2,11 @@
 
 NIS3368 安全开发模型及安全编程 · 小组项目
 
-多实验室组织、认证、设备与资格、预约、实际使用、故障、请假、公告通知及审计是项目的业务范围。当前 M1，`feature/project-bootstrap` 已完成 Django 骨架、自定义账号模型及初始迁移、公共事务与账号行锁、上下文和共享模板，并通过 Windows 本机 MySQL 基础验收。完整认证授权和业务服务仍待实现，骨架 PR 待评审合并。已冻结需求基线为 v1.2-MVP（PR #1）。v1.3-MVP 候选及设计材料已通过 PR #2 入库，仍待全组正式评审。
+多实验室组织、认证、设备与资格、预约、实际使用、故障、请假、公告通知及审计是项目的业务范围。M1 工程骨架已通过 Windows 和 macOS arm64 的 MySQL 基础验收，PR #5 于 2026-12-11 合并至 `main`。M2 从 A0 公共 MySQL 测试基础开始，完整认证授权和业务服务仍待实现。已冻结需求基线为 v1.2-MVP（PR #1）。v1.3-MVP 候选及设计材料已通过 PR #2 入库，仍待全组正式评审。
 
 ## 技术路线
 
-Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 [requirements.txt](requirements.txt) 为准。macOS 依赖安装及数据库连接、部署环境仍待验证。
+Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 `requirements.txt` 为准。C 已完成 macOS arm64 的依赖安装及 MySQL 接入，部署环境仍待验证。[依赖清单](requirements.txt) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
 
 ## 本地开发
 
@@ -30,7 +30,7 @@ python3.13 -m venv .venv
 source .venv/bin/activate
 ```
 
-在同一终端安装并检查依赖。macOS 上若 `mysqlclient` 需要从源码构建，需准备同架构的 Python、MySQL 客户端开发库，以及编译工具和 `pkg-config`。
+在同一终端安装并检查依赖。macOS arm64 从源码构建 `mysqlclient` 时，准备同架构的 Python、MySQL 客户端开发库、编译工具和 `pkg-config`，并参考指南设置构建参数与运行时库搜索路径。[macOS arm64 构建说明](docs/development-guide.md#macos-arm64-构建-mysqlclient)
 
 ```sh
 python --version
@@ -81,16 +81,22 @@ python manage.py check
 python manage.py test common.tests common.test_context accounts.tests
 ```
 
-骨架分支已配置 `AUTH_USER_MODEL = "accounts.User"`，账号初始迁移和全局锁初始化迁移均已入库。A 已在 Windows 的独立开发库完成首次迁移。新环境按工程约定协调首次迁移，先核对迁移顺序，确认目标是空的独立开发库，并使用专用账号。[工程约定](AGENTS.md) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
+项目已配置 `AUTH_USER_MODEL = "accounts.User"`，账号初始迁移和全局锁初始化迁移均已入库。A 和 C 已分别在独立开发库完成首次迁移。新环境按工程约定协调首次迁移，确认目标是空的独立开发库，并使用专用账号。迁移前通过 Django 实际连接检查 `default_storage_engine`、`sql_mode` 和 `transaction_isolation`，并核对迁移顺序。[工程约定](AGENTS.md) · [数据库检查步骤](docs/development-guide.md#迁移前后检查-mysql)
 
-满足首次迁移条件后，在新开发库运行以下命令。已完成迁移的开发库可以直接启动服务器。
+满足首次迁移条件后，在新开发库迁移并执行数据库系统检查。
 
 ```sh
 python manage.py migrate
+python manage.py check --database default
+```
+
+迁移后通过 Django 查询实际表引擎，确认项目表均为 InnoDB，再启动服务器。[表引擎检查](docs/development-guide.md#迁移前后检查-mysql)
+
+```sh
 python manage.py runserver 127.0.0.1:8000
 ```
 
-需要检查模型与迁移是否同步时，使用 `python manage.py makemigrations --check --dry-run`。准备好独立测试库的权限后，可用 `python manage.py test common.test_transactions_mysql` 单跑真实 MySQL 事务测试，或用 `python manage.py test` 跑全套。Django 默认使用 `test_<MYSQL_DATABASE>`，运行前确认该库允许自动创建、迁移、清空和销毁。
+需要检查模型与迁移是否同步时，使用 `python manage.py makemigrations --check --dry-run`。准备好独立测试库的权限后，可用 `python manage.py test common.test_transactions_mysql` 单跑真实 MySQL 事务测试，或用 `python manage.py test` 跑全套。Django 默认使用 `test_<MYSQL_DATABASE>`，运行前确认该库允许自动创建、迁移、清空和销毁。[公共测试基类](docs/development-guide.md#测试与当前可用范围)
 
 ## 分工
 
