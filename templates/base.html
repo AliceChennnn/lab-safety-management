@@ -1,0 +1,35 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}校园科研实验室安全与设备预约管理平台{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'css/base.css' %}">
+    <link rel="stylesheet" href="{% static 'css/components.css' %}">
+    {% block extra_head %}{% endblock %}
+    <script src="{% static 'js/common.js' %}" defer></script>
+</head>
+<body>
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+
+    <header class="site-header">
+        <span class="site-brand">校园科研实验室安全与设备预约管理平台</span>
+        <nav class="site-header__nav" aria-label="顶部导航">{% block top_nav %}{% endblock %}</nav>
+    </header>
+
+    <div class="site-layout">
+        <aside class="site-sidebar">
+            <button class="button button--secondary site-sidebar__toggle" type="button" aria-controls="site-sidebar-nav" aria-expanded="false" hidden>模块导航</button>
+            <nav id="site-sidebar-nav" aria-label="模块导航">{% block sidebar %}{% endblock %}</nav>
+        </aside>
+
+        <main class="site-main" id="main-content" tabindex="-1">
+            {% include "components/messages.html" %}
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

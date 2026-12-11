@@ -1,0 +1,95 @@
+# 工程接入与公共基础使用说明
+
+本指南面向 A/B/C 的 M1 汇合与 M2 并行开发，本地安装、环境变量和启动命令见 [README](../README.md)。实现任务开始前核对当前分支、工作区、关联 BR / UC / SEC-REQ 和验收条件。规则冲突或安全接口不明确时，由主责成员确认后再继续受影响的实现。 [AGENTS.md](../AGENTS.md) · [SRS](SRS.md) · [业务规则](business-rules.md) · [系统设计](SDD.md) · [数据字典](data-dictionary.md)
+
+## 目录与开发边界
+
+| 目录 | 当前内容与协作责任 |
+| --- | --- |
+| `config/`、`manage.py`、`requirements.txt` | Django 配置与入口。A 统筹设置、全局路由和依赖。 |
+| `common/` | A 统筹。已有全局锁及初始化迁移、公共异常、事务、保存点、事务回执、上下文、账号行锁和公共测试。 |
+| `org/`、`notice/`、`leave/` | A 主责 ORG（组织与成员）、NOTICE（公告与通知）、LEAVE（请假）。 |
+| `accounts/`、`equipment/`、`qualification/`、`audit/` | B 主责 AUTH（账号与认证）、EQUIP（设备）、QUAL（资格）、AUDIT（审计），负责授权基础及安全配置。`accounts/` 已有自定义 `User`、初始迁移及模型测试。 |
+| `reservation/`、`usage/`、`fault/` | C 主责 RES（预约）、USAGE（实际使用与占用）、FAULT（故障）。 |
+| `workflows/` | 目前仅有包入口。A 统筹，触发业务的负责人按流程组织跨模块写入。 |
+| `templates/`、`static/` | A 统筹共享布局、模板组件、CSS 与 JS。 |
+| `tests/` | 预留跨模块集成测试，由 C 统筹。各成员负责本模块测试，现有公共测试位于 `common/`。 |
+
+10 个业务 App 已注册。账号模型已随骨架通过基础验收，业务服务与跨模块流程待实现。各 App 按实际职责增加 `models`、`services`、`selectors`、`forms`、`views`、`urls`。查询保持只读，写入通过主责模块的服务完成。跨模块流程调用双方确认的接口，底层服务沿用调用方的事务。公共模型、迁移、设置、依赖、接口及状态枚举变更提前协调。
+
+## Git 与迁移协作
+
+- 骨架在 `feature/project-bootstrap`，待全组评审后合入 `main`。后续使用 `feature/<module>-<task>`、`fix/<module>-<task>` 或 `docs/<topic>`，通过 PR 汇入 `main`。提交前用 `git status`、`git diff` 和 `git diff --cached` 核对范围及暂存内容。PR 写明修改范围、关联 BR / UC / SEC-REQ、实际执行的检查、跳过项和风险，经其他成员人工评审后合并。
+- 各 App 主责生成、测试并提交本 App 的迁移。跨 App 外键和依赖顺序先协调，合并前按首次迁移条件在空的独立数据库验证完整迁移链。保留已合并的迁移，避免用 `--fake` 掩盖错误。[首次迁移条件](../README.md#检查首次迁移与启动)
+
+## 公共事务
+
+`common.transactions.business_transaction(*, lab_ids=(), request_id=None)` 用于同步 Django/MySQL 关键写入，要求默认库开启 autocommit，由流程入口独占最外层事务。保持 `ATOMIC_REQUESTS=False`，入口外不要包 `atomic()`，内部服务也不要再次开启 `business_transaction()`。入口先对 `SystemWriteLock(pk=1)` 加行锁，记录缺失时拒绝执行。`lab_ids` 为预留参数，当前所有调用共享同一把锁。`request_id` 由可信服务端入口生成，用于关联运行日志。
+
+流程先检查输入、CSRF、初步身份和范围。进入事务后按全局锁 → 必要 `User` 行锁（按主键升序）→ Session 等必要记录的顺序取锁，再采样服务端时间、重验会话、账号、范围及对象权限。遇到额外锁等待或可能跨过截止时间，在决策前重新取时并重验。仅用账号锁的认证流程禁止反向获取全局锁。持锁期间避免外部网络 I/O 和等待人工操作。这些认证、授权和业务步骤由后续流程实现，公共事务提供锁与事务边界。
+
+`common.transactions.lock_users(*, user_ids)` 在已取得全局锁的公共事务中使用。一次传入本次操作所需的全部账号 ID，包括适用的操作者账号。函数对正整数 ID 去重后按主键升序逐个加行锁，返回以主键为键的字典，包含禁用账号。空集合返回 `{}`。无效 ID 抛出 `InvalidInput`，缺少任一账号抛出 `ResourceNotFound`，事务边界不符抛出 `TransactionManagementError`。行锁由外层事务持有，调用方负责后续认证和授权。
+
+`business_savepoint()` 仅用于公共事务内部。确认身份与范围后，若有独立到期事实，先在外层写入到期状态、相应成功审计和必要通知。再进入保存点执行用户操作，将其业务修改、成功审计和必要通知一起写入。下面是调用结构，注释处由各业务流程实现。
+
+```python
+from common.exceptions import ExpectedBusinessError
+from common.transactions import business_savepoint, business_transaction
+
+rejection = None
+with business_transaction(request_id=request_id) as receipt:
+    # 锁定必要记录，取时并重验身份和范围，处理独立到期事实。
+    try:
+        with business_savepoint():
+            # 执行业务校验、写入、成功审计和必要通知。
+            ...
+    except ExpectedBusinessError as error:
+        rejection = error
+
+# 外层正常结束后，结合 receipt.outcome 和 rejection 形成响应。
+```
+
+让预期拒绝先退出保存点，在回滚完成后于保存点外捕获，这样外层仍可提交独立到期事实。数据库错误、`ServiceUnavailable`、成功审计或必要通知的写入异常，以及其他非预期异常均应退出外层事务。必要审计和通知不得放到 `on_commit()`。在事务结束后，独立尽力记录已确认的失败或拒绝。
+
+### 读取事务结果
+
+`receipt.outcome` 在外层 `with` 退出前为 `None`。外层异常应在 `with` 外处理。若进入失败且未取得回执，本次未提交业务写入。事务结果只描述本次数据库事务，业务结果由流程决定。
+
+| 结果 | 处理方式 |
+| --- | --- |
+| `COMMITTED` | 按真实业务分支响应。外层可能只提交了独立到期事实，此时仍应返回用户操作被拒绝。 |
+| `ROLLED_BACK` | 本次未提交，按已证实的失败处理。到期事实可由后续合法流程重新处理。 |
+| `UNKNOWN` / `CommitOutcomeUnknown` | 公共入口丢弃原连接并记录 `COMMIT_OUTCOME_UNKNOWN`，日志只附符合格式的服务端 `request_id`。可用新连接在当前授权范围内，以业务记录、稳定事件键或成功审计唯一关联本次操作。无法唯一核实时保持未知，提示先查询状态，禁止自动重放或补记推测的成功、失败和回滚审计。 |
+| `PostCommitError` | 已确认提交，后续处理失败，回执仍为 `COMMITTED`。保留已提交的业务、审计和通知事实，按原业务分支处理，禁止重试原写入或记作业务回滚。 |
+
+## 上下文与安全边界
+
+`common.context` 中的类型是不可变的元数据对象，只检查各自约定的字段一致性。身份、Session、角色、范围及对象权限必须由服务端验证。业务表单和请求参数不得指定操作者、角色、审计身份、事件键或锁后时间。来源 IP 取自可信入口，经过代理时只使用可信代理校验的值。
+
+| 类型 | 用途 |
+| --- | --- |
+| `RequestContext` | 可信入口携带 `actor_id`、`session_key`、`request_id` 和来源 IP，供后续 Session 重验。`session_key` 隐藏于 `repr`，整个上下文及其凭证均不得序列化到审计、日志或响应。 |
+| `OperationContext` | 已验证流程或内部系统事件的操作元数据。`Scope.LAB` 带已验证的 `lab_id`，`Scope.PLATFORM` 无 `lab_id`。使用带时区的锁后时间，`event_key` 由服务端生成并稳定标识一次事件。 |
+| `system_context(...)` | 仅供内部系统事件。自动生成 `request_id`，固定 `SYSTEM`、无账号和来源 IP，调用方提供合法范围、时间和事件键。 |
+| `AnonymousAuditContext` | 认证身份建立前的失败审计，固定匿名、平台范围、无操作者 ID。候选账号仅在服务端核实且白名单允许时作为审计目标。 |
+| `DeniedAuditContext` | 受保护请求取得完整操作上下文前被拒绝，记录已核实的事实。默认用平台范围，只有实验室范围独立核实且事件允许当地审计访问时才用 `LAB`。无法证实身份时用匿名平台范围。 |
+
+两种审计上下文仅用于失败或拒绝审计。审计数据按字段白名单选取，排除密码、哈希、Session、CSRF Token、凭证及不必要的私人正文。
+
+## 共享模板与样式
+
+- 业务模板用 `{% extends "base.html" %}`。用 `title` 设置页面标题，`top_nav` 和 `sidebar` 提供导航，`content` 放主内容，`extra_head` 和 `extra_js` 分别加载页面专用样式或脚本。基础模板已加载 `base.css`、`components.css`、`common.js` 及 Django 消息组件。导航可复用 `.nav-list` 和 `.nav-link`，当前项用 `aria-current="page"`。
+- 卡片用 `.card`，按钮用 `.button` 并按需加 `.button--secondary` 或 `.button--danger`。表单用 `.form-field`、`.form-help`、`.errorlist` 和 `.form-actions`，无效控件标记 `aria-invalid="true"`。数据表用 `.table-wrap` 包裹 `.data-table`。状态用 `.status` 叠加 `.status--info`、`.status--success`、`.status--warning` 或 `.status--danger`，并保留状态文字。
+- 分页用 `{% include "components/pagination.html" %}`。传入 Django 的 `page_obj`，通过带 `request` 的模板上下文保留筛选参数。保持模板自动转义，写操作使用 POST 表单并加入 `{% csrf_token %}`。导航显示在服务端授权之后决定，每个请求仍须检查对象权限。
+
+## 测试与当前可用范围
+
+| 层级 | 运行方式与验证范围 |
+| --- | --- |
+| 普通单元测试 | `python manage.py test common.tests common.test_context accounts.tests`。用 `SimpleTestCase` 验证账号模型及初始迁移定义、上下文、异常、锁模型及事务分支，事务测试用替身模拟驱动和查询，无需建库。 |
+| 真实 MySQL 测试 | 用独立测试库运行 `python manage.py test common.test_transactions_mysql`。使用 `TransactionTestCase` 验证迁移初始化、MySQL CHECK、保存点与整体回滚、提交、账号行锁的查询顺序，以及不同连接间全局锁和账号行锁的等待与释放。实际行锁、唯一约束和并发一致性需要 MySQL/InnoDB 证据。 |
+| 当前全量测试 | `python manage.py test`。包括普通单元测试和真实 MySQL 测试，运行前确认测试库权限。 |
+
+2026-12-11，组长在 Windows 本机通过首次空库迁移和当前全量测试，记录了静态扫描结果与 B105 的人工研判。[M1 骨架验收证据](PROGRESS.md#7-m1-骨架验收证据)
+
+后续仍需验证 macOS 接入和真实 MySQL 提交回执丢失场景。完整认证授权、Session 重验、`prepare_operation_context` 联调、业务服务与跨模块流程待开展。[接口约定](interfaces.md) · [遗留事项](PROGRESS.md#8-遗留事项)

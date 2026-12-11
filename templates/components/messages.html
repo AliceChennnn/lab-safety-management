@@ -1,0 +1,15 @@
+{% if messages %}
+    <ul class="messages" aria-label="系统消息">
+        {% for message in messages %}
+            {% if message.level == DEFAULT_MESSAGE_LEVELS.ERROR %}
+                <li class="message message--danger"><strong>错误</strong><span>{{ message|force_escape }}</span></li>
+            {% elif message.level == DEFAULT_MESSAGE_LEVELS.WARNING %}
+                <li class="message message--warning"><strong>警告</strong><span>{{ message|force_escape }}</span></li>
+            {% elif message.level == DEFAULT_MESSAGE_LEVELS.SUCCESS %}
+                <li class="message message--success"><strong>成功</strong><span>{{ message|force_escape }}</span></li>
+            {% else %}
+                <li class="message message--info"><strong>提示</strong><span>{{ message|force_escape }}</span></li>
+            {% endif %}
+        {% endfor %}
+    </ul>
+{% endif %}
