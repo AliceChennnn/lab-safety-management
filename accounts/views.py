@@ -1,0 +1,169 @@
+from django import forms
+from django.conf import settings
+from django.contrib.auth.forms import UsernameField
+from django.db import Error
+from django.middleware.csrf import rotate_token
+from django.shortcuts import redirect, render
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
+from django.views.decorators.http import require_http_methods, require_POST
+
+from audit.services import Action, Result, record_denial
+from common.context import DeniedAuditContext
+from common.enums import ActorRole, Scope
+from common.exceptions import AuthRequired, BusinessError, InvalidInput, ServiceUnavailable, StateConflict
+
+from .forms import BusinessRegistrationForm
+from .middleware import request_context, request_metadata
+from .models import User
+from .services import authenticate_login, change_password, logout_current, refresh_session, register_business
+
+
+class LoginForm(forms.Form):
+    username = UsernameField(label="用户名", max_length=150)
+    password = forms.CharField(label="密码", strip=False, max_length=128, widget=forms.PasswordInput)
+
+
+class PasswordChangeForm(forms.Form):
+    old_password = forms.CharField(label="原密码", strip=False, max_length=128, widget=forms.PasswordInput)
+    new_password = forms.CharField(label="新密码", strip=False, max_length=128, widget=forms.PasswordInput)
+    confirmation = forms.CharField(label="确认新密码", strip=False, max_length=128, widget=forms.PasswordInput)
+
+    def clean_confirmation(self):
+        confirmation = self.cleaned_data["confirmation"]
+        if "new_password" in self.cleaned_data and self.cleaned_data["new_password"] != confirmation:
+            raise forms.ValidationError("两次新密码不一致。")
+        return confirmation
+
+
+def _form(request, title, form=None, *, error=None, status=200):
+    return render(request, "accounts/form.html", {"title": title, "form": form, "error": error},
+                  status=status)
+
+
+def _unavailable(request, error):
+    if isinstance(error, Error):
+        error = ServiceUnavailable()
+    return _form(request, "暂时无法完成操作", error=error.safe_message, status=503)
+
+
+def _require_login(request):
+    metadata = request_metadata(request)
+    ctx = DeniedAuditContext(None, ActorRole.ANONYMOUS, Scope.PLATFORM, None, timezone.now(),
+                             metadata.request_id, metadata.source_ip)
+    record_denial(ctx=ctx, action=Action.PROTECTED_ACCESS, result=Result.DENIED,
+                  reason_code="AUTH_REQUIRED")
+    return redirect("accounts:login")
+
+
+def _end_session(response):
+    response.delete_cookie(settings.SESSION_COOKIE_NAME, path=settings.SESSION_COOKIE_PATH,
+                           domain=settings.SESSION_COOKIE_DOMAIN, samesite="Lax")
+    return response
+
+
+def _return_to_login(request):
+    entry = "accounts:platform_login" if request.user.account_type == User.AccountType.ADMIN else "accounts:login"
+    return _end_session(redirect(entry))
+
+
+@never_cache
+@require_http_methods(["GET", "POST"])
+@sensitive_post_parameters("password1", "password2")
+@sensitive_variables("form")
+def register_view(request):
+    form = BusinessRegistrationForm(request.POST if request.method == "POST" else None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            register_business(username=form.cleaned_data["username"], password=form.cleaned_data["password1"],
+                              request_ctx=request_metadata(request))
+        except StateConflict as error:
+            return _form(request, "注册业务账号", form, error=error.safe_message, status=409)
+        except InvalidInput as error:
+            return _form(request, "注册业务账号", form, error=error.safe_message, status=400)
+        except (BusinessError, Error) as error:
+            return _unavailable(request, error)
+        return redirect("accounts:login")
+    return _form(request, "注册业务账号", form, status=400 if request.method == "POST" else 200)
+
+
+@never_cache
+@require_http_methods(["GET", "POST"])
+@sensitive_post_parameters("password")
+@sensitive_variables("form", "result")
+def login_view(request, *, expected_type=User.AccountType.BUSINESS):
+    title = "平台管理员登录" if expected_type == User.AccountType.ADMIN else "业务账号登录"
+    form = LoginForm(request.POST if request.method == "POST" else None)
+    if request.method == "GET":
+        return _form(request, title, form)
+    valid = form.is_valid()
+    try:
+        result = authenticate_login(
+            username=form.cleaned_data["username"] if valid else "",
+            password=form.cleaned_data["password"] if valid else "",
+            expected_type=expected_type,
+            request_ctx=request_metadata(request),
+        )
+    except (BusinessError, Error) as error:
+        return _unavailable(request, error)
+    if result.session_key is None:
+        return _form(request, title, LoginForm(), error="无法登录，请检查账号或密码。", status=400)
+    rotate_token(request)
+    response = redirect("accounts:home")
+    response.set_cookie(
+        settings.SESSION_COOKIE_NAME, result.session_key, httponly=True, samesite="Lax",
+        secure=settings.SESSION_COOKIE_SECURE or request.is_secure(), path=settings.SESSION_COOKIE_PATH,
+        domain=settings.SESSION_COOKIE_DOMAIN,
+    )
+    return response
+
+
+@never_cache
+@require_http_methods(["GET", "HEAD"])
+def home(request):
+    try:
+        ctx = request_context(request)
+        user = refresh_session(ctx) if request.method == "GET" else request.user
+    except AuthRequired:
+        if request_metadata(request).previous_session_key:
+            return _require_login(request)
+        return redirect("accounts:login")
+    except (BusinessError, Error) as error:
+        return _unavailable(request, error)
+    return render(request, "accounts/home.html", {"account": user})
+
+
+@never_cache
+@require_POST
+def logout_view(request):
+    try:
+        logout_current(request_context(request))
+    except AuthRequired:
+        return _require_login(request)
+    except (BusinessError, Error) as error:
+        return _unavailable(request, error)
+    return _return_to_login(request)
+
+
+@never_cache
+@require_http_methods(["GET", "POST"])
+@sensitive_post_parameters("old_password", "new_password", "confirmation")
+@sensitive_variables("form", "ctx")
+def password_view(request):
+    form = PasswordChangeForm(request.POST if request.method == "POST" else None)
+    try:
+        ctx = request_context(request)
+        if request.method == "GET":
+            refresh_session(ctx)
+        elif form.is_valid():
+            change_password(ctx, old_password=form.cleaned_data["old_password"],
+                            new_password=form.cleaned_data["new_password"])
+            return _return_to_login(request)
+    except AuthRequired:
+        return _require_login(request)
+    except InvalidInput as error:
+        return _form(request, "修改密码", form, error=error.safe_message, status=400)
+    except (BusinessError, Error) as error:
+        return _unavailable(request, error)
+    return _form(request, "修改密码", form, status=400 if request.method == "POST" else 200)
