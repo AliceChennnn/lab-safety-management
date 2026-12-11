@@ -116,6 +116,19 @@ A2 接口为内部只读查询，读取数据库当前状态，数据库异常�
 
 提前结束请假保留原始时间和实际有效截止，未执行旧预约不恢复；请假审批 workflow 使用 C 实际使用冲突检查及预约取消服务。
 
+### A5 LEAVE 实施细化（待全组核对）
+
+| `leave.selectors` 内部函数 | 用途 |
+|---|---|
+| `has_approved_leave_conflict(*, membership_id: int, start_at: datetime, end_at: datetime, now: datetime) -> bool` | 预约提交、批准、开始使用时检查同一成员关系的有效 `APPROVED` 请假。已批准的未来请假参与，限制区间为 `[start_at, effective_end_at)`。 |
+| `has_leave_request_conflict(*, membership_id: int, start_at: datetime, end_at: datetime, now: datetime, exclude_request_id: int \| None = None) -> bool` | A 提出的请假提交和审批查重接口。有效批准使用同一口径，`PENDING` 仅在其 `start_at > now` 时以原区间参与。审批时可传入锁内核验的当前申请主键以排除自身。 |
+
+- 两个查询只按具体 `membership_id` 匹配，终态均已解除限制。目标区间取从 `now` 起的剩余部分 `[max(start_at, now), end_at)`，`end_at <= now` 返回 `False`。开始使用时传入原预约区间，即使原开始早于 `now`，仍检查剩余区间。请假与目标相邻时无冲突，已批准请假在 `effective_end_at == now` 时已失效。比较以绝对时刻为准。
+- 两个查询接受正的有符号 BIGINT ID 和带时区的时间，要求目标 `end_at > start_at`。非法输入抛出 `InvalidInput`，数据库异常原样传播。分钟对齐、提交时间限制及写入状态校验由后续请假服务执行。
+- 关键业务调用者依第 1、2 节持公共锁及必要行锁，重验 Session、当前账号、实验室、成员和对象，传入锁后取得的 `now`。C 从已核验的提交成员关系或真实预约取得 `membership_id`。请假审批方从真实申请取得成员关系及排除 ID。两项 ID 都由可信服务端绑定。两个查询均为只读，权限、到期状态变更、审计和通知由相应的调用路径负责。
+- `LeaveRequest` 保留原始区间和实际有效截止。新建时由写服务将 `effective_end_at` 显式设为 `end_at`。数据库要求 `end_at > start_at` 和 `effective_end_at <= end_at`，并要求待审、批准记录的有效截止晚于原开始。数据库接受有效截止等于或早于原开始的终态历史记录。生效前取消和终止时 `effective_end_at` 与 `terminated_at` 的具体赋值仍待写流程评审。原区间保留、状态转换、文本校验及同成员有效申请不重叠由写服务负责，查重和写入须在同一公共锁事务内完成。
+- 后续 LEAVE workflow 先用 C 的实际使用检查，存在适用冲突时拒绝批准。批准、取消全部重叠的未执行预约、成功审计和必要通知须原子提交。实际占用保留至确认实际停止。B 的禁用 workflow 取消待审请假并保留已批准请假有效期。退出、移除、解散流程终止相关未完成请假。解除限制后，已取消的预约保持取消。
+
 ### A4 NOTICE 实施细化（待人工确认）
 
 - 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 的 27 种固定纯文本模板只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。

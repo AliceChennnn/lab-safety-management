@@ -116,6 +116,7 @@
 | M2.A0 | 公共 MySQL 测试基础及 M1 工程记录收尾 | A | `TESTED`、`MERGED`。Windows 真实 MySQL 验收 86/86 通过；PR #6 已合入 main（`a7538b2`），ORG 分支集成见文末。 |
 | M2.A1～A3 | ORG 模型、成员权限与交叉审批授权 | A | `TESTED`，A 在 A0 集成提交上真实全量回归 134/134。联合 PR #7 待人工评审。 |
 | M2.A4 | NOTICE 个人通知最小基础能力 | A | `TESTED`，整改后真实 MySQL 专项 22/22、全量 171/171，独立 AI 评审及定向复核完成。B/C 人工确认与真实业务联调待办。 |
+| M2.A5 | LEAVE 模型及冲突查询基础 | A | `TESTED`，A 在真实 MySQL 环境全量回归 203/203 通过，含 19 项 A5 MySQL 专项。独立 AI 评审完成，时间口径、终态字段赋值确认及真实业务联调待办。 |
 
 本轮验证见[第 9 节](#9-m2a0-验证记录)。
 
@@ -422,3 +423,47 @@ QUAL 集成测试建议（待 B 后续实施）：增加“唯一正式且有效
 | 全量 Bandit 扫描 | 3677 行，High 0、Medium 0、Low 1。唯一告警为既有 `accounts/tests.py:72` 的 B105 合成密码哈希测试输入。 |
 
 B/C 人工确认历史重放细化以及真实 QUAL、RES、USAGE、FAULT 业务联调仍待完成。确认故障导致预约实际取消的触发契约与业务变更、成功审计及必要通知的联合事务验收由对应 workflow 完成。
+
+## M2.A5 LEAVE 模型与只读冲突查询
+
+2026-12-11，`feature/notice-leave-foundation` 起始工作区干净，HEAD 为 A4 独立本地提交 `2294dd4`。A5 状态为 `TESTED`，A 的真实 MySQL 验收及独立 AI 评审均已完成。正式需求基线仍为 v1.2-MVP，下面的实施细化属于 v1.3-MVP 内部开发评审范围。
+
+- `leave/models.py` 与 `leave.0001_initial` 实现原始区间、有效截止、审批及历史字段，依赖 `org.0001_initial` 和自定义 User 首迁移。两条历史外键受保护，索引按成员关系、状态和开始时间组织。有效截止不晚于原结束，原区间及待审、批准的有效区间均为正长度。终态截止与原开始的具体关系由后续写流程核对。
+- `leave/selectors.py` 提供预约侧已批准请假查询及请假侧待审、已批准申请查重。两个查询按具体成员关系和半开区间匹配目标剩余时间。已到有效截止的批准和已到开始的待审即使状态待同步也解除限制。精确签名、调用前置条件及 B/C 联动待办见[接口第 6 节](interfaces.md#6-leave--noticea)。
+- 追踪 BR-LEAVE-02～08、15～19、22～29、35～37，UC-22/23，SEC-REQ-05/08/11/12/13/15/20。本轮提供成员关系隔离、时段证据、ORM 及必要参数校验、只读查询。对象授权、事务内审批与预约变更的互斥、状态转换、实际占用、审计及通知仍待相应流程联调和验收。
+
+### A5 离线验收
+
+| 检查 | 实际结果 |
+|---|---|
+| `DiscoverRunner.run_tests()`，标签为 `common.tests common.test_context accounts.tests org.tests org.test_permissions org.test_approvals notice.tests leave.tests`，verbosity 1 | 120/120 通过，2.065 秒，0 失败、0 错误、0 跳过。 |
+| `DiscoverRunner.build_suite()`，按公共 MySQL 基类分类 | 发现 203 项，测试 ID 无重复。保留基线 107 项普通和 64 项真实 MySQL，A5 新增 13 项普通和 19 项真实 MySQL。 |
+| `check` 与 `makemigrations --check --dry-run` | 0 issues 和 `No changes detected`。 |
+| `Bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests` | 扫描 4304 行，High 0、Medium 0、Low 1，退出码 1。唯一告警是 `accounts/tests.py:72` 既有合成密码输入 B105，0 跳过文件。 |
+| `git diff --check`、`git diff --cached --check` 及新增文件的 `git diff --no-index --check` | 无空白错误。 |
+
+Django 离线检查使用进程内 dummy backend 及占位配置，迁移一致性结果覆盖模型与迁移文件。
+
+### A 的 A5 真实 MySQL 验收
+
+以下结果由 A 在现有独立环境实测并提供。
+
+| 检查 | 实际结果 |
+|---|---|
+| `python manage.py test --noinput --verbosity 1` | 203/203 通过，27.670 秒，0 失败、0 错误、0 跳过。包含 120 项普通测试和 83 项真实 MySQL 测试。独立测试库正常创建和销毁。 |
+| `python manage.py check --database default` | 0 issues。 |
+| `python manage.py makemigrations --check --dry-run` | `No changes detected`。 |
+| 全量 Bandit 扫描 | 扫描 4304 行，High 0、Medium 0、Low 1。唯一告警为 `accounts/tests.py:72` 既有 B105，0 跳过文件、0 行 `nosec`。 |
+| `git diff --check` | 仅有 CRLF 转换提示。 |
+
+A5 新增的 19 项 MySQL 专项随全量执行并全部通过，覆盖 InnoDB、历史外键、时间约束、有效时段、成员关系隔离和只读行为。专项未单独执行，27.670 秒为全量耗时。
+
+### A5 独立 AI 评审
+
+A 提供的评审结论为 P0、P1、P2、P3 均无可确认的增量缺陷。独立普通测试 120/120 通过，耗时 2.021 秒。全量发现 203 个唯一测试 ID，含 120 项普通测试和 83 项真实 MySQL 测试，既有 171 项测试全部保留。A 的真实 MySQL 全量结果、数据库检查、迁移一致性检查及 Bandit 结果见上节实测记录。
+
+### A5 后续确认与联调
+
+- 查询按 `[max(start_at, now), end_at)` 判断目标剩余区间，此口径待 A/C 确认。
+- 生效前取消或终止时 `effective_end_at` 与 `terminated_at` 的具体赋值待写流程确认。
+- 真实业务联调仍需验证请假审批与预约写入的并发互斥，以及审批、取消冲突预约、成功审计及必要通知的原子性。
