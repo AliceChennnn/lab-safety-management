@@ -175,3 +175,39 @@ python -m bandit -r accounts org equipment qualification reservation usage fault
 | A 修复后人工全量回归（Windows / 真实 MySQL） | 104/104 通过，耗时 10.364 秒，测试库正常销毁。 |
 
 局部自查确认四个模型及初始迁移的字段、枚举、默认值、历史外键、结果关联和成员关系约束与数据字典一致。对应模型与 MySQL 测试覆盖这些约定。离线检查使用 Django dummy backend。待 A0 合并后统一复用公共 MySQL 测试基类。
+
+## M2.A2 ORG 成员查询、权限及负责人计数
+
+2026-12-11，任务分支 `feature/org-models`，基于 A1 独立提交 `5c6c740`。状态 `TESTED`，A 已确认真实 MySQL 全量回归及验收检查通过。B/C 人工确认及正式合并待完成。关联 BR-ORG-01、02、05、08、10～12、14、17、18，BR-AUTH-03、04、06～08、10、12，UC-02、04～07，SEC-REQ-04～07。
+
+- `org.permissions` 提供有效实验室、当前成员和当前负责人校验。成员校验按用户与实验室 ID 联查有效 BUSINESS 账号、ACTIVE 实验室和 ACTIVE 成员关系。负责人在此基础上核对当地角色。`require_active_lab` 的调用者须先验证适用范围。关键写操作由调用者持公共事务及必要行锁，在 AUTH 重验当前 Session 和账号后重新执行范围、角色及目标对象校验。
+- `org.selectors` 的正式计数按指定实验室 ACTIVE/LEADER 成员记录统计。有效计数再过滤 ACTIVE 实验室及有效 BUSINESS 账号。临时登录锁定与两种计数、当前成员权限独立。查询只读，数据库异常向上传播。
+- A2 采用 `ResourceNotFound`（404）统一处理无法确认有效对象范围的情况，包括不存在的账号或实验室、无当前成员关系、账号禁用、ADMIN 和实验室归档。确认当前当地成员后，负责人角色不足返回 `AccessDenied`（403）。Session 拒绝由 AUTH 处理。
+- 缺失实验室的两种计数均为 0。按成员记录统计的正式计数包含归档实验室异常残留的 ACTIVE/LEADER 记录及异常 ADMIN 的 ACTIVE/LEADER 记录，有效计数排除这两类记录。异常映射与计数边界见 [A 提出的接口细化](interfaces.md#4-orga)，待 B/C 人工确认。
+- 新增普通测试 3 项、真实 MySQL 测试 8 项。MySQL 用例覆盖跨实验室角色、无权对象、禁用与登录锁定、归档、异常 ADMIN、免职、结束与重入、只读性。A0 的公共测试支持待评审，本轮测试使用 ORG 自身数据，无需初始化 `SystemWriteLock`。
+
+| 检查 | A2 初次实现结果 |
+| --- | --- |
+| `test org.tests org.test_permissions common.tests common.test_context accounts.tests --verbosity 2` | 通过进程内临时 Django 设置调用，85/85 通过，0 失败、0 跳过，耗时 2.079 秒。 |
+| `check`、`makemigrations --check --dry-run` | 同一离线方式分别执行，0 issues、`No changes detected`。仅核对模型与迁移文件。 |
+| `bandit -r org` | 退出码 0，扫描 752 行，High、Medium、Low 均为 0，跳过文件 0 个。扫描进程内关闭插件磁盘缓存。 |
+| Django `DiscoverRunner.build_suite()` | 全量发现 115 项，ORG 发现 31 项，A2 发现 11 项。 |
+| `git diff --check` 及新增文件空白检查 | 通过。 |
+| 真实 MySQL | 初次实现阶段未继承数据库环境变量，未执行。后续结果见下方 A 的人工验收记录。 |
+
+离线 Django 检查使用 dummy backend。全量 115 项由 85 项普通测试和 30 项真实 MySQL 测试组成，包含 A1 已执行并通过的测试。
+
+### A1/A2 独立 AI 评审与组长决议（2026-12-11）
+
+- A1 和 A2 的独立 AI 代码评审已完成。A1 未发现阻断性缺陷。A2 记录了一项 P1，来源是 v1.2-MVP 的 BR-AUTH-03～05、BR-ORG-01/02 与 v1.3-MVP 候选设计之间的账号权限差异。按 v1.2，平台管理员另有当地角色时可按该身份参与内部业务。A2 的 `BUSINESS` 过滤符合 v1.3 候选的独立账号规则。
+- A 以组长身份确认采用 v1.3 独立账号规则作为后续开发依据。A2 保留 `BUSINESS` 过滤，补充只读接口文档字符串和异常数据边界。P1 已有组长开发决议，A2 可继续推进，A3 可按本轮确认的开发规则实现。规则对照见 [账号权限开发决议](business-rules.md#账号权限开发决议2026-12-11)。
+- A3 判断免审批前，须在公共事务及必要行锁内重验有效实验室、当前 Session 和账号、当地身份及适用业务规则。单个计数为 `1` 不足以放行，异常成员记录不得用于自动放行。A3 本轮保持待实现。
+- B/C 对独立账号规则和 A2 接口细化的人工确认仍待完成，A1+A2 最终合并须完成相应人工确认及验收。v1.2-MVP 仍是已冻结基线，v1.3-MVP 的完整评审与冻结仍待完成。
+
+| 检查 | 评审整改结果 |
+| --- | --- |
+| `test org.tests org.test_permissions common.tests common.test_context accounts.tests --verbosity 1` | 使用进程内 dummy backend 设置，85/85 通过，耗时 1.952 秒，0 失败、0 跳过。 |
+| `check`、`makemigrations --check --dry-run` | 同一离线方式分别执行，0 issues、`No changes detected`。 |
+| Django `DiscoverRunner.build_suite()` | 发现 115 项，其中 85 项普通测试、30 项真实 MySQL 测试。既有用例内容保留。 |
+| A 人工全量回归（真实 MySQL） | A 确认 115/115 通过，其中 85 项普通测试、30 项真实 MySQL 测试。 |
+| 全量 Bandit 及其余验收检查 | A 确认全部通过。 |
