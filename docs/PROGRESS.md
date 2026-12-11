@@ -117,6 +117,7 @@
 | M2.A1～A3 | ORG 模型、成员权限与交叉审批授权 | A | `TESTED`，A 在 A0 集成提交上真实全量回归 134/134。联合 PR #7 待人工评审。 |
 | M2.A4 | NOTICE 个人通知最小基础能力 | A | `TESTED`，整改后真实 MySQL 专项 22/22、全量 171/171，独立 AI 评审及定向复核完成。B/C 人工确认与真实业务联调待办。 |
 | M2.A5 | LEAVE 模型及冲突查询基础 | A | `TESTED`，A 在真实 MySQL 环境全量回归 203/203 通过，含 19 项 A5 MySQL 专项。独立 AI 评审完成，时间口径、终态字段赋值确认及真实业务联调待办。 |
+| M2.A6.1 | 实验室创建申请及审批内部写服务 | A | `TESTED`，独立 AI 评审及定向复核完成，原 P2 已关闭，无新增缺陷。A 在真实 MySQL 环境全量复验 234/234 通过。 |
 
 本轮验证见[第 9 节](#9-m2a0-验证记录)。
 
@@ -467,3 +468,67 @@ A 提供的评审结论为 P0、P1、P2、P3 均无可确认的增量缺陷。�
 - 查询按 `[max(start_at, now), end_at)` 判断目标剩余区间，此口径待 A/C 确认。
 - 生效前取消或终止时 `effective_end_at` 与 `terminated_at` 的具体赋值待写流程确认。
 - 真实业务联调仍需验证请假审批与预约写入的并发互斥，以及审批、取消冲突预约、成功审计及必要通知的原子性。
+
+## M2.A6.1 实验室创建申请及审批内部写服务
+
+2026-12-11，分支 `feature/org-workflows`，起点 `fd7bc28`（A5），历史包含 `2294dd4`（A4）和 `a64c38f`（A1～A3 验收记录）。A6.1 状态为 `TESTED`，A 的真实 MySQL 全量复验、独立 AI 评审及定向复核均已完成。
+
+- `org/services.py` 实现提交、批准、驳回。提交绑定当前有效 `BUSINESS` 并创建待审申请。有效 `ADMIN` 在平台范围重验待审申请，批准时依序创建实验室和申请人的首任负责人关系，再写回申请审批结果。驳回仅写申请评审信息。接口检查当前数据库账号、允许字段及对象状态，复用公共事务保存点。
+- `org/test_lab_creation_services.py` 新增 8 项普通测试。`org/test_lab_creation_services_mysql.py` 新增 16 项真实 MySQL 测试，覆盖权限、真实主体绑定、终态保护、公共事务入口、整笔回滚、成员关系约束失败、双连接竞争及真实 NOTICE 联动。测试构造受控内部上下文。
+- `docs/interfaces.md` 记录实际接口、行锁和异常契约，以及 A6.2 候选通知键、范围派生、AUTH/AUDIT 依赖及事件白名单。名称冲突、重复待审限制和禁用自动失效口径待全组确认。无效申请人无法获批，仍处于 `PENDING` 的记录可正式驳回。
+- 关联 BR-ORG-03/13、BR-AUTH-03～05/08、UC-03、SEC-REQ-04/05/06/12/13/17/20/21/24。Session 重验及审计属于 A6.2 验收证据。本轮提供 ORG 和 NOTICE 的接口组合用例。
+
+### A6.1 整改前离线检查
+
+| 检查 | 实际结果 |
+|---|---|
+| `DiscoverRunner.build_suite()` 和 `DiscoverRunner.run_tests()`，verbosity 1 | 发现 227 个唯一测试 ID，保留 203 项基线。使用 Django dummy backend 运行 128 项普通测试，全部通过，2.325 秒，0 失败、0 错误、0 跳过。99 项 MySQL 用例仅发现。 |
+| `call_command('check')`、`call_command('makemigrations', check=True, dry_run=True)` | Django dummy backend 下分别为 0 issues、`No changes detected`，仅核对模型与迁移文件一致性。 |
+| Bandit 扫描 `org/services.py` 及两个新增测试文件 | 退出码 0，扫描 566 行，0 告警、0 跳过文件。 |
+| `bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests` | 退出码 1，扫描 4870 行，High 0、Medium 0、Low 1。唯一告警为 `accounts/tests.py:72` 既有合成密码输入 B105，0 跳过文件。两次扫描在进程内关闭插件磁盘缓存。 |
+| `git diff --check`、`git diff --cached --check` 及新增文件的 `git diff --no-index --check` | 无空白错误，`docs/PROGRESS.md` 有 CRLF 转 LF 提示。 |
+
+### A 的 A6.1 整改前真实 MySQL 验收
+
+以下为 A 在独立测试环境实测并提供的结果。
+
+| 检查 | 实际结果 |
+|---|---|
+| 全量测试 | 227/227 通过，耗时 34.893 秒。包含 128 项普通测试和 99 项真实 MySQL 测试，0 失败、0 错误、0 跳过。独立测试库正常创建和销毁。 |
+| A6.1 新增 MySQL 专项 | 16 项随全量执行并全部通过，未单独运行。 |
+| `check --database default` | 0 issues。 |
+| `makemigrations --check --dry-run` | `No changes detected`。 |
+| 全量 Bandit 扫描 | 扫描 4870 行，High 0、Medium 0、Low 1。唯一告警为既有 B105，0 跳过文件、0 行 `nosec`。 |
+
+### A6.1 独立 AI 评审及整改
+
+- 独立评审发现 1 项 P2，P0、P1、P3 各 0 项。批准服务此前直接从待审申请复制名称和描述，可能将绕过提交校验的异常文本带入正式实验室。整改前用普通回归测试复现了纯空白名称、超长名称、超长描述三个子用例的失败。关联 UC-03、BR-ORG-03/13、SEC-REQ-13/20。
+- `org/services.py` 在批准的首次业务写入前使用与提交相同的名称及描述校验。申请文本无效时抛出 `StateConflict` 并保留原申请。有效申请的原始文本按原样用于创建实验室。提交无效输入仍抛出 `InvalidInput`，数据库异常继续原样传播。
+- 两个服务测试文件新增 4 项普通测试和 3 项真实 MySQL 测试，覆盖写入前拒绝、原申请完整保留、边界文本原样批准，以及仅有 `reviewed_at` 或仅有 `review_reason` 的待审申请同时被批准和驳回路径拒绝。普通测试验证实验室写入数据库异常继续传播。
+
+| 整改后离线检查 | 实际结果 |
+|---|---|
+| `DiscoverRunner.build_suite()` 和 `DiscoverRunner.run_tests()`，verbosity 1 | 发现 234 个唯一测试 ID，逐一核对原 227 个 ID 均保留。使用 Django dummy backend 运行 132 项普通测试，全部通过，耗时 2.702 秒，0 失败、0 错误、0 跳过。102 项真实 MySQL 用例仅发现。 |
+| `call_command('check')`、`call_command('makemigrations', check=True, dry_run=True)` | Django dummy backend 下分别为 0 issues、`No changes detected`。迁移检查覆盖模型与迁移文件。 |
+| Bandit 扫描 `org/services.py` 及对应两个测试文件 | 退出码 0，扫描 697 行，0 告警、0 跳过文件、0 行 `nosec`。 |
+| `bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests` | 退出码 1，扫描 5001 行，High 0、Medium 0、Low 1。唯一告警为 `accounts/tests.py:72` 既有 B105，0 跳过文件、0 行 `nosec`。两次扫描在进程内关闭插件磁盘缓存。 |
+| `git diff --check` 及新增文件的 `git diff --no-index --check` | 无空白错误，`docs/PROGRESS.md` 有 CRLF 转 LF 提示。 |
+
+### A 的 A6.1 整改后真实 MySQL 验收
+
+以下为 A 在独立测试环境实测并提供的结果。
+
+| 检查 | 实际结果 |
+|---|---|
+| 全量测试 | 234/234 通过，耗时 36.585 秒。包含 132 项普通测试和 102 项真实 MySQL 测试，0 失败、0 错误、0 跳过。独立测试库正常创建和销毁。 |
+| 测试运行内 Django 系统检查 | 0 issues。 |
+| 全量 Bandit 扫描 | 扫描 5001 行，High 0、Medium 0、Low 1。唯一告警为既有 B105，0 跳过文件、0 行 `nosec`。 |
+
+### A6.1 独立 AI 定向复核
+
+定向复核确认原 P2 已关闭，无新增缺陷。独立普通测试 132/132 通过，发现 234 个唯一测试 ID，整改前的 227 项全部保留。复核确认 A 的真实全量验收 234/234 通过，耗时 36.585 秒，包含 132 项普通测试和 102 项真实 MySQL 测试。Bandit 扫描 5001 行，High 0、Medium 0、Low 1，唯一告警为既有 B105。
+
+### 后续待办
+
+- A6.2 及完整 UC-03 的 AUTH、AUDIT 和 NOTICE 联调与验收。
+- 账号禁用是否使待审创建申请自动转为 `INVALIDATED`，以及恢复后的处理规则待全组确认。

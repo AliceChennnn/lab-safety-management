@@ -91,6 +91,38 @@ A2 接口为内部只读查询，读取数据库当前状态，数据库异常�
 
 追踪：BR-AUTH-06/07/10/12、BR-EQUIP-11～15、BR-QUAL-03/04/07～09、BR-RES-02/03/15/17/34/35、BR-LEAVE-09～13；UC-08/09/11/13/14/22；SEC-REQ-04～07。A3 实现 SEC-REQ-07 的职责分离和本人例外判断，其余业务条件及审计由触发方落实。
 
+### A6.1 创建实验室申请内部写接口
+
+以下函数均在 `org.services`，返回本次写入的 `LabCreationRequest`。`request_id` 指业务申请主键，`ctx.request_id` 指服务端请求关联号。函数返回后由调用方继续协调同一事务，提交结果以公共事务回执为准。
+
+| 函数 | 锁内校验与写入 |
+|---|---|
+| `submit_lab_creation_request(*, ctx: OperationContext, proposed_name: str, proposed_description: str = "")` | `PLATFORM` 范围，角色 `BUSINESS_USER`，当前账号为启用的 `BUSINESS`。名称原始长度至多 100 字符，去首尾空白后须非空。描述至多 2000 字符，可为空并保留原文。以数据库核实的操作者为申请人，创建 `PENDING` 申请。 |
+| `approve_lab_creation_request(*, ctx: OperationContext, request_id: int)` | `PLATFORM` 范围，角色 `PLATFORM_ADMIN`，当前账号为启用的 `ADMIN`。重读 `PENDING` 申请及实际申请人，要求申请人仍为启用的 `BUSINESS`。按申请名称和描述创建 `ACTIVE` 实验室，`created_by` 为申请人。随后为该申请人建立 `ACTIVE` / `LEADER` 关系（`active_marker=1`），最后标记 `APPROVED` 并写入实际审批人、时间和 `created_lab`。 |
+| `reject_lab_creation_request(*, ctx: OperationContext, request_id: int, review_reason: str)` | 同批准的审批人和范围校验。原因原始长度至多 500 字符，去首尾空白后须非空。将 `PENDING` 更新为 `REJECTED` 并记录实际审批人、时间和原因。 |
+
+- 提交仅写申请，驳回仅更新申请。建档、加入和审批时间均使用锁后的 `ctx.now`。平台角色按实际账号类型判定。审批接口从数据库取得所需的申请字段，签名仅接受申请 ID 和适用的驳回原因。申请人、审批人、审批结果、实验室和首任角色由服务固定赋值。平台审批按账号判断。
+- 调用方先取得 `business_transaction` 的 `SystemWriteLock`。审批可在全局锁内先普通读取目标的 `applicant_id`，仅用于确定账号锁集合。用 `lock_users` 按主键升序一次锁齐本操作涉及的 User（提交至少操作者，审批应包含审批人和实际申请人，提交的联动再包含待通知管理员）。随后锁定当前 Session 等需要的记录及审批申请行，并核对锁定申请的主体与已锁的账号一致。锁齐后采样时间，真实重验当前 Session、账号和平台授权后构造 `OperationContext`。提前读取的对象信息仅在授权后可用于业务响应。ORG 在调用方已持锁的前提下重读当前账号和申请，职责限于本模块业务检查，Session 重验及行锁顺序由调用方保证。
+- `business_savepoint()` 要求当前连接持有公共事务，事务外和普通 `atomic()` 调用均抛出 `TransactionManagementError`。功能角色、平台范围或当前操作者校验失败抛出 `AccessDenied`。文本、上下文类型或非正的有符号 BIGINT 申请 ID 无效时抛出 `InvalidInput`。授权通过后目标缺失抛出 `ResourceNotFound`。终态、已有结果或评审记录的异常待审数据、批准时申请人无效均抛出 `StateConflict`。业务拒绝经保存点回滚后传播，数据库异常原样向外传播。
+- 调用方在同一外层事务及同一业务保存点内组合 ORG、必要 NOTICE 和成功 AUDIT。基础设施或必要写入失败时让异常传出外层事务，由 common 提供 `COMMITTED`、`ROLLED_BACK` 或 `UNKNOWN`。请求不自动重放。
+- 当前名称为显示名，现有规则与模型未规定平台名称唯一、名称冲突处理或同一账号待审申请数量限制。按现有规则接受独立提交，上述口径待全组确认。禁用申请人时批准会拒绝并保留待审记录。仍为 `PENDING` 的记录可以由有效管理员正式驳回。账号禁用是否自动转为 `INVALIDATED` 以及恢复后的处理待全组确认，`INVALIDATED` 终态拒绝任何再次审批。
+
+### A6.2 联动准备
+
+下表为 A6.2 待确认的稳定通知键。`{id}` 使用实际持久化的 `LabCreationRequest.pk`，`1` 表示提交，`2` 表示终态审批。通知目标一律为 `LAB_CREATION_REQUEST`，`target_id={id}`，`data={}`。
+
+| A4 通知事件 | 接收人 | 通知范围 | 候选 `event_key` |
+|---|---|---|---|
+| `LAB_CREATION_SUBMITTED` | 锁内确定的有效平台管理员 | `PLATFORM`，`lab_id=None` | `lab_creation_request:{id}:1:submitted` |
+| `LAB_CREATION_APPROVED` | 实际申请人 | `LAB`，`lab_id=result.created_lab_id` | `lab_creation_request:{id}:2:approved` |
+| `LAB_CREATION_REJECTED` | 实际申请人 | `PLATFORM`，`lab_id=None` | `lab_creation_request:{id}:2:rejected` |
+
+ORG 使用平台 `OperationContext`。为 NOTICE 从平台上下文派生事件上下文，保留经过验证的 actor、角色、时间、请求关联号及适用 IP，以表中稳定键替换 `event_key`。批准后从 ORG 返回结果派生 `LAB` 范围，提交与驳回沿用平台范围。提交的稳定键在取得真实申请 ID 后生成。通知目标每次访问仍须重验授权。
+
+- AUTH 目前提供 `accounts.User` 和账号字段。A6.2 依赖 B 提供可信 `RequestContext` 入口、当前 `BUSINESS` / `ADMIN` 认证与平台授权（候选 `require_business_account`、`require_platform_admin`）及锁内数据库 Session 重验（候选 `revalidate_session`）。需要明确 Session 记录锁入口、会话版本与 30 分钟空闲校验、当前时间和会话撤销并发契约。`prepare_operation_context` 仍待 workflow 协调实现。
+- AUDIT 当前缺少 `AuditLog` 与第 8 节的 `record_event`、`record_denial` 写接口。B 须批准三个独立动作的白名单，建议使用 `LAB_CREATION_SUBMITTED`、`LAB_CREATION_APPROVED`、`LAB_CREATION_REJECTED`，成功记录使用 `PLATFORM` 范围、`LAB_CREATION_REQUEST` 目标及实际申请 ID。按动作仅允许结构化合法状态转换及必要的批准结果实验室 ID，保留已核验的操作者、角色、时间、请求关联号和适用 IP。驳回操作执行成功时记 `SUCCESS`。拒绝或异常使用约定的 `DENIED` / `FAILED` 及稳定原因码，只有服务端已验证且该动作允许时才记录目标。实验室名称、描述、驳回自由文本、原始请求、密码、哈希、Session、CSRF 和其他凭证均排除在审计数据白名单外。
+- 成功审计须和 ORG、必要通知同事务。已证实的失败或拒绝在外层事务退出后独立尽力审计，`UNKNOWN` 只按公共事务契约处理。A6.1 的测试上下文用于验证 ORG 内部校验及与真实 NOTICE 的可组合性。AUTH、AUDIT 和 UC-03 的完整验收留在 A6.2。
+
 ## 5 equipment / qualification（B）
 
 | 函数候选 | 返回 | 约束 |
