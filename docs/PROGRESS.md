@@ -154,3 +154,24 @@ python -m bandit -r accounts org equipment qualification reservation usage fault
 - [ ] 真实 MySQL 提交回执丢失场景验证。
 - [ ] 全组正式评审及 M1 骨架 PR 合并。v1.3-MVP 候选的正式评审与冻结确认仍待完成。
 - [ ] 最终业务功能测试、安全测试、ZAP 扫描及生产部署。
+
+## M2.A1 ORG 模型与初始迁移
+
+2026-12-11，任务分支 `feature/org-models`，基准提交 `25fdee3`。状态 `TESTED`，人工评审及合并待完成。
+
+- 新增 `Lab`、`LabMembership`、`LabCreationRequest` 和 `LabJoinRequest`，以及依赖 `AUTH_USER_MODEL` 的 `org.0001_initial`。历史外键使用 `PROTECT`，两项申请结果为可空的 OneToOne。
+- 成员关系由普通复合 UNIQUE 和显式处理 NULL 的 CHECK 约束。默认组合为 `ACTIVE` / `1`，服务结束成员关系时须同时写入 `ENDED` / `NULL`。时间默认使用 `timezone.now`，服务可显式传入锁后时间。
+- 关联 BR-ORG-01～06、11、13、17，UC-03～07 和 BR-AUTH-03、04、09、10。字段长度与模型校验对应 SEC-REQ-13。权限、状态转换和跨表一致性留待后续服务按 SEC-REQ-04～06、20、21 实现。
+- 待全组确认两类申请进入 `INVALIDATED` 的具体事件及记录方式，尤其是账号禁用和目标实验室归档。待审去重和候选成员查询索引留待对应业务评审。
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| `python manage.py test org.tests common.tests common.test_context accounts.tests --settings a1_offline_settings --verbosity 2` | 82/82 通过，0 失败、0 跳过，含 A1 新增 9 项。单独执行 `org.tests` 也通过 9/9。 |
+| `python manage.py check --settings a1_offline_settings` | 0 issues。 |
+| `python manage.py makemigrations --check --dry-run --settings a1_offline_settings` | `No changes detected`。 |
+| Bandit（扫描范围为 org） | High、Medium、Low 均为 0，跳过文件 0 个。 |
+| A 首次真实 MySQL 专项 | `python manage.py test org --noinput --verbosity 2` 发现 20 项，19 项通过、1 项失败，耗时 1.288 秒。19 项迁移全部成功，独立测试库正常创建和销毁。 |
+| 外键保护测试兼容性 | `test_lab_creator_is_protected_in_django_and_mysql` 的原始 DELETE 已被外键拒绝。断言只接受 `1451`，实测返回 `1217`。两者均表示外键引用阻止删除父记录。已接受这两个错误码，并在失败后重新查询创建者、实验室及其外键关系。 |
+| A 修复后人工全量回归（Windows / 真实 MySQL） | 104/104 通过，耗时 10.364 秒，测试库正常销毁。 |
+
+局部自查确认四个模型及初始迁移的字段、枚举、默认值、历史外键、结果关联和成员关系约束与数据字典一致。对应模型与 MySQL 测试覆盖这些约定。离线检查使用 Django dummy backend。待 A0 合并后统一复用公共 MySQL 测试基类。
