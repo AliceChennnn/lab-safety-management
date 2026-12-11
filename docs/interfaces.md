@@ -123,6 +123,27 @@ ORG 使用平台 `OperationContext`。为 NOTICE 从平台上下文派生事件�
 - AUDIT 当前缺少 `AuditLog` 与第 8 节的 `record_event`、`record_denial` 写接口。B 须批准三个独立动作的白名单，建议使用 `LAB_CREATION_SUBMITTED`、`LAB_CREATION_APPROVED`、`LAB_CREATION_REJECTED`，成功记录使用 `PLATFORM` 范围、`LAB_CREATION_REQUEST` 目标及实际申请 ID。按动作仅允许结构化合法状态转换及必要的批准结果实验室 ID，保留已核验的操作者、角色、时间、请求关联号和适用 IP。驳回操作执行成功时记 `SUCCESS`。拒绝或异常使用约定的 `DENIED` / `FAILED` 及稳定原因码，只有服务端已验证且该动作允许时才记录目标。实验室名称、描述、驳回自由文本、原始请求、密码、哈希、Session、CSRF 和其他凭证均排除在审计数据白名单外。
 - 成功审计须和 ORG、必要通知同事务。已证实的失败或拒绝在外层事务退出后独立尽力审计，`UNKNOWN` 只按公共事务契约处理。A6.1 的测试上下文用于验证 ORG 内部校验及与真实 NOTICE 的可组合性。AUTH、AUDIT 和 UC-03 的完整验收留在 A6.2。
 
+### A7.1 加入实验室申请内部写接口
+
+| `org.services` 接口 | 锁内校验与写入 |
+|---|---|
+| `submit_lab_join_request(*, ctx: OperationContext, lab_id: int) -> LabJoinRequest` | `PLATFORM` 范围、`BUSINESS_USER` 角色，重读当前启用的 `BUSINESS` 账号。`ctx.lab_id` 为 `None`，显式 `lab_id` 是唯一目标，须指向 `ACTIVE` 实验室。检查实际操作者在当地没有 `ACTIVE` 成员关系及 `PENDING` 加入申请后，仅创建 `PENDING` 申请。其他实验室的记录、当地 `ENDED` 成员关系和终态申请均不参与查重。 |
+| `approve_lab_join_request(*, ctx: OperationContext, request_id: int) -> LabJoinRequest` | `LAB` 范围、`LEADER` 角色。先用 `require_lab_leader` 验证当前有效当地负责人及实验室，再按 `ctx.lab_id` 和主键重读申请。要求仍为 `PENDING`、无审批或结果痕迹，并核对实际申请人仍为启用的 `BUSINESS` 且尚无当地 `ACTIVE` 关系。按实际申请人和实验室新建 `ACTIVE` / `MEMBER` 关系（`active_marker=1`），再写 `APPROVED`、实际审批人、审批时间及 `created_membership`。 |
+| `reject_lab_join_request(*, ctx: OperationContext, request_id: int, review_reason: str) -> LabJoinRequest` | 同批准的范围、负责人、待审及无审批痕迹校验。原因原始长度至多 500 字符，去首尾空白后须非空。写 `REJECTED`、实际审批人、审批时间及原因。 |
+
+- 提交使用业务账号的基础身份，未加入者可主动申请，且只有批准创建的新成员关系才提供当地成员身份。审批从实际申请取得申请人和实验室。`request_id` 指申请主键，`ctx.request_id` 指请求关联号。提交、入会及审批时间均用锁后 `ctx.now`。重新加入使用新成员关系主键，保留历史成员关系及申请。
+- 调用方进入 `business_transaction`。审批可在公共锁内按已确定的实验室范围先普通读取 `applicant_id` 以确定锁集合。按主键升序一次锁齐必要 User（提交含操作者，审批含审批人和实际申请人，联动时含本次所需的通知接收人），再锁当前 Session、实验室、审批申请及其他必要业务记录，并重验申请绑定。锁齐后采样时间，重验 Session、实际账号和业务范围并构造 `OperationContext`。服务接受可信内部调用并重读账号、范围及申请。上下文构造只检查元数据，Session 重验和行锁顺序由调用方保证。
+- 事务外及普通 `atomic()` 调用抛出 `TransactionManagementError`。上下文类型、目标 ID（正的有符号 BIGINT）或文本无效抛出 `InvalidInput`。上下文范围或功能角色不符、提交者账号无效、当地有效成员缺少审批角色抛出 `AccessDenied`。实验室缺失或归档、审批人在该范围内无有效成员关系，以及申请缺失或跨实验室均按 `ResourceNotFound` 处理。只有通过范围授权后才在该范围内查询申请。重复待审、已有当地 `ACTIVE` 关系、终态、带审批或结果痕迹的待审申请及批准时申请人资格失效均抛出 `StateConflict`。数据库异常原样传播。成员关系创建和批准更新位于同一 `business_savepoint()`。最终提交结果以外层回执为准，结果未知时按公共事务契约处理。
+- 禁用申请人无法获批，业务拒绝保留 `PENDING`。沿用 A6.1 的候选口径，当地有权负责人可正式驳回仍为 `PENDING` 的禁用申请人的申请。禁用时是否批量转为 `INVALIDATED` 及账号恢复后尚待审申请的最终处理待全组确认。
+
+#### A7.2 对接待办
+
+- NOTICE 使用实际实验室 `LAB` 范围及 `LAB_JOIN_REQUEST` 目标、实际申请 ID 和 `data={}`。提交工作流由同一个已锁定的实验室派生事件上下文，在锁内确定当前当地有效负责人集合。批准和驳回通知实际申请人。稳定键建议为 `lab_join_request:{id}:1:submitted`、`lab_join_request:{id}:2:approved`、`lab_join_request:{id}:2:rejected`，均符合 A4 键格式。通知导航访问时重新授权。
+- 请 B 确认 AUDIT 动作 `LAB_JOIN_SUBMITTED`、`LAB_JOIN_APPROVED`、`LAB_JOIN_REJECTED` 及 `LAB_JOIN_REQUEST` 目标白名单。成功记录使用实际 `LAB` 范围和申请 ID，业务字段仅允许创建后的 `PENDING`、`PENDING` 到批准或驳回的状态变化，批准时可追加 `created_membership_id`。使用已核验的标准审计元数据，排除驳回自由文本、请求正文及凭证。正式驳回记 `SUCCESS`，已证实的操作拒绝和基础设施失败按 `DENIED` / `FAILED` 及稳定原因码独立尽力记录。
+- A7.2 对接 B 的 AUTH 会话锁、版本与空闲重验以及 AUDIT 写入口。工作流将 ORG、成功审计及必要通知放在同一业务保存点。A7.1 新增 NOTICE 组合测试供 A 验证真实写接口和事务边界，AUTH、AUDIT 与完整 UC-04 仍待联调。
+
+追踪范围为 UC-04 的加入申请与审批、BR-ORG-01～04/08/10/11、BR-AUTH-03～05 及 SEC-REQ-04/05/06/10/12/15/17/20/21/24 的相关部分。退出、移除、实际占用及旧资格、预约、请假的流程由对应后续任务验收。
+
 ## 5 equipment / qualification（B）
 
 | 函数候选 | 返回 | 约束 |
