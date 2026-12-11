@@ -1,10 +1,14 @@
+from __future__ import annotations
+
 import logging
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from enum import Enum
+from typing import TYPE_CHECKING
 
+from django.contrib.auth import get_user_model
 from django.db import (
     DEFAULT_DB_ALIAS,
     DatabaseError,
@@ -18,14 +22,27 @@ from django.db.transaction import TransactionManagementError
 from common.exceptions import (
     CommitOutcomeUnknown,
     ExpectedBusinessError,
+    InvalidInput,
     PostCommitError,
+    ResourceNotFound,
     ServiceUnavailable,
 )
 from common.models import SystemWriteLock
 
+if TYPE_CHECKING:
+    from django.db.backends.base.base import BaseDatabaseWrapper
+
+    from accounts.models import User
+
+
+class _BusinessTransactionState:
+    locked_connection: BaseDatabaseWrapper | None = None
+
 
 logger = logging.getLogger(__name__)
-_active = ContextVar("business_transaction_active", default=False)
+_active: ContextVar[_BusinessTransactionState | None] = ContextVar(
+    "business_transaction_active", default=None
+)
 _request_id_pattern = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -136,7 +153,8 @@ def business_transaction(
         nonlocal outcome
         outcome = value
 
-    token = _active.set(True)
+    state = _BusinessTransactionState()
+    token = _active.set(state)
     try:
         with ExitStack() as atomic_exit, transaction.atomic(durable=True):
             try:
@@ -145,6 +163,7 @@ def business_transaction(
                     locked_rows.select_for_update().get(pk=1)
                 except SystemWriteLock.DoesNotExist:
                     raise ServiceUnavailable() from None
+                state.locked_connection = connection
                 yield receipt
                 if transaction.get_rollback():
                     raise ServiceUnavailable()
@@ -152,6 +171,7 @@ def business_transaction(
                 body_error = error
                 raise
             finally:
+                state.locked_connection = None
                 _observe_atomic_exit(connection, atomic_exit, record_commit)
         if outcome is TransactionOutcome.ROLLED_BACK:
             raise ServiceUnavailable()
@@ -168,6 +188,37 @@ def business_transaction(
     finally:
         receipt._outcome = outcome
         _active.reset(token)
+
+
+def lock_users(*, user_ids: Iterable[int]) -> dict[int, User]:
+    """在公共写锁内取得本次操作所需的全部账号行锁，调用方另行认证和授权。"""
+    connection = connections[DEFAULT_DB_ALIAS]
+    state = _active.get()
+    if state is None or state.locked_connection is not connection or not connection.in_atomic_block:
+        raise TransactionManagementError("账号行锁必须位于已取得全局锁的公共业务事务内。")
+    if transaction.get_rollback():
+        raise ServiceUnavailable()
+
+    try:
+        requested_ids = iter(user_ids)
+    except TypeError:
+        raise InvalidInput() from None
+
+    ids = set()
+    for user_id in requested_ids:
+        if not isinstance(user_id, int) or isinstance(user_id, bool) or user_id <= 0:
+            raise InvalidInput()
+        ids.add(user_id)
+    if not ids:
+        return {}
+
+    user_model = get_user_model()
+    locked_rows = user_model._base_manager.using(DEFAULT_DB_ALIAS).select_for_update()
+    try:
+        # 逐行查询使加锁顺序由主键顺序决定，不依赖批量查询的执行计划。
+        return {user_id: locked_rows.get(pk=user_id) for user_id in sorted(ids)}
+    except user_model.DoesNotExist:
+        raise ResourceNotFound() from None
 
 
 @contextmanager

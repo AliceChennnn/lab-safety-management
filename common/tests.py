@@ -1,7 +1,8 @@
 from importlib import import_module
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
+from django.contrib.auth import get_user_model
 from django.db import (
     DEFAULT_DB_ALIAS,
     DatabaseError,
@@ -28,7 +29,7 @@ from common.exceptions import (
     StateConflict,
 )
 from common.models import SystemWriteLock
-from common.transactions import TransactionOutcome, business_savepoint, business_transaction
+from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
 
 
 class SystemWriteLockTests(SimpleTestCase):
@@ -187,6 +188,119 @@ class BusinessTransactionTests(SimpleTestCase):
             self.fail("禁止使用无锁事务后端")
         self.using.assert_not_called()
         self.driver.autocommit.assert_not_called()
+
+    def test_lock_users_acquires_sorted_unique_rows_on_default_database(self):
+        user_model = get_user_model()
+        first = user_model(pk=2, is_active=False)
+        second = user_model(pk=9)
+        with (
+            patch("common.transactions.get_user_model", return_value=user_model) as resolve_model,
+            patch.object(user_model._base_manager, "using") as using,
+            business_transaction() as receipt,
+        ):
+            locked = using.return_value.select_for_update.return_value
+            locked.get.side_effect = (first, second)
+
+            users = lock_users(user_ids=(user_id for user_id in (9, 2, 9)))
+
+            self.locked_query.get.assert_called_once_with(pk=1)
+            resolve_model.assert_called_once_with()
+            using.assert_called_once_with(DEFAULT_DB_ALIAS)
+            using.return_value.select_for_update.assert_called_once_with()
+            self.assertEqual(locked.get.call_args_list, [call(pk=2), call(pk=9)])
+            self.assertEqual(list(users), [2, 9])
+            self.assertIs(users[2], first)
+            self.assertIs(users[9], second)
+            self.driver.commit.assert_not_called()
+
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+
+    def test_lock_users_rejects_missing_row_and_rolls_back_on_exit(self):
+        user_model = get_user_model()
+        with (
+            patch.object(user_model._base_manager, "using") as using,
+            self.assertRaises(ResourceNotFound) as caught,
+            business_transaction() as receipt,
+        ):
+            locked = using.return_value.select_for_update.return_value
+            locked.get.side_effect = (user_model(pk=2), user_model.DoesNotExist())
+            lock_users(user_ids=(9, 5, 2))
+
+        self.assertEqual(caught.exception.code, "RESOURCE_NOT_FOUND")
+        self.assertEqual(locked.get.call_args_list, [call(pk=2), call(pk=5)])
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.driver.rollback.assert_called_once_with()
+        self.driver.commit.assert_not_called()
+
+    def test_lock_users_validates_all_ids_before_querying(self):
+        invalid_ids = (True, False, 0, -1, "2", 2.0, None, [2])
+        with patch("common.transactions.get_user_model") as resolve_model, business_transaction():
+            for invalid_id in invalid_ids:
+                with self.subTest(invalid_id=invalid_id), self.assertRaises(InvalidInput) as caught:
+                    lock_users(user_ids=(1, invalid_id))
+                self.assertEqual(caught.exception.code, "INVALID_INPUT")
+            with self.assertRaises(InvalidInput):
+                lock_users(user_ids=None)
+            resolve_model.assert_not_called()
+
+    def test_lock_users_returns_empty_without_querying(self):
+        with patch("common.transactions.get_user_model") as resolve_model, business_transaction():
+            self.assertEqual(lock_users(user_ids=iter(())), {})
+            resolve_model.assert_not_called()
+
+    def test_lock_users_requires_public_transaction_even_for_empty_input(self):
+        with self.assertRaises(TransactionManagementError):
+            lock_users(user_ids=())
+        with transaction.atomic(), self.assertRaises(TransactionManagementError):
+            lock_users(user_ids=(1,))
+        self.driver.cursor.assert_not_called()
+
+    def test_lock_users_rejects_call_before_global_lock_succeeds(self):
+        def fail_global_lock(*, pk):
+            self.assertTrue(self.connection.in_atomic_block)
+            with self.assertRaises(TransactionManagementError):
+                lock_users(user_ids=(1,))
+            raise SystemWriteLock.DoesNotExist()
+
+        self.locked_query.get.side_effect = fail_global_lock
+        with self.assertRaises(ServiceUnavailable), business_transaction():
+            self.fail("缺少锁记录时禁止执行业务")
+
+    def test_lock_users_rejects_new_atomic_in_commit_callback(self):
+        def callback():
+            with transaction.atomic(), self.assertRaises(TransactionManagementError):
+                lock_users(user_ids=())
+
+        with business_transaction() as receipt:
+            transaction.on_commit(callback)
+
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+
+    def test_lock_users_rejects_rollback_only_transaction(self):
+        with patch("common.transactions.get_user_model") as resolve_model:
+            with self.assertRaises(ServiceUnavailable), business_transaction() as receipt:
+                transaction.set_rollback(True)
+                with self.assertRaises(ServiceUnavailable):
+                    lock_users(user_ids=(1,))
+            resolve_model.assert_not_called()
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+
+    def test_lock_users_propagates_database_error_without_retry(self):
+        user_model = get_user_model()
+        failure = DatabaseError("user lock query failed")
+        with (
+            patch.object(user_model._base_manager, "using") as using,
+            self.assertRaises(DatabaseError) as caught,
+            business_transaction() as receipt,
+        ):
+            locked = using.return_value.select_for_update.return_value
+            locked.get.side_effect = failure
+            lock_users(user_ids=(1, 2))
+
+        self.assertIs(caught.exception, failure)
+        locked.get.assert_called_once_with(pk=1)
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.driver.commit.assert_not_called()
 
     def test_savepoint_requires_public_transaction(self):
         with transaction.atomic():
