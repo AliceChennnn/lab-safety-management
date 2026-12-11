@@ -3,16 +3,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
-from unittest import SkipTest
 
 from django.db import connection, connections
-from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from accounts.models import User
 from common.exceptions import AccessDenied, ResourceNotFound
-from common.models import SystemWriteLock
 from common.transactions import business_transaction, lock_users
 from org.models import Lab, LabMembership
 from org.permissions import (
@@ -21,17 +18,13 @@ from org.permissions import (
     is_sole_leader_exception_applicable,
     require_cross_approval,
 )
+from tests.mysql import BusinessMySQLTestCase
 
 
-class ApprovalMySQLTests(TransactionTestCase):
-    @classmethod
-    def setUpClass(cls):
-        if connection.vendor != "mysql" or connection.mysql_is_mariadb:
-            raise SkipTest("ORG 交叉审批测试需要真实 MySQL。")
-        super().setUpClass()
-
+class ApprovalMySQLTests(BusinessMySQLTestCase):
     def setUp(self):
-        SystemWriteLock.objects.get_or_create(pk=1)
+        super().setUp()
+        self.assert_innodb_tables(User, Lab, LabMembership)
         self.outsider = User.objects.create_user(username="outside-leader")
         self.leader = User.objects.create_user(username="leader")
         self.member = User.objects.create_user(username="member")

@@ -1,36 +1,20 @@
 from contextlib import closing
-from unittest import SkipTest
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, connection
 from django.db.models.deletion import ProtectedError
-from django.test import TransactionTestCase
 from django.utils import timezone
 
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
+from tests.mysql import MySQLTransactionTestCase
 
 
-class OrgModelMySQLTests(TransactionTestCase):
-    @classmethod
-    def setUpClass(cls):
-        if connection.vendor != "mysql" or connection.mysql_is_mariadb:
-            raise SkipTest("ORG 数据库约束测试需要真实 MySQL/InnoDB。")
-        super().setUpClass()
-        tables = [
-            model._meta.db_table
-            for model in (get_user_model(), Lab, LabMembership, LabCreationRequest, LabJoinRequest)
-        ]
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (%s, %s, %s, %s, %s)",
-                tables,
-            )
-            engines = dict(cursor.fetchall())
-        if engines != dict.fromkeys(tables, "InnoDB"):
-            raise AssertionError(f"ORG 约束测试要求全部相关表使用 InnoDB，实测为 {engines}。")
-
+class OrgModelMySQLTests(MySQLTransactionTestCase):
     def setUp(self):
+        super().setUp()
+        self.assert_innodb_tables(
+            get_user_model(), Lab, LabMembership, LabCreationRequest, LabJoinRequest
+        )
         user_model = get_user_model()
         self.applicant = user_model.objects.create_user(username="applicant")
         self.leader = user_model.objects.create_user(username="leader")

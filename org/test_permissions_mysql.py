@@ -1,9 +1,7 @@
 from datetime import timedelta
-from unittest import SkipTest
 
 from django.contrib.auth.models import Group
 from django.db import connection
-from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -12,34 +10,32 @@ from common.exceptions import AccessDenied, ResourceNotFound
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
 from org.permissions import require_active_lab, require_lab_leader, require_lab_member
 from org.selectors import get_effective_leader_count, get_formal_leader_count
+from tests.mysql import MySQLTransactionTestCase
 
 
-class OrgPermissionMySQLTests(TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if connection.vendor != "mysql" or connection.mysql_is_mariadb:
-            raise SkipTest("ORG 成员查询及负责人计数测试需要真实 MySQL。")
-        super().setUpClass()
-
-    @classmethod
-    def setUpTestData(cls):
-        cls.leader = User.objects.create_user(username="leader")
-        cls.other_leader = User.objects.create_user(username="other-leader")
-        cls.member = User.objects.create_user(
+class OrgPermissionMySQLTests(MySQLTransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.assert_innodb_tables(
+            User, Group, User.groups.through, Lab, LabMembership, LabCreationRequest, LabJoinRequest
+        )
+        self.leader = User.objects.create_user(username="leader")
+        self.other_leader = User.objects.create_user(username="other-leader")
+        self.member = User.objects.create_user(
             username="member", is_staff=True, is_superuser=True
         )
-        cls.member.groups.add(Group.objects.create(name=LabMembership.Role.LEADER))
-        cls.lab = Lab.objects.create(name="Materials Lab", created_by=cls.leader)
-        cls.other_lab = Lab.objects.create(name="Optics Lab", created_by=cls.member)
-        cls.leadership = LabMembership.objects.create(
-            user=cls.leader, lab=cls.lab, role=LabMembership.Role.LEADER
+        self.member.groups.add(Group.objects.create(name=LabMembership.Role.LEADER))
+        self.lab = Lab.objects.create(name="Materials Lab", created_by=self.leader)
+        self.other_lab = Lab.objects.create(name="Optics Lab", created_by=self.member)
+        self.leadership = LabMembership.objects.create(
+            user=self.leader, lab=self.lab, role=LabMembership.Role.LEADER
         )
-        cls.other_leadership = LabMembership.objects.create(
-            user=cls.other_leader, lab=cls.lab, role=LabMembership.Role.LEADER
+        self.other_leadership = LabMembership.objects.create(
+            user=self.other_leader, lab=self.lab, role=LabMembership.Role.LEADER
         )
-        cls.membership = LabMembership.objects.create(user=cls.member, lab=cls.lab)
-        cls.leadership_in_other_lab = LabMembership.objects.create(
-            user=cls.member, lab=cls.other_lab, role=LabMembership.Role.LEADER
+        self.membership = LabMembership.objects.create(user=self.member, lab=self.lab)
+        self.leadership_in_other_lab = LabMembership.objects.create(
+            user=self.member, lab=self.other_lab, role=LabMembership.Role.LEADER
         )
 
     def assert_leader_counts(self, lab_id, *, formal, effective):

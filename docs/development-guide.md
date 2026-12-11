@@ -13,14 +13,67 @@
 | `reservation/`、`usage/`、`fault/` | C 主责 RES（预约）、USAGE（实际使用与占用）、FAULT（故障）。 |
 | `workflows/` | 目前仅有包入口。A 统筹，触发业务的负责人按流程组织跨模块写入。 |
 | `templates/`、`static/` | A 统筹共享布局、模板组件、CSS 与 JS。 |
-| `tests/` | 预留跨模块集成测试，由 C 统筹。各成员负责本模块测试，现有公共测试位于 `common/`。 |
+| `tests/` | 共享 MySQL 测试基类及跨模块集成测试目录。C 统筹集成测试，各成员负责本模块测试。公共事务用例位于 `common/`。 |
 
 10 个业务 App 已注册。账号模型已随骨架通过基础验收，业务服务与跨模块流程待实现。各 App 按实际职责增加 `models`、`services`、`selectors`、`forms`、`views`、`urls`。查询保持只读，写入通过主责模块的服务完成。跨模块流程调用双方确认的接口，底层服务沿用调用方的事务。公共模型、迁移、设置、依赖、接口及状态枚举变更提前协调。
 
 ## Git 与迁移协作
 
-- 骨架在 `feature/project-bootstrap`，待全组评审后合入 `main`。后续使用 `feature/<module>-<task>`、`fix/<module>-<task>` 或 `docs/<topic>`，通过 PR 汇入 `main`。提交前用 `git status`、`git diff` 和 `git diff --cached` 核对范围及暂存内容。PR 写明修改范围、关联 BR / UC / SEC-REQ、实际执行的检查、跳过项和风险，经其他成员人工评审后合并。
+- 骨架已于 2026-12-11 通过 PR #5 合入 `main`。后续使用 `feature/<module>-<task>`、`fix/<module>-<task>` 或 `docs/<topic>`，通过 PR 汇入 `main`。提交前用 `git status`、`git diff` 和 `git diff --cached` 核对范围及暂存内容。PR 写明修改范围、关联 BR / UC / SEC-REQ、实际执行的检查、跳过项和风险，经其他成员人工评审后合并。
 - 各 App 主责生成、测试并提交本 App 的迁移。跨 App 外键和依赖顺序先协调，合并前按首次迁移条件在空的独立数据库验证完整迁移链。保留已合并的迁移，避免用 `--fake` 掩盖错误。[首次迁移条件](../README.md#检查首次迁移与启动)
+
+## macOS arm64 构建 mysqlclient
+
+C 已在 macOS arm64、Python 3.13.12 和 MySQL 8.0.46 上验证 mysqlclient 安装、Django 连接、首次迁移及全量测试。源码构建时，`MYSQLCLIENT_CFLAGS` 提供客户端头文件的编译参数，`MYSQLCLIENT_LDFLAGS` 提供库路径和链接参数。若扩展依赖使用 `@rpath` 定位的 `libmysqlclient`，在链接参数中加入客户端库目录作为运行时搜索路径。C 的本机绝对路径未记录。[macOS 验收](PROGRESS.md#7-m1-骨架验收证据) · [mysqlclient 2.3.2 构建文档](https://pypi.org/project/mysqlclient/2.3.2/) · [Apple 运行时搜索路径说明](https://developer.apple.com/library/archive/documentation/DeveloperTools/Conceptual/DynamicLibraries/100-Articles/RunpathDependentLibraries.html)
+
+下面以已安装的 Homebrew `mysql-client` 为例，在已激活的 arm64 `.venv` 中运行。版本化公式用实际公式名替换 `mysql-client`。例如 `/opt/homebrew/opt/mysql-client` 是示例前缀，由 `brew --prefix` 获取本机路径。
+
+```sh
+mysql_client_prefix="$(brew --prefix mysql-client)"
+export PKG_CONFIG_PATH="$mysql_client_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+mysql_client_libdir="$(pkg-config --variable=libdir mysqlclient)"
+export MYSQLCLIENT_CFLAGS="$(pkg-config --cflags mysqlclient)"
+export MYSQLCLIENT_LDFLAGS="$(pkg-config --libs mysqlclient) -Wl,-rpath,$mysql_client_libdir"
+python -m pip install --no-binary=mysqlclient -r requirements.txt
+python -c 'import MySQLdb._mysql; print(MySQLdb._mysql.__file__)'
+```
+
+导入失败时可用 `otool -L` 检查虚拟环境中 `_mysql` 扩展文件引用的动态库，用 `otool -l` 检查其 `LC_RPATH`，并核对客户端库路径及架构。最后用 Django 的实际数据库连接验证运行时环境。
+
+## 迁移前后检查 MySQL
+
+在已配置专用账号及独立开发库的终端中运行 `python manage.py shell`，输入以下 Python 代码，读取 Django 默认连接的会话值。
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute(
+        "SELECT @@SESSION.default_storage_engine AS default_storage_engine, "
+        "@@SESSION.sql_mode AS sql_mode, "
+        "@@SESSION.transaction_isolation AS transaction_isolation"
+    )
+    print(dict(zip((column[0] for column in cursor.description), cursor.fetchone())))
+```
+
+确认 `default_storage_engine` 为 `InnoDB`，`sql_mode` 包含 `STRICT_TRANS_TABLES` 或 `STRICT_ALL_TABLES`，`transaction_isolation` 为 `READ-COMMITTED`。退出 shell 后用 `python manage.py showmigrations --plan` 核对迁移顺序。发现差异时先协调本项目环境，保持 MySQL 全局配置原样。[Django 的 MySQL 配置说明](https://docs.djangoproject.com/en/5.2/ref/databases/#mysql-notes)
+
+首次迁移完成后，在同一终端运行 `python manage.py check --database default`，再进入 `python manage.py shell` 查询当前库实际建出的表引擎。
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute(
+        "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES "
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' "
+        "ORDER BY TABLE_NAME"
+    )
+    for table, engine in cursor.fetchall():
+        print(table, engine)
+```
+
+逐表核对实际引擎均为 `InnoDB`。M1 的空库迁移应得到 10 张表，后续按已应用的迁移核对表清单。
 
 ## 公共事务
 
@@ -87,9 +140,13 @@ with business_transaction(request_id=request_id) as receipt:
 | 层级 | 运行方式与验证范围 |
 | --- | --- |
 | 普通单元测试 | `python manage.py test common.tests common.test_context accounts.tests`。用 `SimpleTestCase` 验证账号模型及初始迁移定义、上下文、异常、锁模型及事务分支，事务测试用替身模拟驱动和查询，无需建库。 |
-| 真实 MySQL 测试 | 用独立测试库运行 `python manage.py test common.test_transactions_mysql`。使用 `TransactionTestCase` 验证迁移初始化、MySQL CHECK、保存点与整体回滚、提交、账号行锁的查询顺序，以及不同连接间全局锁和账号行锁的等待与释放。实际行锁、唯一约束和并发一致性需要 MySQL/InnoDB 证据。 |
+| 真实 MySQL 测试 | 用独立测试库运行 `python manage.py test common.test_transactions_mysql`。验证迁移初始化、MySQL CHECK、缺锁拒绝、`flush` 后重新初始化锁、保存点与整体回滚、提交、账号行锁的查询顺序，以及不同连接间全局锁和账号行锁的等待与释放。实际行锁、唯一约束和并发一致性需要 MySQL/InnoDB 证据。 |
 | 当前全量测试 | `python manage.py test`。包括普通单元测试和真实 MySQL 测试，运行前确认测试库权限。 |
 
-2026-12-11，组长在 Windows 本机通过首次空库迁移和当前全量测试，记录了静态扫描结果与 B105 的人工研判。[M1 骨架验收证据](PROGRESS.md#7-m1-骨架验收证据)
+从 `tests.mysql` 导入基类。普通的 MySQL 事务、迁移播种和缺锁拒绝用例继承 `MySQLTransactionTestCase`。它继承 `TransactionTestCase`，检查 MySQL 并排除 MariaDB，按需调用 `self.assert_innodb_tables(Model, ...)` 检查实际表引擎。
 
-后续仍需验证 macOS 接入和真实 MySQL 提交回执丢失场景。完整认证授权、Session 重验、`prepare_operation_context` 联调、业务服务与跨模块流程待开展。[接口约定](interfaces.md) · [遗留事项](PROGRESS.md#8-遗留事项)
+运行 `business_transaction()` 的常规用例继承 `BusinessMySQLTestCase`。它在每个 `setUp()` 中检查锁表为 InnoDB，并通过 Django 默认测试库连接补齐 `SystemWriteLock(pk=1)`，以便在 `flush` 后继续执行真实事务。子类覆盖 `setUp()` 时必须调用 `super().setUp()`，再准备依赖全局锁的业务数据。
+
+2026-12-11，A 和 C 分别在 Windows 与 macOS arm64 环境通过 M1 的空库迁移和全量测试。[M1 骨架验收证据](PROGRESS.md#7-m1-骨架验收证据) · [M2.A0 验证记录](PROGRESS.md#9-m2a0-验证记录)
+
+真实 MySQL 提交回执丢失场景仍待专项验证。完整认证授权、Session 重验、`prepare_operation_context` 联调、业务服务与跨模块流程待开展。[接口约定](interfaces.md) · [遗留事项](PROGRESS.md#8-遗留事项)
