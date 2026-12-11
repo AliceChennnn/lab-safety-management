@@ -135,6 +135,16 @@ python -m bandit -r accounts org equipment qualification reservation usage fault
 
 扫描 1521 行，High 0、Medium 0、Low 1，跳过文件 0 个，`nosec` 跳过 0 行。唯一告警为 B105，指向 `accounts/tests.py` 第 72 行的固定测试字符串。人工研判确认为密码哈希单元测试的合成输入，保留原测试并让 Bandit 继续报告该告警。[测试代码](../accounts/tests.py#L72)
 
+### PR #5 P2 保存点回归（2026-12-11）
+
+`business_savepoint()` 与 `lock_users()` 共用事务边界检查，确认当前连接仍处于已取得 `SystemWriteLock` 的业务事务主体。新增用例在修复前复现问题，修复后验证 `on_commit` 回调中的普通 `atomic()` 会收到 `TransactionManagementError`，外层回执仍为 `COMMITTED`。当前共发现 84 项测试，含 73 项普通测试和 11 项 MySQL 集成测试。[回归用例](../common/tests.py#L311)
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| `python manage.py test common.tests common.test_context accounts.tests --verbosity 2` | 73 项全部通过，耗时 2.633 秒。覆盖合法保存点、保存点回滚及提交后异常处理。 |
+| `python manage.py test --noinput --verbosity 2` | 调整为人工回归前，临时独立 MySQL 8.0.46 实例上的 Django 测试命令返回 0，并复核测试库已销毁。临时实例已清理。组长在已配置环境中的手动回归结果待记录。 |
+| Bandit 同范围复扫 | 扫描 1531 行，High 0、Medium 0、Low 1，跳过文件 0 个，`nosec` 跳过 0 行。退出码为 1，唯一告警仍为 `accounts/tests.py` 第 72 行的 B105。扫描进程内关闭插件磁盘缓存。 |
+
 ## 8. 遗留事项
 
 - [ ] macOS 环境接入验证。

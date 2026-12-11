@@ -190,14 +190,18 @@ def business_transaction(
         _active.reset(token)
 
 
-def lock_users(*, user_ids: Iterable[int]) -> dict[int, User]:
-    """在公共写锁内取得本次操作所需的全部账号行锁，调用方另行认证和授权。"""
+def _require_locked_business_transaction(*, error_message: str) -> None:
     connection = connections[DEFAULT_DB_ALIAS]
     state = _active.get()
     if state is None or state.locked_connection is not connection or not connection.in_atomic_block:
-        raise TransactionManagementError("账号行锁必须位于已取得全局锁的公共业务事务内。")
+        raise TransactionManagementError(error_message)
     if transaction.get_rollback():
         raise ServiceUnavailable()
+
+
+def lock_users(*, user_ids: Iterable[int]) -> dict[int, User]:
+    """在公共写锁内取得本次操作所需的全部账号行锁，调用方另行认证和授权。"""
+    _require_locked_business_transaction(error_message="账号行锁必须位于已取得全局锁的公共业务事务内。")
 
     try:
         requested_ids = iter(user_ids)
@@ -224,10 +228,7 @@ def lock_users(*, user_ids: Iterable[int]) -> dict[int, User]:
 @contextmanager
 def business_savepoint() -> Iterator[None]:
     """在业务事务内使用 Django 保存点。调用方在 with 外捕获预期拒绝。"""
-    if not _active.get() or not connections[DEFAULT_DB_ALIAS].in_atomic_block:
-        raise TransactionManagementError("业务保存点必须位于公共业务事务内。")
-    if transaction.get_rollback():
-        raise ServiceUnavailable()
+    _require_locked_business_transaction(error_message="业务保存点必须位于公共业务事务内。")
     try:
         with transaction.atomic():
             yield

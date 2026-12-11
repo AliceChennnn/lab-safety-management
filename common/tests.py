@@ -308,6 +308,20 @@ class BusinessTransactionTests(SimpleTestCase):
                 self.fail("保存点必须属于公共事务")
         self.driver.cursor.assert_not_called()
 
+    def test_savepoint_rejects_new_atomic_in_commit_callback(self):
+        def callback():
+            self.driver.commit.assert_called_once_with()
+            with transaction.atomic(), self.assertRaises(TransactionManagementError):
+                with business_savepoint():
+                    pass
+
+        with business_transaction() as receipt:
+            transaction.on_commit(callback)
+
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+        self.assertEqual(self.driver.commit.call_count, 2)
+        self.driver.cursor.assert_not_called()
+
     def test_catches_expected_rejection_only_after_savepoint_rollback(self):
         rejection = StateConflict()
         before_savepoint = Mock()
