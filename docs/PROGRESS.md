@@ -211,3 +211,37 @@ python -m bandit -r accounts org equipment qualification reservation usage fault
 | Django `DiscoverRunner.build_suite()` | 发现 115 项，其中 85 项普通测试、30 项真实 MySQL 测试。既有用例内容保留。 |
 | A 人工全量回归（真实 MySQL） | A 确认 115/115 通过，其中 85 项普通测试、30 项真实 MySQL 测试。 |
 | 全量 Bandit 及其余验收检查 | A 确认全部通过。 |
+
+## M2.A3 ORG 交叉审批授权与单负责人例外判断
+
+2026-12-11，`feature/org-models`，基于 A2 独立提交 `3a6fad6`（A 已验收 115/115）。状态 `TESTED`，A 已完成人工真实 MySQL 验收，A3 独立评审待完成。A1/A2/A3 计划联合 PR，各自保留独立提交。A3 当前为工作区改动。
+
+- A 已确认按 BUSINESS / ADMIN 独立账号开发。B/C 人工确认及 v1.3-MVP 完整冻结待完成。
+- `org.permissions.require_cross_approval` 对人工授权验证操作者、实际受益成员关系或策略申请人，拒绝本人批准。`is_sole_leader_exception_applicable` 仅用于列明的新提交或直接执行操作，锁内重读 A2 范围、角色和计数。正式数和有效数均为 1，且唯一负责人为本人时才满足例外。具体签名、枚举和异常见 [ORG 接口](interfaces.md#4-orga)。
+- 追踪 BR-AUTH-06/07/10/12、BR-EQUIP-11～15、BR-QUAL-03/04/07～09、BR-RES-02/03/15/17/34/35、BR-LEAVE-09～13，UC-08/09/11/13/14/22，SEC-REQ-04～07。SEC-REQ-07 的 ORG 证据为本人授权判断、阶段限制及双计数测试。业务条件和审计另需集成证据。
+- 新增 7 项普通测试和 10 项真实 MySQL 测试。后者按现有方式初始化测试锁行，在公共事务及账号行锁内调用，包括另一连接提交免职后重新判断人工审批、归档、成员结束重入、禁用与临时登录锁定、异常 ADMIN、跨实验室和只读 SQL 检查。
+
+| 初次实现检查 | 实际结果 |
+|---|---|
+| `test common.tests common.test_context accounts.tests org.tests org.test_permissions org.test_approvals --verbosity 1` | 进程内 dummy backend，92/92 通过，0 失败、0 跳过，耗时 1.914 秒。 |
+| `check`、`makemigrations --check --dry-run` | 同一离线配置，0 issues、No changes detected。 |
+| Django `DiscoverRunner.build_suite()` | 共发现 132 项（92 项普通、40 项 MySQL），其中 ORG 48 项。 |
+| `bandit -r org` | 退出码 0，0 项告警。 |
+| `bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows` | 退出码 1。High 0、Medium 0、Low 1，既有 B105 位于 `accounts/tests.py:72` 的合成测试输入，跳过文件 0 个。两次扫描均只在进程内关闭插件磁盘缓存。 |
+| `git diff --check` 及两个新增文件空白检查 | 通过。 |
+
+### A 人工验收（A0 合入前）
+
+以下结果对应 `feature/org-models` 尚未合入 M2.A0 的 A3 工作区版本。
+
+| 验收项 | A 确认结果 |
+|---|---|
+| A3 真实 MySQL 专项 | 10/10 通过，耗时 1.731 秒。 |
+| 全量回归 | 132/132 通过，耗时 13.267 秒，0 失败、0 跳过。包括 92 项普通测试和 40 项真实 MySQL 测试。独立测试库 `test_lab_safety_dev` 正常创建、迁移及销毁。 |
+| `check --database default` | 0 issues。 |
+| `makemigrations --check --dry-run` | `No changes detected`。 |
+| 全量 Bandit | 扫描 2729 行，High 0、Medium 0、Low 1。唯一告警为既有 `accounts/tests.py:72` B105，跳过文件 0 个，`nosec` 跳过 0 行。 |
+
+A 确认 M2.A0 PR #6 已合并，远程 `main` 为 `a7538b2d9303718fc9bcb0ad56e3ed12fb469beb`。后续在 ORG 分支集成 A0 后统一复用公共 MySQL 测试基类，并重新执行全量回归。
+
+集成待办：C 从真实预约的审核阶段和受益关系选择入口，验证人数或策略变化后旧待审预约仍走人工审批。B 按真实资格受益人、策略申请人及当前/原版本接入，A 接入请假。B/C 与 A 核对既有待审请假、资格、策略申请在人数变化后的处置，目前本人批准一律拒绝。各 workflow 需用真实 MySQL 验证持锁、Session 撤权、对象绑定（含同实验室替换受益人或 action）、实际状态转换、业务校验、通知与成功审计原子性。
