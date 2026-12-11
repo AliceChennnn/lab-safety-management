@@ -114,6 +114,8 @@
 | 编号 | 任务 | 主责 | 状态 |
 | --- | --- | --- | --- |
 | M2.A0 | 公共 MySQL 测试基础及 M1 工程记录收尾 | A | `TESTED`、`MERGED`。Windows 真实 MySQL 验收 86/86 通过；PR #6 已合入 main（`a7538b2`），ORG 分支集成见文末。 |
+| M2.A1～A3 | ORG 模型、成员权限与交叉审批授权 | A | `TESTED`，A 在 A0 集成提交上真实全量回归 134/134。联合 PR #7 待人工评审。 |
+| M2.A4 | NOTICE 个人通知最小基础能力 | A | `TESTED`，整改后真实 MySQL 专项 22/22、全量 171/171，独立 AI 评审及定向复核完成。B/C 人工确认与真实业务联调待办。 |
 
 本轮验证见[第 9 节](#9-m2a0-验证记录)。
 
@@ -161,7 +163,7 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 - [ ] A1～A3 联合 PR 的 B/C 人工确认、评审及合入 main；AI 评审不替代人工验收。
 - [ ] 完整注册、登录、Session 重验及认证授权。
 - [ ] `prepare_operation_context` 完整联调。
-- [ ] ORG、NOTICE、LEAVE 及其他业务模块实现与联动。
+- [ ] ORG 业务流程、NOTICE 查询页面与已读服务、LEAVE 及其他业务模块实现与联动。
 - [ ] 真实 MySQL 提交回执丢失场景验证。
 - [ ] 全组正式评审 v1.3-MVP 候选需求及设计，再决定是否冻结。
 - [ ] 最终业务功能测试、安全测试、ZAP 扫描及生产部署。
@@ -355,3 +357,68 @@ A 提供的 Windows PowerShell 终端输出先执行 `git rev-parse HEAD`，返�
 QUAL 集成测试建议（待 B 后续实施）：增加“唯一正式且有效的当地负责人向同实验室普通成员授予资格”和“向该普通成员重新授予资格”的显式成功正例，使用真实业务对象、受益成员关系及相应人工授权入口，验证资格实际变更、成功审计及必要通知。与本人例外场景分别覆盖，不将此建议记为已有测试或改变 A3 接口。
 
 本轮仅修改 `docs/PROGRESS.md`，执行 `git diff --check` 验证工程记录空白格式；未自动 commit、push、merge 或创建 PR，未进入 A4。
+
+## M2.A4 NOTICE 个人通知最小基础能力
+
+2026-12-11，任务分支 `feature/notice-leave-foundation`，起点为通过验收的 ORG 提交 `a64c38f`。整改后状态 `TESTED`，独立 AI 评审及定向复核完成。关联 BR-NOTICE-11～18、21～31 及 MVP 通知事件清单，UC-03、04、11、12、13、14、17、18、21、22，SEC-REQ-05/12/13/15/20/21/24。页面、已读和成功审计集成仍待实现。
+
+- `notice.0001_initial` 依赖自定义 User 和 `org.0001_initial`，包含接收人及事件键复合唯一约束和目标配对 CHECK。NOTICE 提供 27 种固定纯文本模板，限定事件范围、接收人和目标类型。创建／加入申请用真实 ORG 模型核对范围与申请人，其他业务对象绑定由对应 workflow 实施。事件、数据白名单、规范事件键及历史重放契约见 [接口第 6 节](interfaces.md#6-leave--noticea)。
+- NOTICE 调用 common 的公开业务保存点，复用调用方事务及公共写锁。重复调用校验事件语义并保留原记录。新写入校验当前角色及范围，契约冲突和数据库异常向外传播。MySQL 用例以真实 ORG 数据验证基础设施事务边界。真实业务变更、成功审计与必要通知的联动，以及各模块稳定键及对象绑定约定，留待 A/B/C 对接验收。
+
+### 整改前实施阶段离线检查
+
+| 检查 | A4 结果 |
+| --- | --- |
+| `test common.tests common.test_context accounts.tests org.tests org.test_permissions org.test_approvals notice.tests` | 离线 105/105 通过，0 失败、0 跳过，含 A4 新增 13 项。 |
+| `check`、`makemigrations --check --dry-run` | 离线分别为 0 issues、`No changes detected`。迁移检查覆盖模型和迁移文件一致性。 |
+| `DiscoverRunner.build_suite()` | 发现 165 项，共 105 项普通测试和 60 项真实 MySQL 测试，其中新增 18 项真实 MySQL 测试。 |
+| `python -m bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests` | High 0、Medium 0、Low 1，退出码 1。唯一告警为既有 `accounts/tests.py:72` 合成密码哈希测试值（B105）。 |
+| Git 空白检查 | 已跟踪差异和新增文件均通过。 |
+
+离线检查以进程内 Django dummy backend 执行，数据库连接配置使用占位值。
+
+### 整改前 A 的 Windows 真实 MySQL 人工验收
+
+以下结果由 A 提供。专项覆盖 NOTICE 表的 InnoDB 引擎、目标配对和多连接唯一约束、接收人及实验室范围、事件去重与冲突、批量写入与事务回滚、未读计数隔离。全量回归覆盖原有 134 项和 A4 新增的 31 项。
+
+| 命令或验收项 | 实际结果 |
+| --- | --- |
+| `python manage.py test notice.test_notifications_mysql --noinput --verbosity 2` | 18/18 通过，4.971 秒，0 失败、0 错误、0 跳过。 |
+| `python manage.py test --noinput --verbosity 2` | 165/165 通过，23.020 秒。普通测试 105 项，真实 MySQL 测试 60 项，0 失败、0 错误、0 跳过。 |
+| 独立测试库、迁移及系统检查 | `test_lab_safety_dev` 正常创建及销毁。20 项迁移全部成功，包含 `notice.0001_initial`。两次测试内 Django 系统检查均为 0 issues。 |
+| 全量 Bandit 扫描 | 3538 行，High 0、Medium 0、Low 1，0 跳过文件，0 行 `nosec`。唯一告警为既有 `accounts/tests.py:72` 的 B105 合成密码哈希测试输入。 |
+| `git diff --check` | 仅有 `docs/PROGRESS.md` 的 CRLF 转换提示，无空白错误。 |
+
+此次终端日志中的 Django 系统检查来自两次测试运行。单独执行 `python manage.py check --database default` 和 `python manage.py makemigrations --check --dry-run` 的人工结果未记录。
+
+### 独立 AI 评审与整改
+
+独立 AI 评审未发现 P0/P1，模型、迁移、去重、事务和未读计数未发现实现缺陷。
+
+- P2（BR-FAULT-25）。新增 `RESERVATION_CANCELLED_BY_FAULT`，明确设备已确认故障及相关预约已取消。通用取消模板继续保留，事件由 26 种增至 27 种。普通测试核对专用取消、通用取消和疑似故障的正文。
+- P2（BR-USAGE-18）。两种使用异常通知均明确确认实际安全停止后由有权人员完成结束登记。普通测试精确核对使用者和负责人正文。
+- P3。普通测试以独立期望表核对 27 种事件的名称、接收人类别、范围、目标类型及清单完整性。MySQL 批量顺序测试用 `[member, leader, member]` 首次写入，再用 `[leader, member]` 重放，断言按新输入顺序返回原主键且记录总数不变。
+- A 提议的历史重放细化已记录，待 B/C 人工确认。已授权 workflow 可取得原记录作为去重回执，新接收人须满足当前资格和对象范围，语义冲突维持严格拒绝。新增 MySQL 用例覆盖免职、退出、申请状态变化以及混合批次中新增接收人无权四种场景。
+
+定向复核已关闭上述两项 P2 和一项 P3，无新增缺陷。27 种事件契约和四项历史重放回归均通过复核。
+
+| 整改后本地检查 | 实际结果 |
+| --- | --- |
+| `test common.tests common.test_context accounts.tests org.tests org.test_permissions org.test_approvals notice.tests` | 离线 107/107 通过，2.710 秒，0 失败、0 错误、0 跳过。 |
+| `check`、`makemigrations --check --dry-run` | Django dummy backend 下分别为 0 issues、`No changes detected`。 |
+| `DiscoverRunner.build_suite()` | 发现 171 项（普通 107、真实 MySQL 64）。NOTICE 共 15 项普通和 22 项真实 MySQL 测试，本轮分别新增 2 项和 4 项。 |
+| `python -m bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests` | 扫描 3677 行，High 0、Medium 0、Low 1，退出码 1，0 跳过文件、0 行 `nosec`。唯一告警为既有 `accounts/tests.py:72` 的 B105 合成密码哈希测试输入。 |
+| Git 空白检查 | 已跟踪差异及本轮修改的未跟踪文件无空白错误。 |
+
+### 整改后 A 的真实 MySQL 验收
+
+以下结果由 A 在现有独立测试环境实测并提供。
+
+| 命令或验收项 | 实际结果 |
+| --- | --- |
+| `python manage.py test notice.test_notifications_mysql --noinput --verbosity 2` | 22/22 通过，7.640 秒，0 失败、0 错误、0 跳过。 |
+| `python manage.py test --noinput --verbosity 2` | 171/171 通过，24.536 秒。普通测试 107 项，真实 MySQL 测试 64 项，0 失败、0 错误、0 跳过。 |
+| 数据库检查、迁移一致性检查及迁移 | 两项检查均通过，20 项迁移全部成功。 |
+| 全量 Bandit 扫描 | 3677 行，High 0、Medium 0、Low 1。唯一告警为既有 `accounts/tests.py:72` 的 B105 合成密码哈希测试输入。 |
+
+B/C 人工确认历史重放细化以及真实 QUAL、RES、USAGE、FAULT 业务联调仍待完成。确认故障导致预约实际取消的触发契约与业务变更、成功审计及必要通知的联合事务验收由对应 workflow 完成。

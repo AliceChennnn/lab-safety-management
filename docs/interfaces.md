@@ -116,6 +116,43 @@ A2 接口为内部只读查询，读取数据库当前状态，数据库异常�
 
 提前结束请假保留原始时间和实际有效截止，未执行旧预约不恢复；请假审批 workflow 使用 C 实际使用冲突检查及预约取消服务。
 
+### A4 NOTICE 实施细化（待人工确认）
+
+- 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 的 27 种固定纯文本模板只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。
+- 下表的“当事人”指 workflow 从真实业务对象确定的申请人、受益人、报告人或受影响用户。NOTICE 验证当事人为存在的 BUSINESS 账号，允许保存合法的历史或失权结果。当前负责人及成员校验复用 ORG 权限接口。创建与加入事件另查真实申请的状态、范围和适用的申请人绑定。创建成功使用新实验室范围，批准前的申请和拒绝结果使用平台范围。
+
+| `event_type` | 新写入接收人 | 范围 | `target_type` |
+| --- | --- | --- | --- |
+| `LAB_CREATION_SUBMITTED` | 有效平台管理员 | PLATFORM | `LAB_CREATION_REQUEST` |
+| `LAB_CREATION_APPROVED` | 创建申请人 | LAB（申请实际创建的实验室） | `LAB_CREATION_REQUEST` |
+| `LAB_CREATION_REJECTED` | 创建申请人 | PLATFORM | `LAB_CREATION_REQUEST` |
+| `LAB_JOIN_SUBMITTED` | 有效当地负责人 | LAB | `LAB_JOIN_REQUEST` |
+| `LAB_JOIN_APPROVED`、`LAB_JOIN_REJECTED` | 加入申请人 | LAB | `LAB_JOIN_REQUEST` |
+| `QUALIFICATION_SUBMITTED` | 有效当地负责人 | LAB | `QUALIFICATION_REQUEST` |
+| `QUALIFICATION_APPROVED`、`QUALIFICATION_REJECTED` | 资格申请人 | LAB | `QUALIFICATION_REQUEST` |
+| `QUALIFICATION_GRANTED` | 当前有效当地成员中的受益人 | LAB | `QUALIFICATION` |
+| `QUALIFICATION_REVOKED`、`QUALIFICATION_EXPIRED`、`QUALIFICATION_INVALIDATED` | 资格当事人 | LAB | `QUALIFICATION` |
+| `MANUAL_RESERVATION_SUBMITTED` | 有效当地负责人 | LAB | `RESERVATION` |
+| `MANUAL_RESERVATION_APPROVED`、`MANUAL_RESERVATION_REJECTED`、`RESERVATION_CANCELLED`（被动取消）、`RESERVATION_EXPIRED` | 预约当事人 | LAB | `RESERVATION` |
+| `RESERVATION_CANCELLED_BY_FAULT`（确认故障导致实际取消） | 受影响预约的预约者 | LAB | `RESERVATION` |
+| `LEAVE_SUBMITTED` | 有效当地负责人 | LAB | `LEAVE_REQUEST` |
+| `LEAVE_APPROVED`、`LEAVE_REJECTED`、`LEAVE_EXPIRED` | 请假申请人 | LAB | `LEAVE_REQUEST` |
+| `FAULT_SUSPECTED`（首次报告） | 有效当地负责人 | LAB | `FAULT_REPORT` |
+| `FAULT_DISMISSED`（确认未发现故障） | 报告人及受影响用户 | LAB | `FAULT_REPORT` |
+| `USAGE_ANOMALY_USER` | 实际使用者 | LAB | `USAGE_RECORD` |
+| `USAGE_ANOMALY_LEADER` | 有效当地负责人 | LAB | `USAGE_RECORD` |
+
+- 数据库保证外键、`(recipient, event_key)` 唯一，以及目标字段同时为空或同时有效填值（非空类型和大于零的 ID）。服务另校验事件与目标类型的组合、ID 范围、固定文本长度及验证能力范围内的业务绑定。B/C 的 QUAL、RES、USAGE、FAULT 和 A 的 LEAVE workflow 须在锁内核对真实对象、状态、归属实验室和接收人。
+- 依据 BR-FAULT-25，C 的确认故障 workflow 仅在确认故障实际导致预约取消时使用 `RESERVATION_CANCELLED_BY_FAULT`，绑定受影响预约和预约者。首次疑似故障报告按 `FAULT_SUSPECTED` 通知当地负责人。通用被动取消事件 `RESERVATION_CANCELLED` 保留，故障确认的实验室公告独立实现。
+- 依据 BR-USAGE-18，两种使用异常模板均要求确认实际安全停止后，由有权人员完成结束登记。仍有权限的使用者可按规则自行登记，使用者失权后由有权负责人办理。实际占用按实际安全停止与结束登记流程释放。若实际使用者同时是当地负责人，同一异常对该用户使用本人模板，负责人批次排除该用户。
+- `event_key` 由可信调用方按 `实体类型:实体ID:发生版本或次数:用途` 生成，最长 191 字符。类型和用途以小写 ASCII 字母开头，只使用小写 ASCII 字母、数字及下划线。两个数字段为无前导零的正十进制数。示例 `reservation:42:2:expired`。服务拒绝大小写、空白等形式变体的非规范输入，调用方为同一业务事件保留同一键并复用已批准的实体及用途命名。批量结果按接收人首次出现顺序返回。
+- workflow 持有外层 `business_transaction` 的公共写锁，按顺序获取必要账号及其他行锁，完成身份与对象授权后构造 `OperationContext`。实验室范围和生成时间分别使用 `ctx.lab_id` 与 `ctx.now`。NOTICE 使用公开的 `business_savepoint()` 校验公共写事务并保护整个批次。数据库异常和 `NotificationContractError`（含冲突）须传出外层事务，使业务变更及必要写入共同回滚。调用方只捕获已约定的 `ExpectedBusinessError`。成功审计由对应 workflow 在同一事务协调。
+
+#### 历史通知重放（A 提议，待 B/C 人工确认）
+
+- 可信 workflow 须先完成当前操作授权。对已存在的同接收人、同事件键通知，NOTICE 比较事件类型、实验室范围、目标、标题及正文。语义一致时返回原记录作为内部去重回执，保留其创建时间、已读状态和内容。禁用、免职、退出或原申请状态变化后，仍可对历史同语义事件取得该回执。用户读取通知、访问目标及重新执行业务均须各自完成当前授权和校验。
+- 新增接收人须通过当前事件的接收资格及对象范围校验。批次混合已有与新增通知时，任一新增校验失败即整批失败，已有通知保持原值。任何语义冲突均抛出 `NotificationEventConflict`，包括固定模板更新导致旧键对应的标题或正文发生变化。
+
 ## 7 reservation / usage / fault（C）
 
 | 函数候选 | 返回 | 约束 |
