@@ -1,0 +1,163 @@
+from datetime import timedelta
+
+from django.contrib.auth.models import Group
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
+
+from accounts.models import User
+from common.exceptions import AccessDenied, ResourceNotFound
+from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
+from org.permissions import require_active_lab, require_lab_leader, require_lab_member
+from org.selectors import get_effective_leader_count, get_formal_leader_count
+from tests.mysql import MySQLTransactionTestCase
+
+
+class OrgPermissionMySQLTests(MySQLTransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.assert_innodb_tables(
+            User, Group, User.groups.through, Lab, LabMembership, LabCreationRequest, LabJoinRequest
+        )
+        self.leader = User.objects.create_user(username="leader")
+        self.other_leader = User.objects.create_user(username="other-leader")
+        self.member = User.objects.create_user(
+            username="member", is_staff=True, is_superuser=True
+        )
+        self.member.groups.add(Group.objects.create(name=LabMembership.Role.LEADER))
+        self.lab = Lab.objects.create(name="Materials Lab", created_by=self.leader)
+        self.other_lab = Lab.objects.create(name="Optics Lab", created_by=self.member)
+        self.leadership = LabMembership.objects.create(
+            user=self.leader, lab=self.lab, role=LabMembership.Role.LEADER
+        )
+        self.other_leadership = LabMembership.objects.create(
+            user=self.other_leader, lab=self.lab, role=LabMembership.Role.LEADER
+        )
+        self.membership = LabMembership.objects.create(user=self.member, lab=self.lab)
+        self.leadership_in_other_lab = LabMembership.objects.create(
+            user=self.member, lab=self.other_lab, role=LabMembership.Role.LEADER
+        )
+
+    def assert_leader_counts(self, lab_id, *, formal, effective):
+        self.assertEqual(get_formal_leader_count(lab_id), formal)
+        self.assertEqual(get_effective_leader_count(lab_id), effective)
+
+    def assert_membership_hidden(self, user_id, lab_id):
+        for require in (require_lab_member, require_lab_leader):
+            with self.subTest(require=require.__name__):
+                with self.assertRaises(ResourceNotFound) as caught:
+                    require(user_id, lab_id)
+                self.assertEqual(caught.exception.code, "RESOURCE_NOT_FOUND")
+
+    def test_membership_and_leadership_are_scoped_to_the_lab(self):
+        self.assertEqual(require_active_lab(self.lab.pk), self.lab)
+        membership = require_lab_member(self.member.pk, self.lab.pk)
+        self.assertEqual(membership, self.membership)
+        self.assertEqual(membership.user_id, self.member.pk)
+        self.assertEqual(membership.lab_id, self.lab.pk)
+        self.assertEqual(membership.role, LabMembership.Role.MEMBER)
+        self.assertEqual(membership.status, LabMembership.Status.ACTIVE)
+        self.assertEqual(require_lab_member(self.leader.pk, self.lab.pk), self.leadership)
+        self.assertEqual(require_lab_leader(self.leader.pk, self.lab.pk), self.leadership)
+        self.assertEqual(
+            require_lab_leader(self.member.pk, self.other_lab.pk), self.leadership_in_other_lab
+        )
+        with self.assertRaises(AccessDenied) as caught:
+            require_lab_leader(self.member.pk, self.lab.pk)
+        self.assertEqual(caught.exception.code, "PERMISSION_DENIED")
+        self.assert_leader_counts(self.lab.pk, formal=2, effective=2)
+        self.assert_leader_counts(self.other_lab.pk, formal=1, effective=1)
+
+    def test_missing_ids_and_non_members_cannot_access_lab_scope(self):
+        missing_user_id = self.member.pk + 1
+        missing_lab_id = self.other_lab.pk + 1
+        self.assert_membership_hidden(missing_user_id, self.lab.pk)
+        self.assert_membership_hidden(self.leader.pk, missing_lab_id)
+        self.assert_membership_hidden(self.leader.pk, self.other_lab.pk)
+        with self.assertRaises(ResourceNotFound):
+            require_active_lab(missing_lab_id)
+        self.assert_leader_counts(missing_lab_id, formal=0, effective=0)
+
+    def test_login_lock_keeps_permissions_but_disabling_revokes_them(self):
+        User.objects.filter(pk=self.leader.pk).update(
+            failed_login_count=5, locked_until=timezone.now() + timedelta(minutes=10)
+        )
+        self.assertEqual(require_lab_member(self.leader.pk, self.lab.pk), self.leadership)
+        self.assertEqual(require_lab_leader(self.leader.pk, self.lab.pk), self.leadership)
+        self.assert_leader_counts(self.lab.pk, formal=2, effective=2)
+
+        User.objects.filter(pk=self.other_leader.pk).update(is_active=False)
+        self.assert_membership_hidden(self.other_leader.pk, self.lab.pk)
+        self.assert_leader_counts(self.lab.pk, formal=2, effective=1)
+
+        User.objects.filter(pk=self.leader.pk).update(is_active=False)
+        self.assert_membership_hidden(self.leader.pk, self.lab.pk)
+        self.assert_leader_counts(self.lab.pk, formal=2, effective=0)
+
+    def test_admin_membership_is_counted_formally_but_grants_no_access(self):
+        admin = User.objects.create_user(username="admin", account_type=User.AccountType.ADMIN)
+        LabMembership.objects.create(user=admin, lab=self.lab, role=LabMembership.Role.LEADER)
+
+        self.assert_membership_hidden(admin.pk, self.lab.pk)
+        self.assert_leader_counts(self.lab.pk, formal=3, effective=2)
+
+    def test_archived_lab_is_unavailable_even_with_active_membership_rows(self):
+        Lab.objects.filter(pk=self.lab.pk).update(
+            status=Lab.Status.ARCHIVED, archived_at=timezone.now()
+        )
+
+        with self.assertRaises(ResourceNotFound):
+            require_active_lab(self.lab.pk)
+        self.assert_membership_hidden(self.leader.pk, self.lab.pk)
+        self.assert_leader_counts(self.lab.pk, formal=2, effective=0)
+        self.assert_leader_counts(self.other_lab.pk, formal=1, effective=1)
+
+    def test_demotion_is_reflected_in_the_next_query(self):
+        previous_membership = require_lab_leader(self.leader.pk, self.lab.pk)
+        LabMembership.objects.filter(pk=previous_membership.pk).update(role=LabMembership.Role.MEMBER)
+
+        current_membership = require_lab_member(self.leader.pk, self.lab.pk)
+        self.assertEqual(current_membership.pk, previous_membership.pk)
+        self.assertEqual(previous_membership.role, LabMembership.Role.LEADER)
+        self.assertEqual(current_membership.role, LabMembership.Role.MEMBER)
+        with self.assertRaises(AccessDenied):
+            require_lab_leader(self.leader.pk, self.lab.pk)
+        self.assert_leader_counts(self.lab.pk, formal=1, effective=1)
+
+    def test_ended_leadership_does_not_transfer_to_new_membership(self):
+        previous_membership = require_lab_leader(self.member.pk, self.other_lab.pk)
+        LabMembership.objects.filter(pk=previous_membership.pk).update(
+            status=LabMembership.Status.ENDED, active_marker=None, ended_at=timezone.now()
+        )
+        self.assert_membership_hidden(self.member.pk, self.other_lab.pk)
+        self.assert_leader_counts(self.other_lab.pk, formal=0, effective=0)
+
+        new_membership = LabMembership.objects.create(user=self.member, lab=self.other_lab)
+        current_membership = require_lab_member(self.member.pk, self.other_lab.pk)
+        self.assertNotEqual(previous_membership.pk, current_membership.pk)
+        self.assertEqual(current_membership, new_membership)
+        self.assertEqual(current_membership.status, LabMembership.Status.ACTIVE)
+        with self.assertRaises(AccessDenied):
+            require_lab_leader(self.member.pk, self.other_lab.pk)
+        self.assert_leader_counts(self.other_lab.pk, formal=0, effective=0)
+
+    def test_queries_leave_business_records_unchanged(self):
+        models = (User, Lab, LabMembership, LabCreationRequest, LabJoinRequest)
+        before = {model: list(model.objects.order_by("pk").values()) for model in models}
+
+        with CaptureQueriesContext(connection) as queries:
+            require_active_lab(self.lab.pk)
+            require_lab_member(self.member.pk, self.lab.pk)
+            require_lab_leader(self.leader.pk, self.lab.pk)
+            self.assert_membership_hidden(self.leader.pk, self.other_lab.pk)
+            with self.assertRaises(AccessDenied):
+                require_lab_leader(self.member.pk, self.lab.pk)
+            self.assert_leader_counts(self.lab.pk, formal=2, effective=2)
+
+        self.assertTrue(queries)
+        for query in queries:
+            sql = query["sql"].lstrip().upper()
+            self.assertTrue(sql.startswith("SELECT "), sql)
+            self.assertNotIn("FOR UPDATE", sql)
+        after = {model: list(model.objects.order_by("pk").values()) for model in models}
+        self.assertEqual(after, before)

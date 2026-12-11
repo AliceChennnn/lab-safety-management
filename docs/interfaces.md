@@ -1,6 +1,6 @@
 # 公共接口约定 v0.1-review
 
-AI 辅助内部实现契约候选；D83–D92 与一致性修正。先由 A/B/C 核对后冻结；下列为 Python 类型/签名约定，不是现有代码。不要复制成无校验 stub。
+AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节标明已实现范围。公共契约由 A/B/C 核对后冻结，候选签名须按对应约束实现。
 
 ## 1 通用规则
 
@@ -50,16 +50,46 @@ AI 辅助内部实现契约候选；D83–D92 与一致性修正。先由 A/B/C 
 
 ## 4 org（A）
 
-| 函数候选 | 返回 | 约束 |
+A2 已实现前三项权限接口和两项计数接口。A 确认按 [独立账号开发决议](business-rules.md#账号权限开发决议2026-12-11) 推进，并提出以下接口细化，待 B/C 人工确认。
+
+| 函数 | 返回 | 约束 |
 |---|---|---|
-| `require_active_lab(lab_id: int)` | Lab | ACTIVE；先由调用者验证适用范围 |
-| `require_lab_member(user_id: int, lab_id: int)` | LabMembership | BUSINESS，当前有效账号、实验室与成员关系 |
-| `require_lab_leader(user_id, lab_id)` | LabMembership | 上述且 LEADER |
-| `get_formal_leader_count(lab_id)` | int | ACTIVE 成员关系的 LEADER；不排除账号禁用/登录锁定 |
-| `get_effective_leader_count(lab_id)` | int | 另要求账号/实验室有效；登录锁不影响 |
-| `require_cross_approval(*, lab_id, reviewer_user_id, beneficiary_membership_id=None, requester_user_id=None, action)` | None | 具体 action allowlist；对本人预约/请假/资格判断受益人，策略判断申请人；多正式负责人需要另一有效负责人；单正式且有效仅适用规定免审批 |
+| `org.permissions.require_active_lab(lab_id: int)` | Lab | 调用者先确认适用范围。仅检查目标存在且为 `ACTIVE`，缺失或归档抛出 `ResourceNotFound`。 |
+| `org.permissions.require_lab_member(user_id: int, lab_id: int)` | LabMembership | 联查启用的 `BUSINESS` 账号、`ACTIVE` 实验室及当地 `ACTIVE` 成员关系。缺失账号或实验室、禁用、`ADMIN`、非成员、仅有历史关系及归档均抛出 `ResourceNotFound`。临时登录锁定不影响当前成员身份。 |
+| `org.permissions.require_lab_leader(user_id: int, lab_id: int)` | LabMembership | 复用成员校验，再检查当地 `LEADER` 角色。已确认有效当地成员但缺少该角色时抛出 `AccessDenied`。 |
+| `org.selectors.get_formal_leader_count(lab_id: int)` | int | 统计指定实验室的 `ACTIVE` / `LEADER` 成员记录，包含禁用账号的正式负责人记录。临时登录锁定不影响结果。 |
+| `org.selectors.get_effective_leader_count(lab_id: int)` | int | 在正式身份基础上要求账号启用、类型为 `BUSINESS` 且实验室为 `ACTIVE`。临时登录锁定不影响结果。 |
+| `org.permissions.require_cross_approval(*, lab_id: int, reviewer_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: ReviewAction)` | None | A3 人工授权。由另一位当前有效的当地负责人办理，成功正常返回，自批抛出 `AccessDenied`。 |
+| `org.permissions.is_sole_leader_exception_applicable(*, lab_id: int, actor_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: SoleLeaderAction)` | bool | A3 新提交或直接执行。操作者具有当前当地负责人资格、与业务主体为同一人，且正式数与有效数均为 1 时返回 `True`。 |
+
+A2 接口为内部只读查询，读取数据库当前状态，数据库异常向调用方传播。关键写操作由调用者在公共事务中持必要行锁重验当前 Session 和账号，再重新执行适用的范围、角色、对象及业务条件校验，并重新读取所需计数。
+
+实验室缺失时两种计数均可返回 `0`。归档实验室的有效数为 `0`，残留 `ACTIVE` / `LEADER` 记录仍按正式计数口径统计，且不授予任何业务权限。异常 `ADMIN` 成员关系同样不授予权限，暂保留其 `ACTIVE` / `LEADER` 记录的正式计数，防止异常数据导致正式数被低估。两个计数仅供内部业务条件判断，授权须通过相应范围、账号及角色校验。
 
 正常退出/移除前查 C 实际占用；角色变化、实验室解散与重新加入走协调层，历史查询专用 selector，ADMIN 不能建立成员关系。
+
+### A3 调用契约（已实现，待 B/C 确认）
+
+两种 action 枚举均从 `org.permissions` 导入。表中为各枚举的成员名。调用方按当前服务操作与锁内业务对象的阶段固定选择入口及枚举成员。
+
+| 业务 | 人工授权 `ReviewAction` | 新提交 / 直接执行 `SoleLeaderAction` | 唯一主体参数 |
+|---|---|---|---|
+| 人工审核预约 | `RESERVATION` | `SUBMIT_MANUAL_RESERVATION` | `beneficiary_membership_id` |
+| 请假 | `LEAVE` | `SUBMIT_LEAVE` | `beneficiary_membership_id` |
+| 资格授予、扩大或续期按授予或重新授予流程办理 | `QUALIFICATION_GRANT`、`QUALIFICATION_REGRANT` | `GRANT_QUALIFICATION`、`REGRANT_QUALIFICATION` | `beneficiary_membership_id` |
+| 批准待审资格申请 | `QUALIFICATION_APPLICATION` | 无 | `beneficiary_membership_id` |
+| EQUIP-11 规定的策略变更 | `POLICY_CHANGE` | `CHANGE_POLICY` | `requester_user_id` |
+| 新建不要求资格的类别 | `CREATE_NO_QUALIFICATION_CATEGORY` | `CREATE_NO_QUALIFICATION_CATEGORY` | `requester_user_id` |
+| 向不要求资格的类别新增设备 | `ADD_EQUIPMENT_TO_NO_QUALIFICATION_CATEGORY` | `ADD_EQUIPMENT_TO_NO_QUALIFICATION_CATEGORY` | `requester_user_id` |
+
+- 所有 ID 为正的有符号 BIGINT 主键。action 类型或阶段错误、未知值、缺失或混用主体、非法 ID 抛出 `InvalidInput`。传入表中指定的枚举实例，字符串和枚举的数值均无效。
+- 人工授权先校验审批人是有效当地负责人。预约、请假和资格按目标实验室内**这一条**当前有效成员关系解析受益账号。策略及两种特殊新增按实际申请人账号比较，并重验其当前当地负责人资格。范围无效抛出 `ResourceNotFound`，当地角色不足或人工自批抛出 `AccessDenied`。其他负责人向受益人授予或重新授予资格时也使用此职责分离校验。
+- 例外判断先校验操作者及主体范围。对于范围内的合法参数，普通成员提交本人请假或人工预约、本人以外的受益人、负责人计数不满足要求均返回 `False`。策略申请人失去当地负责人资格时按上述权限异常拒绝。`False` 仅表示本人例外不适用，调用方按相应业务规则继续或拒绝。临时登录锁定不改变计数。另一正式负责人被禁用或是异常 ADMIN 记录时，剩余有效负责人仍无法取得例外。
+- 关键写操作由 workflow 进入 `business_transaction`，按序取得必要 User、Session 和目标行锁，锁后取时重验当前 Session、账号、范围、对象归属和状态。实验室、受益成员记录或申请人须从锁内实际对象读取；新建时从已验证的目标关系、设备/类别及当前身份确定。服务端绑定 action，不接受客户端声明或无关成员 ID。A3 只按传入标识重查 ORG 数据，单靠 ID 无法证明它与另一模块的业务对象关联。
+- common 的持锁断言目前为私有实现。持锁与 Session 重验是调用方前置条件。两接口在调用方事务内只读，不缓存计数，不启动事务；数据库错误原样传播。业务模块负责校验状态、时间、资格、培训、策略版本、冲突等条件，并将业务变更、成功审计及必要通知原子提交。
+- C 在人工审核模式的新预约提交时检查例外，旧待审预约始终使用人工授权，即使负责人数量或审核模式改变。A 的请假、B 的资格及策略模块对既有待审申请同样拒绝本人批准。其后续处置待主责确认。B 须校验策略申请的失效记录及原版本，权限恢复不复活旧申请。真正的对象绑定、Session 重验及联动结果由各模块集成测试验收。
+
+追踪：BR-AUTH-06/07/10/12、BR-EQUIP-11～15、BR-QUAL-03/04/07～09、BR-RES-02/03/15/17/34/35、BR-LEAVE-09～13；UC-08/09/11/13/14/22；SEC-REQ-04～07。A3 实现 SEC-REQ-07 的职责分离和本人例外判断，其余业务条件及审计由触发方落实。
 
 ## 5 equipment / qualification（B）
 

@@ -113,7 +113,7 @@
 
 | 编号 | 任务 | 主责 | 状态 |
 | --- | --- | --- | --- |
-| M2.A0 | 公共 MySQL 测试基础及 M1 工程记录收尾 | A | `TESTED`。A 在 Windows 上完成真实 MySQL 验收，86/86 通过。人工代码评审与合并待完成。 |
+| M2.A0 | 公共 MySQL 测试基础及 M1 工程记录收尾 | A | `TESTED`、`MERGED`。Windows 真实 MySQL 验收 86/86 通过；PR #6 已合入 main（`a7538b2`），ORG 分支集成见文末。 |
 
 本轮验证见[第 9 节](#9-m2a0-验证记录)。
 
@@ -156,7 +156,9 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 
 ## 8. 遗留事项
 
-- [ ] 完成 M2.A0 的人工代码评审与合并。
+- [x] M2.A0 PR #6 已正式合入 main（`a7538b2`，A 确认并由本地提交核对）；不另推定具体评审结论。
+- [x] ORG 分支已在 `01468ee` 完成 A0 集成合并；A 提供该提交的全量回归终端输出，134/134 通过（见文末）。
+- [ ] A1～A3 联合 PR 的 B/C 人工确认、评审及合入 main；AI 评审不替代人工验收。
 - [ ] 完整注册、登录、Session 重验及认证授权。
 - [ ] `prepare_operation_context` 完整联调。
 - [ ] ORG、NOTICE、LEAVE 及其他业务模块实现与联动。
@@ -164,6 +166,96 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 - [ ] 全组正式评审 v1.3-MVP 候选需求及设计，再决定是否冻结。
 - [ ] 最终业务功能测试、安全测试、ZAP 扫描及生产部署。
 
+## M2.A1 ORG 模型与初始迁移
+
+2026-12-11，任务分支 `feature/org-models`，基准提交 `25fdee3`。状态 `TESTED`，人工评审及合并待完成。
+
+- 新增 `Lab`、`LabMembership`、`LabCreationRequest` 和 `LabJoinRequest`，以及依赖 `AUTH_USER_MODEL` 的 `org.0001_initial`。历史外键使用 `PROTECT`，两项申请结果为可空的 OneToOne。
+- 成员关系由普通复合 UNIQUE 和显式处理 NULL 的 CHECK 约束。默认组合为 `ACTIVE` / `1`，服务结束成员关系时须同时写入 `ENDED` / `NULL`。时间默认使用 `timezone.now`，服务可显式传入锁后时间。
+- 关联 BR-ORG-01～06、11、13、17，UC-03～07 和 BR-AUTH-03、04、09、10。字段长度与模型校验对应 SEC-REQ-13。权限、状态转换和跨表一致性留待后续服务按 SEC-REQ-04～06、20、21 实现。
+- 待全组确认两类申请进入 `INVALIDATED` 的具体事件及记录方式，尤其是账号禁用和目标实验室归档。待审去重和候选成员查询索引留待对应业务评审。
+
+| 检查 | 本轮结果 |
+| --- | --- |
+| `python manage.py test org.tests common.tests common.test_context accounts.tests --settings a1_offline_settings --verbosity 2` | 82/82 通过，0 失败、0 跳过，含 A1 新增 9 项。单独执行 `org.tests` 也通过 9/9。 |
+| `python manage.py check --settings a1_offline_settings` | 0 issues。 |
+| `python manage.py makemigrations --check --dry-run --settings a1_offline_settings` | `No changes detected`。 |
+| Bandit（扫描范围为 org） | High、Medium、Low 均为 0，跳过文件 0 个。 |
+| A 首次真实 MySQL 专项 | `python manage.py test org --noinput --verbosity 2` 发现 20 项，19 项通过、1 项失败，耗时 1.288 秒。19 项迁移全部成功，独立测试库正常创建和销毁。 |
+| 外键保护测试兼容性 | `test_lab_creator_is_protected_in_django_and_mysql` 的原始 DELETE 已被外键拒绝。断言只接受 `1451`，实测返回 `1217`。两者均表示外键引用阻止删除父记录。已接受这两个错误码，并在失败后重新查询创建者、实验室及其外键关系。 |
+| A 修复后人工全量回归（Windows / 真实 MySQL） | 104/104 通过，耗时 10.364 秒，测试库正常销毁。 |
+
+局部自查确认四个模型及初始迁移的字段、枚举、默认值、历史外键、结果关联和成员关系约束与数据字典一致。对应模型与 MySQL 测试覆盖这些约定。离线检查使用 Django dummy backend。待 A0 合并后统一复用公共 MySQL 测试基类。
+
+## M2.A2 ORG 成员查询、权限及负责人计数
+
+2026-12-11，任务分支 `feature/org-models`，基于 A1 独立提交 `5c6c740`。状态 `TESTED`，A 已确认真实 MySQL 全量回归及验收检查通过。B/C 人工确认及正式合并待完成。关联 BR-ORG-01、02、05、08、10～12、14、17、18，BR-AUTH-03、04、06～08、10、12，UC-02、04～07，SEC-REQ-04～07。
+
+- `org.permissions` 提供有效实验室、当前成员和当前负责人校验。成员校验按用户与实验室 ID 联查有效 BUSINESS 账号、ACTIVE 实验室和 ACTIVE 成员关系。负责人在此基础上核对当地角色。`require_active_lab` 的调用者须先验证适用范围。关键写操作由调用者持公共事务及必要行锁，在 AUTH 重验当前 Session 和账号后重新执行范围、角色及目标对象校验。
+- `org.selectors` 的正式计数按指定实验室 ACTIVE/LEADER 成员记录统计。有效计数再过滤 ACTIVE 实验室及有效 BUSINESS 账号。临时登录锁定与两种计数、当前成员权限独立。查询只读，数据库异常向上传播。
+- A2 采用 `ResourceNotFound`（404）统一处理无法确认有效对象范围的情况，包括不存在的账号或实验室、无当前成员关系、账号禁用、ADMIN 和实验室归档。确认当前当地成员后，负责人角色不足返回 `AccessDenied`（403）。Session 拒绝由 AUTH 处理。
+- 缺失实验室的两种计数均为 0。按成员记录统计的正式计数包含归档实验室异常残留的 ACTIVE/LEADER 记录及异常 ADMIN 的 ACTIVE/LEADER 记录，有效计数排除这两类记录。异常映射与计数边界见 [A 提出的接口细化](interfaces.md#4-orga)，待 B/C 人工确认。
+- 新增普通测试 3 项、真实 MySQL 测试 8 项。MySQL 用例覆盖跨实验室角色、无权对象、禁用与登录锁定、归档、异常 ADMIN、免职、结束与重入、只读性。A0 的公共测试支持待评审，本轮测试使用 ORG 自身数据，无需初始化 `SystemWriteLock`。
+
+| 检查 | A2 初次实现结果 |
+| --- | --- |
+| `test org.tests org.test_permissions common.tests common.test_context accounts.tests --verbosity 2` | 通过进程内临时 Django 设置调用，85/85 通过，0 失败、0 跳过，耗时 2.079 秒。 |
+| `check`、`makemigrations --check --dry-run` | 同一离线方式分别执行，0 issues、`No changes detected`。仅核对模型与迁移文件。 |
+| `bandit -r org` | 退出码 0，扫描 752 行，High、Medium、Low 均为 0，跳过文件 0 个。扫描进程内关闭插件磁盘缓存。 |
+| Django `DiscoverRunner.build_suite()` | 全量发现 115 项，ORG 发现 31 项，A2 发现 11 项。 |
+| `git diff --check` 及新增文件空白检查 | 通过。 |
+| 真实 MySQL | 初次实现阶段未继承数据库环境变量，未执行。后续结果见下方 A 的人工验收记录。 |
+
+离线 Django 检查使用 dummy backend。全量 115 项由 85 项普通测试和 30 项真实 MySQL 测试组成，包含 A1 已执行并通过的测试。
+
+### A1/A2 独立 AI 评审与组长决议（2026-12-11）
+
+- A1 和 A2 的独立 AI 代码评审已完成。A1 未发现阻断性缺陷。A2 记录了一项 P1，来源是 v1.2-MVP 的 BR-AUTH-03～05、BR-ORG-01/02 与 v1.3-MVP 候选设计之间的账号权限差异。按 v1.2，平台管理员另有当地角色时可按该身份参与内部业务。A2 的 `BUSINESS` 过滤符合 v1.3 候选的独立账号规则。
+- A 以组长身份确认采用 v1.3 独立账号规则作为后续开发依据。A2 保留 `BUSINESS` 过滤，补充只读接口文档字符串和异常数据边界。P1 已有组长开发决议，A2 可继续推进，A3 可按本轮确认的开发规则实现。规则对照见 [账号权限开发决议](business-rules.md#账号权限开发决议2026-12-11)。
+- A3 判断免审批前，须在公共事务及必要行锁内重验有效实验室、当前 Session 和账号、当地身份及适用业务规则。单个计数为 `1` 不足以放行，异常成员记录不得用于自动放行。A3 本轮保持待实现。
+- B/C 对独立账号规则和 A2 接口细化的人工确认仍待完成，A1+A2 最终合并须完成相应人工确认及验收。v1.2-MVP 仍是已冻结基线，v1.3-MVP 的完整评审与冻结仍待完成。
+
+| 检查 | 评审整改结果 |
+| --- | --- |
+| `test org.tests org.test_permissions common.tests common.test_context accounts.tests --verbosity 1` | 使用进程内 dummy backend 设置，85/85 通过，耗时 1.952 秒，0 失败、0 跳过。 |
+| `check`、`makemigrations --check --dry-run` | 同一离线方式分别执行，0 issues、`No changes detected`。 |
+| Django `DiscoverRunner.build_suite()` | 发现 115 项，其中 85 项普通测试、30 项真实 MySQL 测试。既有用例内容保留。 |
+| A 人工全量回归（真实 MySQL） | A 确认 115/115 通过，其中 85 项普通测试、30 项真实 MySQL 测试。 |
+| 全量 Bandit 及其余验收检查 | A 确认全部通过。 |
+
+## M2.A3 ORG 交叉审批授权与单负责人例外判断
+
+2026-12-11，`feature/org-models`，基于 A2 独立提交 `3a6fad6`（A 已验收 115/115）。状态 `TESTED`；A3 及 A0 集成适配的独立 AI 评审已完成，结论见文末，B/C 人工确认及联合 PR 评审仍待完成。A1/A2/A3 计划联合 PR，各自保留独立提交。A3 已形成独立本地提交 `dbfec25`；下方初次实现及人工验收记录对应提交前工作区版本。
+
+- A 已确认按 BUSINESS / ADMIN 独立账号开发。B/C 人工确认及 v1.3-MVP 完整冻结待完成。
+- `org.permissions.require_cross_approval` 对人工授权验证操作者、实际受益成员关系或策略申请人，拒绝本人批准。`is_sole_leader_exception_applicable` 仅用于列明的新提交或直接执行操作，锁内重读 A2 范围、角色和计数。正式数和有效数均为 1，且唯一负责人为本人时才满足例外。具体签名、枚举和异常见 [ORG 接口](interfaces.md#4-orga)。
+- 追踪 BR-AUTH-06/07/10/12、BR-EQUIP-11～15、BR-QUAL-03/04/07～09、BR-RES-02/03/15/17/34/35、BR-LEAVE-09～13，UC-08/09/11/13/14/22，SEC-REQ-04～07。SEC-REQ-07 的 ORG 证据为本人授权判断、阶段限制及双计数测试。业务条件和审计另需集成证据。
+- 新增 7 项普通测试和 10 项真实 MySQL 测试。后者按现有方式初始化测试锁行，在公共事务及账号行锁内调用，包括另一连接提交免职后重新判断人工审批、归档、成员结束重入、禁用与临时登录锁定、异常 ADMIN、跨实验室和只读 SQL 检查。
+
+| 初次实现检查 | 实际结果 |
+|---|---|
+| `test common.tests common.test_context accounts.tests org.tests org.test_permissions org.test_approvals --verbosity 1` | 进程内 dummy backend，92/92 通过，0 失败、0 跳过，耗时 1.914 秒。 |
+| `check`、`makemigrations --check --dry-run` | 同一离线配置，0 issues、No changes detected。 |
+| Django `DiscoverRunner.build_suite()` | 共发现 132 项（92 项普通、40 项 MySQL），其中 ORG 48 项。 |
+| `bandit -r org` | 退出码 0，0 项告警。 |
+| `bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows` | 退出码 1。High 0、Medium 0、Low 1，既有 B105 位于 `accounts/tests.py:72` 的合成测试输入，跳过文件 0 个。两次扫描均只在进程内关闭插件磁盘缓存。 |
+| `git diff --check` 及两个新增文件空白检查 | 通过。 |
+
+### A 人工验收（A0 合入前）
+
+以下结果对应 `feature/org-models` 尚未合入 M2.A0 的 A3 工作区版本。
+
+| 验收项 | A 确认结果 |
+|---|---|
+| A3 真实 MySQL 专项 | 10/10 通过，耗时 1.731 秒。 |
+| 全量回归 | 132/132 通过，耗时 13.267 秒，0 失败、0 跳过。包括 92 项普通测试和 40 项真实 MySQL 测试。独立测试库 `test_lab_safety_dev` 正常创建、迁移及销毁。 |
+| `check --database default` | 0 issues。 |
+| `makemigrations --check --dry-run` | `No changes detected`。 |
+| 全量 Bandit | 扫描 2729 行，High 0、Medium 0、Low 1。唯一告警为既有 `accounts/tests.py:72` B105，跳过文件 0 个，`nosec` 跳过 0 行。 |
+
+A 当时确认 M2.A0 PR #6 已合并，远程 `main` 为 `a7538b2d9303718fc9bcb0ad56e3ed12fb469beb`。随后 ORG 分支在 `01468ee` 完成 A0 集成及公共测试基类适配，并通过合并后全量回归，证据见文末。
+
+集成待办：C 从真实预约的审核阶段和受益关系选择入口，验证人数或策略变化后旧待审预约仍走人工审批。B 按真实资格受益人、策略申请人及当前/原版本接入，A 接入请假。B/C 与 A 核对既有待审请假、资格、策略申请在人数变化后的处置，目前本人批准一律拒绝。各 workflow 需用真实 MySQL 验证持锁、Session 撤权、对象绑定（含同实验室替换受益人或 action）、实际状态转换、业务校验、通知与成功审计原子性。
 ## 9. M2.A0 验证记录
 
 2026-12-11，工作分支 `feature/common-mysql-test-support`，基准提交 `25fdee3ef9b95b99607c6e770ade63dfb42ce33a`。原有 11 项 MySQL 用例均保留，新增 2 项独立用例分别检查标准 `flush` 后的业务事务提交和回滚。
@@ -201,3 +293,65 @@ Bandit 的直接启动未返回扫描结果，随后在扫描进程内关闭插�
 ```powershell
 & .\.venv\Scripts\python.exe -c 'from stevedore import _cache; _cache._c._disable_caching = True; from bandit.cli import main; main.main()' -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests
 ```
+
+## M2.A0 与 A1～A3 集成适配（2026-12-11）
+
+状态 `IMPLEMENTED`、`TESTED`；A 已手动在 `01468ee` 完成 A0 到 ORG 分支的集成合并，合并后 134/134 全量回归通过。独立 AI 评审已完成；A1～A3 联合 PR 的 B/C 人工确认、评审及合入 main 仍待完成。
+
+- A0 PR #6 已正式合入 `main`，提交 `a7538b2d9303718fc9bcb0ad56e3ed12fb469beb`。适配开始时 HEAD 为 A3 独立提交 `dbfec25`，合并曾因本文件冲突暂停。冲突处理保留了 A0 完整工程记录与 A1～A3 实现、真实测试证据、AI 评审发现及组长需求决议。A 随后手动完成合并提交 `01468ee0e075832f8f4640e56628d901f67a6e89`，父提交为 `dbfec25` 和 `a7538b2`。本轮本地 Git 核对 HEAD 与该合并提交一致，工作区开始时干净，已无 MERGE_HEAD；不推定联合 PR 已合入 main 或需求已冻结。
+- `org/test_models_mysql.py`、`org/test_permissions_mysql.py` 改用 `MySQLTransactionTestCase`，无需业务锁。查询测试由 `setUpTestData` 改为每例 `setUp`。`org/test_approvals_mysql.py` 全部 10 项测试进入业务事务，使用 `BusinessMySQLTestCase`。三个 setUp 均调用 `super().setUp()` 并通过公共方法断言相关表为 InnoDB；锁表检查与初始化由公共基类负责。
+- 删除 ORG 重复后端判断、引擎检查实现及本地锁初始化。未修改生产权限、模型、迁移、公共事务实现或 A3 接口，未开展 A4。关联 BR / UC / SEC-REQ 沿用上文 A1～A3，尤其 SEC-REQ-04～07、12、13；本次不变更需求或授权行为。
+
+| 集成适配阶段 Codex 离线检查（历史） | 结果与范围 |
+| --- | --- |
+| `DiscoverRunner.build_suite()`，递归按公共 MySQL 基类区分 | 134 项 = 92 普通 + 42 MySQL，测试 ID 无重复。MySQL：common 13、ORG 模型 11、成员查询 8、交叉审批 10。 |
+| `DiscoverRunner(verbosity=1, interactive=False).run_tests(labels)`；labels 为 `accounts.tests common.test_context common.tests org.test_approvals org.test_permissions org.tests` | 92/92 通过，1.593 秒，0 失败、0 跳过。 |
+| `call_command('check')` | 0 issues。 |
+| `call_command('makemigrations', check=True, dry_run=True)` | `No changes detected`。仅核对模型与迁移文件，未验证数据库迁移历史。 |
+| Python AST 对比 HEAD 与工作区 | ORG 29 项 MySQL 测试方法体全部不变，业务断言及并发流程保留。全仓原有 132 项测试方法均保留，仅新增 A0 的 flush 后提交和回滚 2 项。首次按完整类名比较时发现 A0 将缺锁测试移至独立类；按文件、方法名及出现次数核对后确认没有丢失。 |
+| `git diff --check`、`git diff --cached --check` | 通过。 |
+| 真实 MySQL 及 `check --database default` | Codex 在该离线阶段未执行；A 随后已提供 `01468ee` 的真实验收终端输出，见下文。 |
+
+Django 命令通过 PowerShell here-string 管道交给 `& .\.venv\Scripts\python.exe -` 执行。脚本只在子进程内设置必需环境变量的离线占位值，通过 `runpy.run_path('config/settings.py')` 读取公开配置，将 DATABASES 替换为 `django.db.backends.dummy` 后执行 `settings.configure` / `django.setup()`。未读取数据库凭据、连接数据库、另建数据库实例、执行开发库迁移或安装依赖。
+
+证据分界：A0 独立验收为 86/86；A3 在合入 A0 前由 A 验收 132/132（92 + 40，13.267 秒）。集成适配阶段 Codex 离线检查发现 134 项及普通测试 92/92（1.593 秒）。A 在合并提交 `01468ee` 上的实际全量验收为 134/134（92 + 42，16.797 秒），独立 AI 评审另行复跑普通测试 92/92（1.691 秒）。各次结果独立记录，不混用耗时或验证范围。
+
+### A 合并后实际验收（2026-12-11，01468ee）
+
+A 提供的 Windows PowerShell 终端输出先执行 `git rev-parse HEAD`，返回 `01468ee0e075832f8f4640e56628d901f67a6e89`，随后执行下列验收命令。原始证据为本轮 A 附件《已粘贴的文本.txt》，此处据实际输出补录，未在本轮重新运行数据库测试或 Bandit。
+
+| 实际命令 / 验收项 | 终端输出与结论 |
+| --- | --- |
+| `python manage.py check --database default` | `System check identified no issues (0 silenced).` |
+| `python manage.py makemigrations --check --dry-run` | `No changes detected`。 |
+| `python manage.py test --noinput --verbosity 2` | 发现并运行 134 项，134 项逐项 `ok`，最终 `OK`；134 通过、0 失败、0 错误、0 跳过，耗时 16.797 秒。包括普通测试 92 项和真实 MySQL 测试 42 项。 |
+| 独立测试库生命周期 | 创建 `test_lab_safety_dev`，19 项迁移逐项 `OK`（含 `org.0001_initial`）；测试后输出销毁该测试库。测试内系统检查为 0 issues。 |
+| `python -m bandit -r accounts org equipment qualification reservation usage fault leave notice audit common config workflows tests` | Python 3.13.1，扫描 2740 行；High 0、Medium 0、Low 1，跳过文件 0 个，`nosec` 跳过 0 行。唯一告警为 `accounts/tests.py:72:19` 的 B105，Severity Low、Confidence Medium；对应既有密码哈希测试合成输入，保留告警。附件未显示进程退出码，不补写退出码或“零告警通过”。 |
+
+按测试来源统计如下：
+
+| 测试来源 | 数量 |
+| --- | ---: |
+| M1 | 84 |
+| A0 | 2 |
+| A1 | 20 |
+| A2 | 11 |
+| A3 | 17 |
+| **合计** | **134** |
+
+来源合计与普通/真实 MySQL 分类合计一致，均为 134 项。此次终端明细补齐了此前仅有数量统计的验收记录。
+
+### A3 及 A0 集成适配的独立 AI 评审记录
+
+以下为 A 提供的已完成独立 AI 评审结论，评审提交 `01468ee`；本轮仅归档和修正文档，未重新开展代码评审。
+
+- 无新增 P0/P1，未发现 A3 授权逻辑或 A0 测试基类适配的实现缺陷。
+- 29 项 ORG MySQL 测试方法体经 AST 比对完全一致；独立普通测试 92/92 通过，耗时 1.691 秒。这些独立证据不代替 A 的 42 项真实 MySQL 验收。
+- P2：合并后 134 项真实回归缺少可核验的验收明细。本轮已依据 A 的终端输出补齐提交、命令、通过/失败/跳过数、耗时、数据库检查及 Bandit 结果，工程记录整改完成。
+- P3：PROGRESS.md 仍将已完成的合并列为待办。本轮已核对 `01468ee` 的双亲及当前合并状态，修正相关待办与描述，工程记录整改完成。
+
+后续待办：B/C 对独立账号规则、A2/A3 接口及联合 PR 的人工确认和评审；C/B/A 分别完成真实预约、资格/策略、请假 workflow 的业务集成验证，覆盖 Session 撤权、对象绑定、状态转换、通知与审计原子性；v1.3 候选需求与设计完整评审及冻结仍待完成。上述 AI 评审、ORG 契约测试及本次回归不代表这些业务场景已验收。
+
+QUAL 集成测试建议（待 B 后续实施）：增加“唯一正式且有效的当地负责人向同实验室普通成员授予资格”和“向该普通成员重新授予资格”的显式成功正例，使用真实业务对象、受益成员关系及相应人工授权入口，验证资格实际变更、成功审计及必要通知。与本人例外场景分别覆盖，不将此建议记为已有测试或改变 A3 接口。
+
+本轮仅修改 `docs/PROGRESS.md`，执行 `git diff --check` 验证工程记录空白格式；未自动 commit、push、merge 或创建 PR，未进入 A4。
