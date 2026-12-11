@@ -2,7 +2,7 @@
 
 NIS3368 安全开发模型及安全编程 · 小组项目
 
-多实验室组织、认证、设备与资格、预约、实际使用、故障、请假、公告通知及审计是项目的业务范围。当前 M1，`feature/project-bootstrap` 已有 Django 骨架、公共事务与上下文、共享模板。项目自定义账号、认证、授权及各业务服务仍待实现，URL 配置暂无业务路由。已冻结需求基线为 v1.2-MVP（PR #1），v1.3-MVP 为候选。
+多实验室组织、认证、设备与资格、预约、实际使用、故障、请假、公告通知及审计是项目的业务范围。当前 M1，`feature/project-bootstrap` 已完成 Django 骨架、自定义账号模型及初始迁移、公共事务与账号行锁、上下文和共享模板，并通过 Windows 本机 MySQL 基础验收。完整认证授权和业务服务仍待实现，骨架 PR 待评审合并。已冻结需求基线为 v1.2-MVP（PR #1）。v1.3-MVP 候选及设计材料已通过 PR #2 入库，仍待全组正式评审。
 
 ## 技术路线
 
@@ -74,23 +74,23 @@ export MYSQL_PORT=3306
 
 ### 检查、首次迁移与启动
 
-当前可运行以下两条命令。它们会加载 Django 配置和 MySQL 驱动，默认无需连接数据库。
+加载项目配置后，可运行以下无需连接数据库的检查和单元测试。
 
 ```sh
 python manage.py check
-python manage.py test common.tests common.test_context
+python manage.py test common.tests common.test_context accounts.tests
 ```
 
-首次迁移须在相关设计及公共接口通过评审后，由 A/B/C 对齐迁移顺序，确认 B 的自定义 `User` 已进入账号 App 的初始迁移、`AUTH_USER_MODEL` 已指向该模型，并核对目标为空的独立开发库。当前仍缺自定义 `User` 和 `AUTH_USER_MODEL`，先保留数据库未初始化。`common` 已有建表和初始化锁记录的迁移，会随首次迁移应用。
+骨架分支已配置 `AUTH_USER_MODEL = "accounts.User"`，账号初始迁移和全局锁初始化迁移均已入库。A 已在 Windows 的独立开发库完成首次迁移。新环境按工程约定协调首次迁移，先核对迁移顺序，确认目标是空的独立开发库，并使用专用账号。[工程约定](AGENTS.md) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
 
-满足前置条件后，在开发库执行迁移并启动本地服务器。
+满足首次迁移条件后，在新开发库运行以下命令。已完成迁移的开发库可以直接启动服务器。
 
 ```sh
 python manage.py migrate
 python manage.py runserver 127.0.0.1:8000
 ```
 
-真实 MySQL 测试也会在测试库应用迁移，受同一前置条件约束。满足条件后可用 `python manage.py test common.test_transactions_mysql` 单跑事务集成测试，或用 `python manage.py test` 跑全套。Django 默认使用 `test_<MYSQL_DATABASE>`，须提前确认这是可创建、迁移、清空及销毁的独立测试库，账号的测试库权限按该库授予。
+需要检查模型与迁移是否同步时，使用 `python manage.py makemigrations --check --dry-run`。准备好独立测试库的权限后，可用 `python manage.py test common.test_transactions_mysql` 单跑真实 MySQL 事务测试，或用 `python manage.py test` 跑全套。Django 默认使用 `test_<MYSQL_DATABASE>`，运行前确认该库允许自动创建、迁移、清空和销毁。
 
 ## 分工
 
@@ -109,4 +109,4 @@ A：ORG/NOTICE/LEAVE、common 与协调；B：AUTH/EQUIP/QUAL/AUDIT、安全编�
 - [开发规范](AGENTS.md)；[进度](docs/PROGRESS.md)
 - [工程开发指南](docs/development-guide.md)
 
-首版不包含物理设备控制、活动考勤、在线培训考试、维修工单、实时通信；计划策略变更、线上管理员密码重置、可视化预约日历延后。验收目标为10模块、24安全需求可追踪、STRIDE 六类、≥20功能测试及≥5安全测试、Bandit 高危整改和部署检查；均待实施。
+首版不包含物理设备控制、活动考勤、在线培训考试、维修工单、实时通信。计划策略变更、线上管理员密码重置和可视化预约日历延后。最终验收目标包括 10 个模块、24 项安全需求可追踪、STRIDE 六类覆盖、至少 20 项功能测试及 5 项安全测试、Bandit 高危整改和部署检查。

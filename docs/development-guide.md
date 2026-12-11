@@ -7,26 +7,28 @@
 | 目录 | 当前内容与协作责任 |
 | --- | --- |
 | `config/`、`manage.py`、`requirements.txt` | Django 配置与入口。A 统筹设置、全局路由和依赖。 |
-| `common/` | A 统筹。已有全局锁模型及迁移文件、事务入口、异常、上下文和公共测试。 |
+| `common/` | A 统筹。已有全局锁及初始化迁移、公共异常、事务、保存点、事务回执、上下文、账号行锁和公共测试。 |
 | `org/`、`notice/`、`leave/` | A 主责 ORG（组织与成员）、NOTICE（公告与通知）、LEAVE（请假）。 |
-| `accounts/`、`equipment/`、`qualification/`、`audit/` | B 主责 AUTH（账号与认证）、EQUIP（设备）、QUAL（资格）、AUDIT（审计），负责授权基础及安全配置。 |
+| `accounts/`、`equipment/`、`qualification/`、`audit/` | B 主责 AUTH（账号与认证）、EQUIP（设备）、QUAL（资格）、AUDIT（审计），负责授权基础及安全配置。`accounts/` 已有自定义 `User`、初始迁移及模型测试。 |
 | `reservation/`、`usage/`、`fault/` | C 主责 RES（预约）、USAGE（实际使用与占用）、FAULT（故障）。 |
 | `workflows/` | 目前仅有包入口。A 统筹，触发业务的负责人按流程组织跨模块写入。 |
 | `templates/`、`static/` | A 统筹共享布局、模板组件、CSS 与 JS。 |
 | `tests/` | 预留跨模块集成测试，由 C 统筹。各成员负责本模块测试，现有公共测试位于 `common/`。 |
 
-10 个业务 App 目前只有注册骨架。各 App 按实际职责增加 `models`、`services`、`selectors`、`forms`、`views`、`urls`。查询保持只读，写入通过主责模块的服务完成。跨模块流程调用双方确认的接口，底层服务沿用调用方的事务。公共模型、迁移、设置、依赖、接口及状态枚举变更提前协调。
+10 个业务 App 已注册。账号模型已随骨架通过基础验收，业务服务与跨模块流程待实现。各 App 按实际职责增加 `models`、`services`、`selectors`、`forms`、`views`、`urls`。查询保持只读，写入通过主责模块的服务完成。跨模块流程调用双方确认的接口，底层服务沿用调用方的事务。公共模型、迁移、设置、依赖、接口及状态枚举变更提前协调。
 
 ## Git 与迁移协作
 
-- 骨架在 `feature/project-bootstrap`。后续使用 `feature/<module>-<task>`、`fix/<module>-<task>` 或 `docs/<topic>`，通过 PR 汇入 `main`。提交前用 `git status`、`git diff` 和 `git diff --cached` 核对范围及暂存内容。PR 写明修改范围、关联 BR / UC / SEC-REQ、实际执行的检查、跳过项和风险，经其他成员人工评审后合并。
+- 骨架在 `feature/project-bootstrap`，待全组评审后合入 `main`。后续使用 `feature/<module>-<task>`、`fix/<module>-<task>` 或 `docs/<topic>`，通过 PR 汇入 `main`。提交前用 `git status`、`git diff` 和 `git diff --cached` 核对范围及暂存内容。PR 写明修改范围、关联 BR / UC / SEC-REQ、实际执行的检查、跳过项和风险，经其他成员人工评审后合并。
 - 各 App 主责生成、测试并提交本 App 的迁移。跨 App 外键和依赖顺序先协调，合并前按首次迁移条件在空的独立数据库验证完整迁移链。保留已合并的迁移，避免用 `--fake` 掩盖错误。[首次迁移条件](../README.md#检查首次迁移与启动)
 
 ## 公共事务
 
 `common.transactions.business_transaction(*, lab_ids=(), request_id=None)` 用于同步 Django/MySQL 关键写入，要求默认库开启 autocommit，由流程入口独占最外层事务。保持 `ATOMIC_REQUESTS=False`，入口外不要包 `atomic()`，内部服务也不要再次开启 `business_transaction()`。入口先对 `SystemWriteLock(pk=1)` 加行锁，记录缺失时拒绝执行。`lab_ids` 为预留参数，当前所有调用共享同一把锁。`request_id` 由可信服务端入口生成，用于关联运行日志。
 
-流程先检查输入、CSRF、初步身份和范围。进入事务后按全局锁 → 必要 `User` 行锁（按主键升序）→ Session 等必要记录的顺序取锁，再采样服务端时间、重验会话、账号、范围及对象权限。遇到额外锁等待或可能跨过截止时间，在决策前重新取时并重验。仅用账号锁的认证流程禁止反向获取全局锁。持锁期间避免外部网络 I/O 和等待人工操作。这些认证、授权和业务步骤由后续流程实现，事务入口只负责公共锁与事务边界。
+流程先检查输入、CSRF、初步身份和范围。进入事务后按全局锁 → 必要 `User` 行锁（按主键升序）→ Session 等必要记录的顺序取锁，再采样服务端时间、重验会话、账号、范围及对象权限。遇到额外锁等待或可能跨过截止时间，在决策前重新取时并重验。仅用账号锁的认证流程禁止反向获取全局锁。持锁期间避免外部网络 I/O 和等待人工操作。这些认证、授权和业务步骤由后续流程实现，公共事务提供锁与事务边界。
+
+`common.transactions.lock_users(*, user_ids)` 在已取得全局锁的公共事务中使用。一次传入本次操作所需的全部账号 ID，包括适用的操作者账号。函数对正整数 ID 去重后按主键升序逐个加行锁，返回以主键为键的字典，包含禁用账号。空集合返回 `{}`。无效 ID 抛出 `InvalidInput`，缺少任一账号抛出 `ResourceNotFound`，事务边界不符抛出 `TransactionManagementError`。行锁由外层事务持有，调用方负责后续认证和授权。
 
 `business_savepoint()` 仅用于公共事务内部。确认身份与范围后，若有独立到期事实，先在外层写入到期状态、相应成功审计和必要通知。再进入保存点执行用户操作，将其业务修改、成功审计和必要通知一起写入。下面是调用结构，注释处由各业务流程实现。
 
@@ -84,9 +86,10 @@ with business_transaction(request_id=request_id) as receipt:
 
 | 层级 | 运行方式与验证范围 |
 | --- | --- |
-| 普通单元测试 | `python manage.py test common.tests common.test_context`。用 `SimpleTestCase` 验证上下文、异常、锁模型定义及事务分支，事务测试以替身模拟驱动和查询，无需建库。 |
-| 真实 MySQL 测试 | 首次迁移条件满足后，用独立测试库运行 `python manage.py test common.test_transactions_mysql`。使用 `TransactionTestCase` 验证迁移初始化、MySQL CHECK、保存点与整体回滚、提交及不同连接间的全局行锁等待和释放。实际行锁、唯一约束和并发一致性需要 MySQL/InnoDB 证据。SQLite 与驱动替身仅能覆盖各自的测试范围。 |
+| 普通单元测试 | `python manage.py test common.tests common.test_context accounts.tests`。用 `SimpleTestCase` 验证账号模型及初始迁移定义、上下文、异常、锁模型及事务分支，事务测试用替身模拟驱动和查询，无需建库。 |
+| 真实 MySQL 测试 | 用独立测试库运行 `python manage.py test common.test_transactions_mysql`。使用 `TransactionTestCase` 验证迁移初始化、MySQL CHECK、保存点与整体回滚、提交、账号行锁的查询顺序，以及不同连接间全局锁和账号行锁的等待与释放。实际行锁、唯一约束和并发一致性需要 MySQL/InnoDB 证据。 |
+| 当前全量测试 | `python manage.py test`。包括普通单元测试和真实 MySQL 测试，运行前确认测试库权限。 |
 
-- **已实现的公共基础**包括 Django 骨架、全局锁模型及迁移文件、公共事务和上下文、共享模板与样式。本次 Windows `.venv` 下 `manage.py check` 和 52 项无数据库单元测试通过。
-- **待验证项**包括真实 MySQL 测试、首次空库完整迁移、macOS 接入及部署。
-- **未来接口**涉及自定义账号、Session 重验、授权、审计与通知写入、业务服务及跨模块 workflows。`lock_users`、`prepare_operation_context` 等为候选签名，接入前由负责人确认。 [接口约定](interfaces.md)
+2026-12-11，组长在 Windows 本机通过首次空库迁移和当前全量测试，记录了静态扫描结果与 B105 的人工研判。[M1 骨架验收证据](PROGRESS.md#7-m1-骨架验收证据)
+
+后续仍需验证 macOS 接入和真实 MySQL 提交回执丢失场景。完整认证授权、Session 重验、`prepare_operation_context` 联调、业务服务与跨模块流程待开展。[接口约定](interfaces.md) · [遗留事项](PROGRESS.md#8-遗留事项)
