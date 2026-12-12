@@ -37,7 +37,7 @@
 
 ## 3. 仓库状态
 
-截至 2026-12-12，PR #12 分支 `docs/development-plan` 的 HEAD 为 `3f8eb53`，本次同步的 `origin/main` 为 `11ff53c`。M2 仍为 IN_PROGRESS。以下为当前状态，各分支验收仅对应各自快照，不相加为集成结果。
+截至 2026-12-12，PR #12 分支 `docs/development-plan` 的 HEAD 为 `3f8eb53`，本次同步的 `origin/main` 为 `11ff53c`。M2 仍为 IN_PROGRESS。以下为当时的状态，A6/A7 最新分支验收见文末，各分支验收仅对应各自快照，不相加为集成结果。
 
 - MERGED：PR #10 EQUIP 基础（`9d4e864`）、PR #11 有效负责人查询、PR #13 共享事务机制及 PR #8 AUTH/AUDIT 基础（最终 HEAD `a212e01`）。
 - PR #8 最终验收 333/333 通过，55.684 秒（215 项普通、118 项真实 MySQL）。Bandit 扫描 6787 行，H0/M0/L11，无新增告警；八项评审问题全部关闭。
@@ -115,7 +115,7 @@
 
 | 主责 / 模块 | 已有证据支持的阶段 | 当前工作与边界 |
 | --- | --- | --- |
-| A / ORG、common | A0～A3、P01、P02 MERGED；A6.1/A7.1 TESTED，A6.2/A7.2 TESTED | 共享协调基础已通过 MySQL 专项 11/11。六个 workflow 已接入 PR #16 的 ORG 审计，真实 MySQL 联合专项 15/15 通过。 |
+| A / ORG、common | A0～A3、P01、P02 MERGED，A6/A7 及各子项 TESTED | 协调层专项 11/11，workflow 联合专项 15/15，分支全量集成 450/450 通过。待独立评审及 PR 合并。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
 | B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A/C 真实 Session 调用待验收；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
 | B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL 本地进度待 B 同步 | PR #10 原意见经 A 复核关闭；后续交付类别独立查询、必要状态写及资格校验；模型/查询存在不等于真实写 workflow/页面完成。 |
@@ -803,3 +803,15 @@ C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。
 A 执行 `python manage.py test workflows.test_org_mysql --noinput --verbosity 2`，15/15 通过，耗时 21.532 秒，0 失败、0 错误、0 跳过。Django 系统检查 0 issues，独立测试库正常创建、迁移及销毁。
 
 专项覆盖六个入口、实际收件人、权限与 Session 失效、重复审批、审计与通知异常整笔回滚。通过受控故障注入验证 `UNKNOWN` 和提交后回调异常的处理。真实网络层 COMMIT 确认丢失仍待验收。
+
+## M2.A6/A7 分支全量集成验收
+
+A 提供的验收结果对应 `feature/org-workflows` 的 HEAD `9d0ae4d626b296e02dfcf85a84dea621f8c74f9f`。本次合入的 `origin/main` 基准为 `a8a067c477c52c718f2cdda7c273660e7668b42a`（PR #14），与 HEAD 第二父提交及合并基点一致。本地 `main` 引用仍为 `ba550bd`。六个正式 workflow 的实现提交为 `cda02a2`。
+
+| A 执行的命令 | 实际结果 |
+|---|---|
+| `python manage.py check --database default` | 0 issues |
+| `python manage.py makemigrations --check --dry-run` | No changes detected |
+| `python manage.py test --noinput --verbosity 1` | 450/450 通过，耗时 102.293 秒，0 失败、0 错误、0 跳过。测试库正常创建及销毁。 |
+
+A6/A7 分支集成状态为 `TESTED`，待独立评审及 PR 合并。此前专项结果单独保留，不与全量计数累加。A8 页面联调及完整用例验收另行跟踪。`UNKNOWN` 已通过受控故障注入验证，真实网络层 COMMIT 确认丢失仍待验收。

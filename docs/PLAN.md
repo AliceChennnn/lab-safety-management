@@ -8,12 +8,14 @@
 
 | 责任方 | 当前优先任务 | 下一步 | 阻塞项 |
 | --- | --- | --- | --- |
-| A | A6.2/A7.2 已通过真实 MySQL 专项 | 推进评审与 A8 页面接入 | 真实网络层 COMMIT 确认丢失另验 |
+| A | A6/A7 分支集成 TESTED，450/450 通过 | 独立评审、PR 合并及 A8 页面联调 | 真实网络层 COMMIT 确认丢失另验 |
 | B | B04/P04 已通过 PR #16 交付 ORG 创建、加入六个审计动作 | 支持 A/C 验收 P03；继续交付 QUAL 校验和故障首报受限写 | 各批交付时间待 B 确认 |
 | C | C01–C03 基础与 P08 查询批已在 PR #15 实测 | C04–C06 首批内部服务已在本地实测，继续补齐状态转换并准备真实 workflow | 正式迁移已接入 EQUIP。真实 workflow 分别需验证 Session 调用，并等待对应审计、资格和首报受限写子能力 |
 | 全组 | 公共子能力交接及 M2 闭环 | 核对实际依赖、证据及排期；最终由 P09 组织同一集成提交验收 | 实际依赖、未关闭缺陷及全组确认事项；分支验收不替代集成 |
 
-截至 2026-12-12，本分支已同步含 PR #16（ORG 审计）的 `main` 提交 `8e5772c`。PR #10 EQUIP 基础（`9d4e864`）、PR #11 有效负责人查询、PR #13 共享事务机制及 PR #8 AUTH/AUDIT 基础（最终 HEAD `a212e01`）均已 MERGED。PR #15（HEAD `4db3d89`）已 Ready for review，尚未合并。[PR #10](https://github.com/AliceChennnn/lab-safety-management/pull/10) · [PR #11](https://github.com/AliceChennnn/lab-safety-management/pull/11) · [PR #13](https://github.com/AliceChennnn/lab-safety-management/pull/13) · [PR #8](https://github.com/AliceChennnn/lab-safety-management/pull/8) · [PR #15](https://github.com/AliceChennnn/lab-safety-management/pull/15)
+`feature/org-workflows` 验收 HEAD 为 `9d0ae4d`，基准为 `origin/main` 的 `a8a067c`，含 PR #16 和 PR #14。
+
+截至 2026-12-12，PR #10 EQUIP 基础（`9d4e864`）、PR #11 有效负责人查询、PR #13 共享事务机制及 PR #8 AUTH/AUDIT 基础（最终 HEAD `a212e01`）均已 MERGED。PR #15（HEAD `4db3d89`）已 Ready for review，尚未合并。[PR #10](https://github.com/AliceChennnn/lab-safety-management/pull/10) · [PR #11](https://github.com/AliceChennnn/lab-safety-management/pull/11) · [PR #13](https://github.com/AliceChennnn/lab-safety-management/pull/13) · [PR #8](https://github.com/AliceChennnn/lab-safety-management/pull/8) · [PR #15](https://github.com/AliceChennnn/lab-safety-management/pull/15)
 
 PR #8 最终验收 333/333 通过，55.684 秒（215 项普通、118 项真实 MySQL）；Bandit 扫描 6787 行，H0/M0/L11，无新增告警，八项评审问题全部关闭。真实网络级 COMMIT 回执丢失实验仍待完成。
 
@@ -57,11 +59,11 @@ M2 的真实故障报告和到期安全分支须随其调用链交付；M3 再�
 | M2.A3 | A / B、C | 交叉审批与本人例外；接口 §4 A3、SEC-REQ-07 | M2.A2 | P0 | 真实受益关系、自批拒绝、枚举阶段和双计数边界通过 | MERGED；PR #7，`dbfec25` | 已交付，见 PR |
 | M2.A4 | A / B、C | 个人通知最小写能力、去重与未读计数；UC-21，接口 §6 | M2.A0、M2.A2 | P0 | 接收范围、重放冲突、批次回滚及唯一约束通过；页面另验 | MERGED；PR #9，`2294dd4` | 已交付，见 PR |
 | M2.A5 | A / C | LEAVE 模型、迁移与只读冲突查询；UC-22/23，接口 §6 A5 | M2.A1、M2.A0 | P0 | 当前成员关系隔离、半开区间/剩余区间和只读性通过 | MERGED；PR #9，`fd7bc28`；B/C 已批准基础，真实调用仍需验证 | 已交付，见 PR |
-| M2.A6 | A / B | 创建实验室完整链汇总；UC-03 | 子项全部完成 | P0 | A6.1/A6.2 均验收，并经 A8 页面运行 | IN_PROGRESS；汇总，不单算交付 | 待 A 确认 |
+| M2.A6 | A / B | 创建实验室完整链汇总；UC-03 | 子项全部完成 | P0 | A6.1/A6.2 均验收，并经 A8 页面运行 | TESTED；分支集成 450/450，待独立评审及 PR 合并，A8 页面另验 | 已分支验收 |
 | M2.A6.1 | A / B | 创建申请提交/批准/驳回内部服务；BR-ORG-03/13，分支接口 A6.1 | M2.A1、M2.A3、M2.A4 | P0 | 重复审批不重复创建，实验室/首任负责人/申请原子写入；异常文本及回滚反例通过 | TESTED；`feature/org-workflows`，`1743055`；独立 AI 评审完成，未合 main | 已分支验收 |
 | M2.A6.2 | A / B | 真实创建 workflow、Session 重验、通知与审计；接口 §1～4/6/8、SEC-REQ-03/21/24 | M2.A6.1、M2.P02、M2.P03、M2.P04（ORG 创建批） | P0 | BUSINESS/ADMIN 边界、锁后身份、通知接收集合、审计/通知失败整笔回滚与 UNKNOWN 响应通过真实模块验证 | TESTED；A6.2/A7.2 联合 MySQL 专项 15/15 通过，UNKNOWN 为注入验证 | 已分支验收 |
-| M2.A7 | A / B | 加入实验室完整链汇总；UC-04 加入部分 | 子项全部完成 | P0 | A7.1/A7.2 均验收，并经 A8 页面运行；退出移除另属 M3 | IN_PROGRESS；汇总，不单算交付 | 待 A 确认 |
-| M2.A7.1 | A / B、C | 加入申请提交/批准/驳回内部服务；BR-ORG-04/05，分支接口 A7.1 | M2.A1、M2.A2、M2.A4 | P0 | 重复待审、双连接批准、重新加入新关系及原子回滚通过 | TESTED；`feature/org-workflows`，HEAD `77f4724`；A6.1/A7.1 分支全量 263/263，未合 main | 已分支验收 |
+| M2.A7 | A / B | 加入实验室完整链汇总；UC-04 加入部分 | 子项全部完成 | P0 | A7.1/A7.2 均验收，并经 A8 页面运行；退出移除另属 M3 | TESTED；分支集成 450/450，待独立评审及 PR 合并，A8 页面另验 | 已分支验收 |
+| M2.A7.1 | A / B、C | 加入申请提交/批准/驳回内部服务；BR-ORG-04/05，分支接口 A7.1 | M2.A1、M2.A2、M2.A4 | P0 | 重复待审、双连接批准、重新加入新关系及原子回滚通过 | TESTED；`feature/org-workflows`，内部服务提交 `77f4724`；A6.1/A7.1 分支全量 263/263，未合 main | 已分支验收 |
 | M2.A7.2 | A / B、C | 真实加入 workflow；接口 §1～4/6/8、SEC-REQ-03/05/21/24 | M2.A7.1、M2.P01、M2.P02、M2.P03、M2.P04（ORG 加入批） | P0 | 锁后重验与真实审批；提交只通知全部有效当地负责人，排除普通成员、禁用/退出者、异地负责人及 ADMIN；结果仅给申请人；原子回滚通过 | TESTED；A6.2/A7.2 联合 MySQL 专项 15/15 通过，UNKNOWN 为注入验证 | 已分支验收 |
 | M2.A8 | A / B、C | 创建/加入入口、授权实验室查询、最小通知查询/已读服务及页面；UC-03/04/07/21，SEC-REQ-05/13/14/15 | M2.A6.2、M2.A7.2、M2.B03、M2.P07 | P1 | 页面贯通真实 workflow；CSRF、GET 只读、对象越权、模板转义、通知目标重新授权通过；完整公告留 M3 | TODO；A 已确认范围 | 待 A 确认 |
 | M2.A9 | A / C、B | A 线模块回归及向共享集成提交交付；相关 A 线 UC/SEC 与威胁索引 | M2.A8 | P1 | A 线真实 Session/审计/通知、多连接撤权和回滚反例通过，提交/命令/结果可追溯；不代替全组集成 | TODO；A 已确认范围 | 待 A 确认 |
