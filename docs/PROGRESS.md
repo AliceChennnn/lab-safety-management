@@ -574,3 +574,72 @@ A 提供的评审结论为 P0、P1、P2、P3 均无可确认的增量缺陷。�
 | Git 暂存区空白检查（`git diff --cached --check`） | 通过。 |
 
 本轮未重新执行 Bandit 或独立 AI 评审。
+
+## B 的 AUTH 事务适配及 Cookie 决议验收（2026-12-12）
+
+初次验证工作树以 AUTH 提交 `dab6390fb9d801f291b37039cf8263c8aa5f3864` 为基础，在本地合入 PR #13 提交 `73a34c7ccef1145a3229b0e7e6b1ce6b03a8ce64` 后叠加 AUTH 适配及响应回归。PR #13 正式合并后，PR #8 分支同步到 main `2a73bbbb5f44383239cf1aa0af7219f644c2a4eb`，保留 A 和 B 的验收记录。
+
+### 公共接口与 Cookie 决议
+
+A 已确认 Cookie 处理口径。独立 AUTH 事务使用 `observed_outer_transaction`，账号与 Session 的行锁仍由 AUTH 取得。事务管理错误、UNKNOWN 及提交后异常保留各自语义。失效、退出和改密响应依赖服务端撤销或拒绝，不删除同名 Cookie，避免旧响应晚到后清除新登录。当前生产代码只有成功登录入口设置 Session Cookie，自定义中间件响应阶段不保存 Session、不改写 Cookie。
+
+回归覆盖旧失效响应和旧注销响应晚于新登录响应到达，浏览器最终仍保留新登录标识；数据库用例覆盖注销后旧请求无法恢复 Session、改密后旧版本拒绝及当前有效性重验。公共契约详见 interfaces.md 第 3 节。
+
+### 实际验证与环境
+
+Windows x86_64，项目独立 Python 3.13.2 虚拟环境，Django 5.2.20，mysqlclient 2.3.2，MySQL Server 8.0.46/InnoDB。MySQL 验证使用随机本机端口和全新数据目录，Django 测试账号仅获本次随机测试库权限。开发库未连接、未迁移。测试库成功创建、应用迁移、销毁，临时服务已停止并移除数据目录。
+
+| 验证 | 结果 |
+| --- | --- |
+| 前一轮 AUTH 适配离线回归 | 205/205 通过，1.549 秒 |
+| 前一轮 AUTH 独立 MySQL 回归 | 14/14 通过，14.173 秒，0 失败、0 错误、0 跳过 |
+| 本次记录证据时复跑离线回归 | 205/205 通过，1.597 秒，0 失败、0 错误、0 跳过 |
+| 本次独立 MySQL 复跑 | 14/14 通过，14.614 秒，0 失败、0 错误、0 跳过 |
+| Django check / 离线迁移一致性 | 0 issues / No changes detected |
+
+离线测试标签为 `accounts.tests accounts.test_inputs accounts.test_authentication accounts.test_transaction_outcome audit.tests common.tests common.test_context org.tests org.test_permissions org.test_approvals leave.tests notice.tests equipment.tests`。真实 Django atomic 与替身 MySQL 驱动用于提交边界注入，直接 MySQLdb.connect 被禁止；重连替身测试可正常执行。实库命令目标为 `python manage.py test accounts.test_authentication_mysql --noinput --verbosity 2`，临时运行配置明确设置随机 `TEST.NAME` 及独立实例连接。
+
+本地实际执行器为仓库外 `work/run_auth_offline.py` 和 `work/run_auth_mysql_isolated.py`，使用本项目 `.venv/Scripts/python.exe`。完整终端记录保留在 `work/auth13-offline-verification.log`、`work/auth13-mysql-verification.log`。提交基础、依赖、Python/Django 版本及验证文件 SHA-256 留存于 `work/auth13-verification-manifest.json`。关键生产文件摘要如下，均为本次被测工作树内容：
+
+| 文件 | SHA-256 |
+| --- | --- |
+| accounts/services.py | `026e3376b9ab2fcf281e9a988a57ad034c42363a95f11015e7ea6734bab8c939` |
+| accounts/middleware.py | `88b3d250fc6af655be8a5f5ca0edc335db8afd04b2168c6ecdab8e8de559542d` |
+| accounts/views.py | `464bea0ec86d923734eb015ab1be3fa39fedde75355d0aabda27f4b27f80a99c` |
+
+### 同步正式 main 后复验
+
+以 main `2a73bbbb5f44383239cf1aa0af7219f644c2a4eb` 和原 PR #8 HEAD `dab6390fb9d801f291b37039cf8263c8aa5f3864` 为双亲，保留原 AUTH 整改。本次复验的 Git 文件树为 `919e7038d62f6cc336c9c7d8f6b0e8887d479b47`。复验后仅在本文件补记结果。
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 独立 MySQL 8.0.46/InnoDB 全量 `manage.py test --noinput --verbosity 2` | 328/328 通过，含 210 项离线用例和 118 项实库用例，耗时 27.848 秒，0 失败、0 错误、0 跳过。 |
+| 上述标签的离线回归 | 210/210 通过，1.653 秒。 |
+| Django 系统检查、空测试库应用迁移及离线迁移一致性 | 0 issues，23 项迁移成功，`No changes detected`。 |
+
+环境为 Windows AMD64、Python 3.13.2、Django 5.2.20、mysqlclient 2.3.2。分别使用 `work/run_auth_offline.py` 与 `work/run_auth_integrated_mysql.py` 执行，后者仅连接新建的本机 MySQL 实例。开发库未连接，测试库及临时实例均已清理。A 的最新 HEAD 复核与集成验收待执行。
+
+真实网络级 COMMIT 回执丢失实验仍待完成。
+
+## PR #8 末轮整改（2026-12-12）
+
+基准 `5f005e6` 的独立复核已关闭原五项问题。P1 两项为 AUTH 事务结果判定、默认改密命令，P2 两项为登录失败匿名审计、Session 公共接口，P3 为旧响应不删除同名 Session Cookie。整改前 B 与 A 分别完成 328/328 全量测试（27.848 秒、58.179 秒）。这些结果仅适用于整改前版本。
+
+A 完成三项收尾工作，本轮整改状态为 TESTED。
+
+- 拒绝默认 `createsuperuser`，引导使用 `create_platform_admin`，补充命令解析及拒绝测试。
+- 明确 `record_event` 的返回值与成功、失败写入契约，审计实现保持不变。
+- AUTH 页面区分结果未知、提交后异常、确认未提交及内部事务管理错误，补充状态码、提示及 Session Cookie 回归测试。
+
+### A 的实际验收结果
+
+- 全量测试 333/333 通过，耗时 55.684 秒，0 失败、0 错误、0 跳过。其中普通测试 215 项，真实 MySQL 测试 118 项。
+- 数据库检查返回 `0 issues`，迁移一致性检查返回 `No changes detected`。
+- Bandit 扫描 6787 行，H0/M0/L11，跳过文件 0 个，抑制行 0 行。11 项告警均与整改前一致，无新增告警。
+- `git diff --check` 通过。
+
+### 独立增量复核
+
+新增五项测试 5/5 通过，原 328 项测试完整保留。本轮未修改 common、AUTH 核心服务、审计服务、锁顺序及 Cookie 机制。新增三项整改全部通过复核，连同原五项，八项评审问题均已关闭，无新增阻塞性缺陷。
+
+人工批准和合并仍待完成。真实网络级 COMMIT 回执丢失实验仍待完成。
