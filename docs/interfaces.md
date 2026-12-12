@@ -67,12 +67,23 @@ A2 已实现前三项权限接口和两项计数接口。A 确认按 [独立账�
 | `org.permissions.require_lab_leader(user_id: int, lab_id: int)` | LabMembership | 复用成员校验，再检查当地 `LEADER` 角色。已确认有效当地成员但缺少该角色时抛出 `AccessDenied`。 |
 | `org.selectors.get_formal_leader_count(lab_id: int)` | int | 统计指定实验室的 `ACTIVE` / `LEADER` 成员记录，包含禁用账号的正式负责人记录。临时登录锁定不影响结果。 |
 | `org.selectors.get_effective_leader_count(lab_id: int)` | int | 在正式身份基础上要求账号启用、类型为 `BUSINESS` 且实验室为 `ACTIVE`。临时登录锁定不影响结果。 |
+| `org.selectors.get_effective_leader_user_ids(lab_id: int)` | list[int] | 与有效负责人数共享筛选逻辑，返回按 User 主键升序排列的已求值列表；缺失、归档或无有效负责人返回 `[]`。 |
 | `org.permissions.require_cross_approval(*, lab_id: int, reviewer_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: ReviewAction)` | None | A3 人工授权。由另一位当前有效的当地负责人办理，成功正常返回，自批抛出 `AccessDenied`。 |
 | `org.permissions.is_sole_leader_exception_applicable(*, lab_id: int, actor_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: SoleLeaderAction)` | bool | A3 新提交或直接执行。操作者具有当前当地负责人资格、与业务主体为同一人，且正式数与有效数均为 1 时返回 `True`。 |
 
 A2 接口为内部只读查询，读取数据库当前状态，数据库异常向调用方传播。关键写操作由调用者在公共事务中持必要行锁重验当前 Session 和账号，再重新执行适用的范围、角色、对象及业务条件校验，并重新读取所需计数。
 
 实验室缺失时两种计数均可返回 `0`。归档实验室的有效数为 `0`，残留 `ACTIVE` / `LEADER` 记录仍按正式计数口径统计，且不授予任何业务权限。异常 `ADMIN` 成员关系同样不授予权限，暂保留其 `ACTIVE` / `LEADER` 记录的正式计数，防止异常数据导致正式数被低估。两个计数仅供内部业务条件判断，授权须通过相应范围、账号及角色校验。
+
+### 有效负责人通知接收人查询（TESTED，独立 AI 评审通过，待 B/C 人工评审）
+
+A 提供的真实 MySQL 全量验收为 214/214 通过，31.949 秒，含 125 项普通测试和 89 项真实 MySQL 测试，0 失败、0 错误、0 跳过。Bandit 扫描 4444 行，High=0、Medium=0、Low=1，唯一告警为既有 `accounts/tests.py:72` 的 B105 测试口令，0 跳过文件、0 抑制行。独立 AI 评审结论为 P0=0、P1=0、P2=0、P3=1；唯一 P3 为本节及 PROGRESS.md 验收状态未同步，本次已补录并整改。实际通知 workflow 的并发及业务、成功审计、必要通知原子性联调仍待完成，查询验收不替代该项验证。详见 [工程验收记录](PROGRESS.md#m2-org-公共接口补充有效负责人通知接收人查询)。
+
+- 供 QUAL、RES、USAGE、FAULT、LEAVE 及 ORG 的内部通知 workflow 复用。仅包含 `ACTIVE` 实验室内 `ACTIVE` / `LEADER` 成员关系且当前启用的 `BUSINESS` 账号，排除禁用账号、异常 `ADMIN`、普通成员、历史 `ENDED` 关系及其他实验室负责人；临时登录锁定不影响结果。返回 User 主键，不是 LabMembership 主键。
+- 与 `get_effective_leader_count` 共用 `_effective_lab_leaders` 内部 QuerySet 辅助函数，不改变正式数、有效数及单负责人例外语义。不增加不同于既有选择器的 ID 校验规则；数据库异常原样传播，不转换为空列表。
+- 查询不缓存、不写入、不自行取得行锁、不发送通知；不提供新的 HTTP 入口，不等同于调用者身份认证或对象级授权。返回结果本身不保证后续写操作期间身份不变。
+- 通知 workflow 须在公共 `business_transaction` 内确定实际接收人范围，遵循全局锁 → 必要 User（含操作者及接收人，按主键升序）→ 其他必要记录的既定锁顺序；锁后重新查询确认接收人集合，并完成适用的 Session、账号、范围、角色、对象及业务校验，再将业务、成功审计及必要通知原子提交。调用方不得直接将事务外查询结果视为最终接收人集合。
+- BR-USAGE-18 的特殊规则由具体 workflow 处理：使用者同时为当地负责人时，从负责人通知批次排除该使用者，向其使用本人模板。本公共查询不实现事件特定过滤。
 
 正常退出/移除前查 C 实际占用；角色变化、实验室解散与重新加入走协调层，历史查询专用 selector，ADMIN 不能建立成员关系。
 

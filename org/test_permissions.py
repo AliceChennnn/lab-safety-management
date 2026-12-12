@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.db import OperationalError
 from django.test import SimpleTestCase
@@ -6,7 +6,11 @@ from django.test import SimpleTestCase
 from common.exceptions import AccessDenied, ResourceNotFound
 from org.models import Lab, LabMembership
 from org.permissions import require_active_lab, require_lab_leader, require_lab_member
-from org.selectors import get_effective_leader_count, get_formal_leader_count
+from org.selectors import (
+    get_effective_leader_count,
+    get_effective_leader_user_ids,
+    get_formal_leader_count,
+)
 
 
 class OrgPermissionTests(SimpleTestCase):
@@ -51,3 +55,52 @@ class OrgPermissionTests(SimpleTestCase):
                     with self.assertRaises(OperationalError) as caught:
                         query(*args)
                 self.assertIs(caught.exception, failure)
+
+
+class EffectiveLeaderRecipientTests(SimpleTestCase):
+    def test_count_and_recipients_share_the_same_leader_queryset(self):
+        with patch("org.selectors._effective_lab_leaders") as leaders:
+            leaders.return_value.count.return_value = 2
+            leaders.return_value.order_by.return_value.values_list.return_value = iter([4, 9])
+            self.assertEqual(get_effective_leader_count(3), 2)
+            result = get_effective_leader_user_ids(3)
+            self.assertIs(type(result), list)
+            self.assertEqual(result, [4, 9])
+            self.assertEqual(leaders.call_args_list, [((3,),), ((3,),)])
+            leaders.return_value.order_by.assert_called_once_with("user_id")
+            leaders.return_value.order_by.return_value.values_list.assert_called_once_with(
+                "user_id", flat=True
+            )
+
+    def test_empty_queryset_is_an_evaluated_empty_list(self):
+        with patch("org.selectors._effective_lab_leaders") as leaders:
+            leaders.return_value.order_by.return_value.values_list.return_value = iter([])
+            self.assertEqual(get_effective_leader_user_ids(3), [])
+
+    def test_each_call_queries_again_without_caching(self):
+        with patch("org.selectors._effective_lab_leaders") as leaders:
+            leaders.return_value.order_by.return_value.values_list.side_effect = (
+                iter([4, 9]), iter([9])
+            )
+            previous = get_effective_leader_user_ids(3)
+            self.assertEqual(get_effective_leader_user_ids(3), [9])
+            self.assertEqual(previous, [4, 9])
+            self.assertEqual(leaders.call_count, 2)
+
+    def test_no_additional_id_validation_is_applied(self):
+        for lab_id in (0, -1, None, "3"):
+            with self.subTest(lab_id=lab_id), patch(
+                "org.selectors._effective_lab_leaders"
+            ) as leaders:
+                leaders.return_value.order_by.return_value.values_list.return_value = []
+                self.assertEqual(get_effective_leader_user_ids(lab_id), [])
+                leaders.assert_called_once_with(lab_id)
+
+    def test_database_failure_during_evaluation_propagates_unchanged(self):
+        failure = OperationalError("database unavailable")
+        rows = MagicMock()
+        rows.__iter__.side_effect = failure
+        with patch("django.db.models.QuerySet.values_list", return_value=rows):
+            with self.assertRaises(OperationalError) as caught:
+                get_effective_leader_user_ids(3)
+        self.assertIs(caught.exception, failure)
