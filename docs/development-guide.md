@@ -131,6 +131,8 @@ with business_transaction(request_id=request_id) as receipt:
 
 ## 共享模板与样式
 
+页面清单、M2/M3 接入顺序和角色导航见 [页面信息架构与公共导航](page-navigation.md)。
+
 - 业务模板用 `{% extends "base.html" %}`。用 `title` 设置页面标题，`top_nav` 和 `sidebar` 提供导航，`content` 放主内容，`extra_head` 和 `extra_js` 分别加载页面专用样式或脚本。基础模板已加载 `base.css`、`components.css`、`common.js` 及 Django 消息组件。导航可复用 `.nav-list` 和 `.nav-link`，当前项用 `aria-current="page"`。
 - 卡片用 `.card`，按钮用 `.button` 并按需加 `.button--secondary` 或 `.button--danger`。表单用 `.form-field`、`.form-help`、`.errorlist` 和 `.form-actions`，无效控件标记 `aria-invalid="true"`。数据表用 `.table-wrap` 包裹 `.data-table`。状态用 `.status` 叠加 `.status--info`、`.status--success`、`.status--warning` 或 `.status--danger`，并保留状态文字。
 - 分页用 `{% include "components/pagination.html" %}`。传入 Django 的 `page_obj`，通过带 `request` 的模板上下文保留筛选参数。保持模板自动转义，写操作使用 POST 表单并加入 `{% csrf_token %}`。导航显示在服务端授权之后决定，每个请求仍须检查对象权限。
