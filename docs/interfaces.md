@@ -252,6 +252,21 @@ C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其�
 
 B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, target_type=None, target_id=None) -> AuditLog | None` 只接受 DENIED/FAILED，目标必须经服务端解析且在该动作白名单内，否则留空。此类型不能传给业务写服务或成功审计。事务结束后独立尽力写入，写入失败时返回 None，保留原拒绝结果，不递归审计。禁止写入凭据、Session key、原始请求正文等敏感信息。未认证登录失败继续使用 AnonymousAuditContext。
 
+### ORG 创建与加入审计（B04/P04）
+
+| `audit.services.Action` | 成功范围和角色 | `target_type` | `before_data` → `after_data` 中的状态 |
+| --- | --- | --- | --- |
+| `LAB_CREATION_SUBMITTED` | `PLATFORM`、`BUSINESS_USER` | `LAB_CREATION_REQUEST` | `None` → `PENDING` |
+| `LAB_CREATION_APPROVED` | `PLATFORM`、`PLATFORM_ADMIN` | `LAB_CREATION_REQUEST` | `PENDING` → `APPROVED`，可附 `created_lab_id` |
+| `LAB_CREATION_REJECTED` | `PLATFORM`、`PLATFORM_ADMIN` | `LAB_CREATION_REQUEST` | `PENDING` → `REJECTED` |
+| `LAB_JOIN_SUBMITTED` | `LAB`、`BUSINESS_USER` | `LAB_JOIN_REQUEST` | `None` → `PENDING` |
+| `LAB_JOIN_APPROVED` | `LAB`、`LEADER` | `LAB_JOIN_REQUEST` | `PENDING` → `APPROVED`，可附 `created_membership_id` |
+| `LAB_JOIN_REJECTED` | `LAB`、`LEADER` | `LAB_JOIN_REQUEST` | `PENDING` → `REJECTED` |
+
+- A6.2/A7.2 在公共 `business_transaction` 中完成会话重验和授权，用实际申请的主键作 `target_id`，在同一业务保存点内调用 `record_event(..., result=Result.SUCCESS)`。创建成功审计的 `lab_id=None`。加入提交可使用 `BUSINESS_USER`，调用方在校验目标实验室后用实际申请的 `lab_id` 构造审计用 `OperationContext`。审批角色和申请对象均由调用方在锁内核实。正式驳回成功也使用 `SUCCESS`，审计异常须传播，以便回滚对应业务变更。
+- 快照使用 `{"status": "<状态>"}`。批准时可在 `after_data` 中加入对应的实际结果 ID，要求为正的有符号 BIGINT 范围整数。六类事件均禁止写入名称、描述、驳回自由文本、请求正文或凭据。
+- 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
+
 ## 9 workflows 与实现顺序
 
 按触发业务 org/accounts/equipment/qualification/reservation/usage/fault/leave/maintenance 拆文件。底层 service 不反向调用 workflow。典型 approve_leave：锁→重验→到期→savepoint→检查审批/实际使用冲突→选出重叠未执行预约→批准→C取消→通知/审计→提交；预期拒绝只回滚保存点，独立到期事实以外层提交结果为准。禁用、退出、解散、策略、资格、故障同理；明确操作权限、影响范围及通知接收人。
