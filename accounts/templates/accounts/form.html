@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<h1>{{ title }}</h1>
+{% if error %}<p role="alert">{% if error_code %}<code>{{ error_code }}</code> {% endif %}{{ error }}</p>{% endif %}
+{% if form %}
+<form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit">提交</button>
+</form>
+{% endif %}
+<nav aria-label="账号入口">
+    <a href="{% url 'accounts:login' %}">业务登录</a>
+    <a href="{% url 'accounts:platform_login' %}">平台登录</a>
+    <a href="{% url 'accounts:register' %}">注册业务账号</a>
+</nav>
+{% endblock %}
