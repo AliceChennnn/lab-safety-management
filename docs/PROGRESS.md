@@ -115,7 +115,7 @@
 
 | 主责 / 模块 | 已有证据支持的阶段 | 当前工作与边界 |
 | --- | --- | --- |
-| A / ORG、common | A0～A3、P01、P02 MERGED；A6.1/A7.1 TESTED | 共享事务及 AUTH 适配已验收合并。A6.2/A7.2 主要等待对应 ORG 审计动作及实际写能力；真实 Session、审计、通知与事务联动另验。 |
+| A / ORG、common | A0～A3、P01、P02 MERGED；A6.1/A7.1 TESTED，A6.2/A7.2 IN_PROGRESS | 共享协调基础 TESTED，A 的真实 MySQL 专项 11/11 通过。A6.2/A7.2 主要等待对应 ORG 审计动作及实际写能力；真实 Session、审计、通知与事务联动另验。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
 | B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A/C 真实 Session 调用待验收；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，优先交付 ORG 六个审计动作及实际写能力。审计范围查询与后续功能另计。 |
 | B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL 本地进度待 B 同步 | PR #10 原意见经 A 复核关闭；后续交付类别独立查询、必要状态写及资格校验；模型/查询存在不等于真实写 workflow/页面完成。 |
@@ -772,3 +772,14 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 验收范围包括时段约束、实际占用、请假冲突查询及开放故障唯一性。当前及本人历史记录的访问授权、真实 Session 重验和写流程仍待联调与验收。
 
 C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
+
+## M2.A6.2 / A7.2 共享事务协调基础
+
+2026-12-12，`feature/org-workflows`，起点 `16a98b2`。共享基础 `TESTED`，两项完整 workflow 均为 `IN_PROGRESS`。关联 UC-03/04、BR-ORG-01～04/11/13、BR-AUTH-02～05/08、SEC-REQ-03～06/17/19/20/21/24。[接口及锁顺序](interfaces.md#a62--a72-共享事务协调基础)
+
+- `workflows/org_context.py` 复用 P02 公共事务、P03 的 Session 锁、重验和续期，以及 P01 的有效负责人查询。按四种操作在业务记录锁后取时、核实角色与范围、确定收件人。通知上下文从持久化申请派生，保留业务操作者及角色。六个 ORG 内部服务沿用现有语义。
+- 离线使用 Django dummy backend，`DiscoverRunner.run_tests()`，verbosity 1。新增 `workflows.test_org_context` 普通专项 11/11 通过。使用受控数据库读取及事务替身验证 AUTH 判断、锁序、空闲边界、角色、收件人重查、通知范围及异常透传。
+- 受影响普通回归 160/160 通过，范围为 `common.test_context common.tests accounts.test_authentication accounts.test_transaction_outcome org.test_permissions org.test_lab_creation_services org.test_lab_join_services notice.tests`。两次运行均为 0 失败、0 错误、0 跳过，Django 系统检查均为 0 issues。
+- A 在独立 MySQL 测试环境执行 `python manage.py test workflows.test_org_context_mysql --noinput --verbosity 1`，发现 11 项，11/11 通过，耗时 17.903 秒，0 失败、0 错误、0 跳过。Django 系统检查 0 issues（0 silenced），`default` 测试库正常创建及销毁。
+- 专项覆盖真实登录与 Session 失效、数据库锁顺序、续期提交与回滚、收件人集合反例及六种通知上下文。通知实际发送、成功审计及业务同事务验收留待后续。
+- B04/P04 待 B 分批交付创建和加入各自的提交、批准、驳回审计动作、目标与字段白名单、成功及拒绝/失败写能力。正式业务入口和 UC-03/04 联调待完成，预计交付时间待 A 确认。
