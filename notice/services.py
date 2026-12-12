@@ -1,0 +1,167 @@
+import re
+from collections.abc import Iterable
+
+from accounts.models import User
+from common.context import OperationContext
+from common.enums import Scope
+from common.exceptions import AccessDenied, ResourceNotFound
+from common.transactions import business_savepoint
+from org.models import Lab, LabCreationRequest, LabJoinRequest
+from org.permissions import require_lab_leader, require_lab_member
+
+from .events import EVENTS, Event, RecipientKind
+from .models import Notification
+
+
+class NotificationContractError(RuntimeError):
+    """A required notification violates an internal workflow contract."""
+
+
+class NotificationEventConflict(NotificationContractError):
+    """An existing recipient/key pair describes a different notification."""
+
+
+_EVENT_KEY = re.compile(r"[a-z][a-z0-9_]*:[1-9][0-9]*:[1-9][0-9]*:[a-z][a-z0-9_]*")
+
+
+def _is_id(value) -> bool:
+    return type(value) is int and 0 < value < 2**63
+
+
+def _recipient_ids(values: Iterable[int]) -> list[int]:
+    if isinstance(values, (str, bytes, bytearray, memoryview)):
+        raise NotificationContractError("Recipient IDs must be an iterable of integers.")
+    try:
+        iterator = iter(values)
+    except TypeError:
+        raise NotificationContractError("Recipient IDs must be iterable.") from None
+    ids = {}
+    for value in iterator:
+        if not _is_id(value):
+            raise NotificationContractError("Invalid notification recipient ID.")
+        ids[value] = None
+    return list(ids)
+
+
+def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> tuple[Event, dict]:
+    event = EVENTS.get(event_type) if isinstance(event_type, str) else None
+    if event is None:
+        raise NotificationContractError("Unknown notification event type.")
+    if (
+        not isinstance(event_key, str)
+        or len(event_key) > 191
+        or not _EVENT_KEY.fullmatch(event_key)
+    ):
+        raise NotificationContractError("Invalid notification event key.")
+    if not isinstance(data, dict) or data:
+        raise NotificationContractError("This notification event requires an empty data dict.")
+    if (
+        not isinstance(ctx, OperationContext)
+        or ctx.scope is not event.scope
+        or (ctx.scope is Scope.LAB and not _is_id(ctx.lab_id))
+    ):
+        raise NotificationContractError("Invalid scope for notification event.")
+    if not isinstance(target_type, str) or target_type != event.target_type or not _is_id(target_id):
+        raise NotificationContractError("Invalid target for notification event.")
+    if not (0 < len(event.title) <= 100 and 0 < len(event.content) <= 2000):
+        raise NotificationContractError("Notification template exceeds field limits.")
+    return event, {
+        "event_type": event_type,
+        "lab_id": ctx.lab_id,
+        "target_type": event.target_type,
+        "target_id": target_id,
+        "title": event.title,
+        "content": event.content,
+    }
+
+
+def _validate_org_target(event, lab_id, target_id):
+    if event.request_status is None:
+        return None
+    if event.target_type == "LAB_CREATION_REQUEST":
+        request = LabCreationRequest.objects.filter(pk=target_id).first()
+        if request is None or request.created_lab_id != lab_id:
+            raise NotificationContractError("Creation request is outside the event scope.")
+    else:
+        request = LabJoinRequest.objects.filter(pk=target_id, lab_id=lab_id).first()
+        if request is None:
+            raise NotificationContractError("Join request is outside the event scope.")
+    if request.status != event.request_status:
+        raise NotificationContractError("ORG request state does not match notification event.")
+    return request.applicant_id
+
+
+def _validate_new_recipients(ids, event, fields):
+    lab_id = fields["lab_id"]
+    if lab_id is not None and not Lab.objects.filter(pk=lab_id).exists():
+        raise NotificationContractError("Notification laboratory does not exist.")
+    applicant_id = _validate_org_target(event, lab_id, fields["target_id"])
+    users = User.objects.in_bulk(ids)
+    if len(users) != len(ids):
+        raise NotificationContractError("Notification recipient does not exist.")
+    for user in users.values():
+        if event.recipient_kind is RecipientKind.PLATFORM_ADMIN:
+            if user.account_type != User.AccountType.ADMIN or not user.is_active:
+                raise NotificationContractError("An active platform admin is required.")
+            continue
+        if user.account_type != User.AccountType.BUSINESS:
+            raise NotificationContractError("A business account is required.")
+        try:
+            if event.recipient_kind is RecipientKind.LAB_LEADER:
+                require_lab_leader(user.pk, lab_id)
+            elif event.recipient_kind is RecipientKind.LAB_MEMBER:
+                require_lab_member(user.pk, lab_id)
+            elif applicant_id is not None and user.pk != applicant_id:
+                raise NotificationContractError("Notification recipient is not the applicant.")
+        except (AccessDenied, ResourceNotFound):
+            raise NotificationContractError("Recipient lacks the required local role.") from None
+
+
+def _require_same_event(notification, event_key, fields):
+    if notification.event_key != event_key or any(
+        getattr(notification, name) != value for name, value in fields.items()
+    ):
+        raise NotificationEventConflict("Notification key is already bound to a different event.")
+
+
+def create_notification(
+    *, recipient_id, event_type, event_key, data, ctx, target_type=None, target_id=None
+) -> Notification:
+    """Write a required notification inside the caller's locked business transaction."""
+    return create_notifications(
+        recipient_ids=(recipient_id,), event_type=event_type, event_key=event_key, data=data,
+        ctx=ctx, target_type=target_type, target_id=target_id,
+    )[0]
+
+
+def create_notifications(
+    *, recipient_ids, event_type, event_key, data, ctx, target_type=None, target_id=None
+) -> list[Notification]:
+    """Return one notification per recipient, in first-occurrence order.
+
+    The workflow authenticates and authorizes the event, binds objects to recipients,
+    and acquires any needed row locks before calling this service.
+    """
+    with business_savepoint():
+        ids = _recipient_ids(recipient_ids)
+        event, fields = _event_fields(event_type, event_key, data, ctx, target_type, target_id)
+        if not ids:
+            return []
+        existing = {
+            row.recipient_id: row
+            for row in Notification.objects.filter(recipient_id__in=ids, event_key=event_key)
+        }
+        for row in existing.values():
+            _require_same_event(row, event_key, fields)
+        pending_ids = [user_id for user_id in ids if user_id not in existing]
+        if pending_ids:
+            _validate_new_recipients(pending_ids, event, fields)
+        for user_id in pending_ids:
+            row, created = Notification.objects.get_or_create(
+                recipient_id=user_id, event_key=event_key,
+                defaults={**fields, "created_at": ctx.now},
+            )
+            if not created:
+                _require_same_event(row, event_key, fields)
+            existing[user_id] = row
+        return [existing[user_id] for user_id in ids]
