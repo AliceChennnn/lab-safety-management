@@ -115,13 +115,13 @@
 
 | 主责 / 模块 | 已有证据支持的阶段 | 当前工作与边界 |
 | --- | --- | --- |
-| A / ORG、common | A0～A3、P01、P02 MERGED；A6.1/A7.1 TESTED，A6.2/A7.2 IN_PROGRESS | 共享协调基础 TESTED，A 的真实 MySQL 专项 11/11 通过。A6.2/A7.2 主要等待对应 ORG 审计动作及实际写能力；真实 Session、审计、通知与事务联动另验。 |
+| A / ORG、common | A0～A3、P01、P02 MERGED；A6.1/A7.1 TESTED，A6.2/A7.2 TESTED | 共享协调基础已通过 MySQL 专项 11/11。六个 workflow 已接入 PR #16 的 ORG 审计，真实 MySQL 联合专项 15/15 通过。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
-| B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A/C 真实 Session 调用待验收；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，优先交付 ORG 六个审计动作及实际写能力。审计范围查询与后续功能另计。 |
+| B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A/C 真实 Session 调用待验收；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
 | B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL 本地进度待 B 同步 | PR #10 原意见经 A 复核关闭；后续交付类别独立查询、必要状态写及资格校验；模型/查询存在不等于真实写 workflow/页面完成。 |
 | C / RES、USAGE、FAULT | C01–C03、P08 查询批 TESTED（PR #15 待评审合并）；C04–C06 IN_PROGRESS，首批内部服务仅本地验收 | 继续补齐状态转换，分批交接取消、异常与首报写能力；真实 workflow 和全组集成待验收。 |
 
-任务 ID、细分交付、依赖、主责、验收条件及预计时间统一见 [PLAN 第 3 节](PLAN.md#3-m2-详细任务)。当前优先交接 ORG 创建与加入审计动作，推进 A6.2/A7.2 和 B/C 公共能力联调。模型/查询和独立内部能力可按确认契约并行，不等待完整页面链。
+任务 ID、细分交付、依赖、主责、验收条件及预计时间统一见 [PLAN 第 3 节](PLAN.md#3-m2-详细任务)。当前推进 A6.2/A7.2 的评审和 B/C 公共能力联调。模型/查询和独立内部能力可按确认契约并行，不等待完整页面链。
 
 各自负责模块测试；C 统筹全组集成。各分支验收、独立 AI 评审、人工批准及合并分别记录，不相互替代。下方保留原详细测试及历史记录，历史“待评审/合并”描述以第 3 节最新快照为准。
 
@@ -173,7 +173,7 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 
 - 需求设计正式评审与 v1.3 是否冻结仍待全组确认。
 - P02 已验收合并，P03 公共接口已合并；A/C 的真实 Session 调用、业务事务联动及各模块审计动作仍需分批验收。
-- A6.2/A7.2、最小真实业务链及复杂安全联动未完成；真实网络级 COMMIT 回执丢失实验仍待完成。
+- A6.2/A7.2 已通过专项，最小真实业务链及复杂安全联动未完成；真实网络级 COMMIT 回执丢失实验仍待完成。
 - 全量集成、安全测试、跨平台回归、ZAP/静态分析整改及部署按实际实施记录，不预记通过。
 
 负责人、阻塞原因及解除条件见 [PLAN 第 8 节](PLAN.md#8-当前需要全组确认的事项)。详细历史验收保留如下。
@@ -782,4 +782,24 @@ C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。
 - 受影响普通回归 160/160 通过，范围为 `common.test_context common.tests accounts.test_authentication accounts.test_transaction_outcome org.test_permissions org.test_lab_creation_services org.test_lab_join_services notice.tests`。两次运行均为 0 失败、0 错误、0 跳过，Django 系统检查均为 0 issues。
 - A 在独立 MySQL 测试环境执行 `python manage.py test workflows.test_org_context_mysql --noinput --verbosity 1`，发现 11 项，11/11 通过，耗时 17.903 秒，0 失败、0 错误、0 跳过。Django 系统检查 0 issues（0 silenced），`default` 测试库正常创建及销毁。
 - 专项覆盖真实登录与 Session 失效、数据库锁顺序、续期提交与回滚、收件人集合反例及六种通知上下文。通知实际发送、成功审计及业务同事务验收留待后续。
-- B04/P04 待 B 分批交付创建和加入各自的提交、批准、驳回审计动作、目标与字段白名单、成功及拒绝/失败写能力。正式业务入口和 UC-03/04 联调待完成，预计交付时间待 A 确认。
+- 共享基础实施时，B04/P04 待 B 分批交付创建和加入各自的提交、批准、驳回审计动作、目标与字段白名单、成功及拒绝/失败写能力。正式业务入口和 UC-03/04 联调待完成，预计交付时间待 A 确认。
+
+## M2.A6.2 / A7.2 创建与加入实验室正式 workflow
+
+2026-12-12，`feature/org-workflows`，起点 `36f4a80`，含共享协调层 `fd09945` 以及 PR #16 合并提交 `8e5772c`。A6.2/A7.2 状态为 `TESTED`，真实 MySQL 专项通过，评审待办。[六个接口与事务契约](interfaces.md#a62--a72-正式-org-workflow)
+
+- `workflows/org.py` 调用既有六个 ORG 服务，将 Session 续期、业务变更、成功审计和必要通知纳入同一事务。`workflows/org_context.py` 保留锁内核实的基础身份与事务回执，复用持久化结果查询绑定通知和审计。提交时收件人为空按 `StateConflict` 拒绝。正式驳回记成功，拒绝或已确认未提交的失败在事务退出后独立尽力记录。未知提交结果和已提交后的异常直接传播。
+- 关联 UC-03、UC-04 加入部分，BR-ORG-01～04/11/13、BR-AUTH-02～05/08/12、SEC-REQ-03～06/15/17/19～21/24。页面及完整用例验收另由 A8 等任务推进。
+
+| 离线检查 | 实际结果 |
+|---|---|
+| Django dummy backend，`DiscoverRunner.run_tests()`，verbosity 1 | 新增 `workflows.test_org` 10/10 通过，0.025 秒。覆盖范围派生、持久化目标及结果 ID、正式驳回、失败回滚分类、独立审计异常和不重放。 |
+| 同一方式运行受影响普通回归 | `common.test_context common.tests accounts.test_authentication accounts.test_transaction_outcome org.test_permissions org.test_lab_creation_services org.test_lab_join_services notice.tests audit.tests audit.test_org workflows.test_org_context` 共 182/182 通过，0.314 秒。两次均为 0 失败、0 错误、0 跳过，Django 系统检查 0 issues。 |
+| `bandit workflows/org.py workflows/org_context.py workflows/test_org.py workflows/test_org_mysql.py` | 退出码 0，扫描 822 行，0 告警、0 跳过文件。 |
+| `DiscoverRunner.build_suite()` | 发现 `workflows.test_org_mysql` 15 项，离线阶段仅发现，A 的实测结果见下文。 |
+
+### A 的 A6.2/A7.2 真实 MySQL 联合验收
+
+A 执行 `python manage.py test workflows.test_org_mysql --noinput --verbosity 2`，15/15 通过，耗时 21.532 秒，0 失败、0 错误、0 跳过。Django 系统检查 0 issues，独立测试库正常创建、迁移及销毁。
+
+专项覆盖六个入口、实际收件人、权限与 Session 失效、重复审批、审计与通知异常整笔回滚。通过受控故障注入验证 `UNKNOWN` 和提交后回调异常的处理。真实网络层 COMMIT 确认丢失仍待验收。

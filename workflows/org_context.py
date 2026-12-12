@@ -10,7 +10,7 @@ from django.utils import timezone
 from accounts.models import User
 from accounts.permissions import lock_session, revalidate_session
 from accounts.services import refresh_locked_session
-from common.context import OperationContext, RequestContext
+from common.context import DeniedAuditContext, OperationContext, RequestContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, StateConflict
 from common.transactions import TransactionReceipt, business_transaction, lock_users
@@ -35,6 +35,14 @@ def _check_target(value: int | None, *, required: bool) -> None:
         raise InvalidInput()
 
 
+@dataclass(slots=True)
+class OperationEvidence:
+    """Per-attempt facts available even if authorization fails before yielding."""
+
+    receipt: TransactionReceipt | None = None
+    identity: DeniedAuditContext | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class PreparedOperation:
     ctx: OperationContext
@@ -45,6 +53,12 @@ class PreparedOperation:
 
     def notification_context(self, result: LabCreationRequest | LabJoinRequest) -> OperationContext:
         """Derive NOTICE metadata only from the persisted outcome of this operation."""
+        return self.persisted_outcome(result)[1]
+
+    def persisted_outcome(
+        self, result: LabCreationRequest | LabJoinRequest,
+    ) -> tuple[LabCreationRequest | LabJoinRequest, OperationContext]:
+        """Bind the audit snapshot and NOTICE metadata to the same database row."""
         joining = self.lab_id is not None
         model = LabJoinRequest if joining else LabCreationRequest
         if not isinstance(result, model) or type(result.pk) is not int or not 0 < result.pk < 2**63:
@@ -70,7 +84,7 @@ class PreparedOperation:
             raise NotificationContractError("Creation outcome has an inconsistent lab binding.")
         entity = "lab_join_request" if joining else "lab_creation_request"
         purpose = "1:submitted" if self.request_id is None else f"2:{request.status.lower()}"
-        return replace(
+        return request, replace(
             self.ctx, scope=Scope.LAB if lab_id is not None else Scope.PLATFORM,
             lab_id=lab_id, event_key=f"{entity}:{request.pk}:{purpose}",
         )
@@ -124,6 +138,7 @@ def _authorize(user: User, operation: OrgOperation, lab_id: int | None) -> Actor
 def prepare_operation_context(
     request_ctx: RequestContext, *, operation: OrgOperation, lab_id: int | None = None,
     request_id: int | None = None, foreground: bool = False,
+    evidence: OperationEvidence | None = None,
 ) -> Iterator[PreparedOperation]:
     """Own the outer transaction. Only trusted workflows select the operation and foreground flag."""
     if not isinstance(request_ctx, RequestContext) or not isinstance(operation, OrgOperation):
@@ -136,6 +151,9 @@ def prepare_operation_context(
     _check_target(request_id, required=reviewing)
 
     with business_transaction(request_id=request_ctx.request_id) as receipt:
+        if evidence is not None:
+            evidence.receipt = receipt
+            evidence.identity = None
         # Preliminary reads plan the single ordered User lock pass. Defer object errors
         # until after Session and role checks, including for missing or foreign IDs.
         review_rows = None
@@ -154,6 +172,15 @@ def prepare_operation_context(
         applicant_id = _lock_records(lab_id, locked.keys(), review_rows, request_ctx.actor_id)
         now = timezone.now()
         user = revalidate_session(request_ctx, now=now)
+        if evidence is not None:
+            base_role = (
+                ActorRole.PLATFORM_ADMIN if user.account_type == User.AccountType.ADMIN
+                else ActorRole.BUSINESS_USER
+            )
+            evidence.identity = DeniedAuditContext(
+                actor_id=user.pk, actor_role=base_role, scope=Scope.PLATFORM, lab_id=None,
+                now=now, request_id=request_ctx.request_id, source_ip=request_ctx.source_ip,
+            )
         role = _authorize(user, operation, lab_id)
         if reviewing:
             if applicant_id is None:
