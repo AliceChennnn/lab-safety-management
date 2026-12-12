@@ -467,3 +467,46 @@ A 提供的评审结论为 P0、P1、P2、P3 均无可确认的增量缺陷。�
 - 查询按 `[max(start_at, now), end_at)` 判断目标剩余区间，此口径待 A/C 确认。
 - 生效前取消或终止时 `effective_end_at` 与 `terminated_at` 的具体赋值待写流程确认。
 - 真实业务联调仍需验证请假审批与预约写入的并发互斥，以及审批、取消冲突预约、成功审计及必要通知的原子性。
+
+## M2 ORG 公共接口补充：有效负责人通知接收人查询
+
+2026-12-12，状态 `TESTED`，A 真实 MySQL 全量验收及独立 AI 评审通过，待 B/C 人工评审。工作目录为 `F:\Projects\lab-safety-org-leaders`，分支 `feature/org-leader-recipients`；起始工作区干净，HEAD 与本地 `origin/main` 均为 `1104fd5f10ce557e359b755273ddb0b9850b8901`。本任务按 B/C 人工评审提出的复用需求补充接口，不进入 A6.2/A7.2，不变更需求基线。
+
+- `org/selectors.py` 新增 `get_effective_leader_user_ids(lab_id: int) -> list[int]`，与有效计数共用 `_effective_lab_leaders`。返回有效当地负责人的 User 主键升序列表，筛选口径和现有权限、正式数、单负责人例外保持一致；缺失、归档或无有效负责人返回空列表。无缓存、写入、行锁及通知副作用，数据库异常原样传播。
+- `docs/interfaces.md` 记录内部调用及公共事务、必要 User 锁顺序、锁后接收人集合重查与授权前置条件；USAGE 的使用者兼任负责人排除规则由具体 workflow 实施。
+- 对应测试仅修改 `org/test_permissions.py` 与 `org/test_permissions_mysql.py`，复用既有数据和 `MySQLTransactionTestCase`，新增 5 项普通测试、6 项真实 MySQL 回归测试；既有计数断言增加接收人数量一致性检查。覆盖主键排序与 User/关系 ID 区别、范围隔离、禁用/ADMIN 排除、临时登录锁定保留、降级及结束关系后的即时变化、空结果、只读无锁及数据库错误传播。
+- 追踪：BR-ORG-01/02/05、BR-AUTH-03、BR-QUAL-12、BR-USAGE-18、BR-FAULT-11、BR-NOTICE-11 及 MVP 通知事件清单；UC-04/11/13/17/21/22；SEC-REQ-04/05/06/12。接口提供接收人查询，认证、对象授权及通知原子性仍由实际 workflow 联调验收。
+
+### 实现阶段实际离线检查
+
+指定的 `F:\Projects\lab-safety-management.venv` 不存在，复用现有 `F:\Projects\lab-safety-management\.venv\Scripts\python.exe`，未安装依赖。离线命令通过 PowerShell here-string 管道传入 Python；仅在该 Python 进程中设置占位环境变量并将数据库后端替换为 Django dummy，不读取数据库凭据、不连接数据库、不执行开发库迁移。
+
+| 实际执行内容 | 结果 |
+|---|---|
+| `DiscoverRunner.run_tests()`，标签为 `accounts.tests common.test_context common.tests leave.tests notice.tests org.test_approvals org.test_permissions org.tests` | 125/125 通过，2.831 秒，0 失败、0 错误、0 跳过。 |
+| `DiscoverRunner.build_suite()` | 214 个唯一测试 ID：125 项普通测试、89 项真实 MySQL 测试；该次离线检查未执行 MySQL 测试；A 的全量实测结果见下节。 |
+| 对 `git show origin/main:<测试文件>` 和当前测试文件进行 AST 方法名集合比较 | 基线 203 项全部保留，当前 214 项，新增 11 项。 |
+| `call_command('check')` | `System check identified no issues (0 silenced).` |
+| `call_command('makemigrations', check=True, dry_run=True)` | `No changes detected`；仅模型/迁移文件一致性检查。 |
+| `git diff --check`、`git diff --cached --check` | 无空白错误；仅有 Windows CRLF 转 LF 提示。 |
+
+离线初始化顺序为：先将 `DJANGO_SETTINGS_MODULE=config.settings`、`DJANGO_SECRET_KEY` 及三个必需的 `MYSQL_*` 变量设为非空占位值，再将 `settings.DATABASES` 设为 `{'default': {'ENGINE': 'django.db.backends.dummy'}}`，随后 `django.setup()`；执行上述管理命令和普通测试标签。
+
+### A 的真实 MySQL 全量验收与 Bandit
+
+以下结果由 A 在现有环境实测并提供，本次仅补录工程记录，未重复运行测试或扫描。
+
+| 验收项 | 实际结果 |
+|---|---|
+| 真实 MySQL 全量回归 | 214/214 通过，31.949 秒，含 125 项普通测试和 89 项真实 MySQL 测试；0 失败、0 错误、0 跳过。 |
+| Bandit 全量扫描 | 扫描 4444 行，High=0、Medium=0、Low=1。唯一告警为既有 `accounts/tests.py:72` 的 B105 测试口令；0 跳过文件、0 抑制行。 |
+
+### 独立 AI 评审及 P3 文档整改
+
+独立 AI 评审通过：P0=0、P1=0、P2=0、P3=1。唯一 P3 为 `docs/interfaces.md` 和 `docs/PROGRESS.md` 的验收状态未同步。本次已补录 A 的真实 MySQL 全量验收、Bandit 及独立 AI 评审结论，将两处任务状态同步为 `TESTED`，删除过时的待 MySQL 验收描述，P3 文档整改完成。待 B/C 人工评审，独立 AI 评审不替代人工评审。
+
+### 后续联调与本次范围
+
+实际通知 workflow 仍须验证公共事务内接收人范围确定、必要 User 按序加锁及锁后重查的并发行为，以及业务变更、成功审计、必要通知的原子性；查询接口测试及独立评审不代表这些业务联调已完成。
+
+本次仅修改 `docs/interfaces.md` 和 `docs/PROGRESS.md`，保留既有业务代码与测试变更，未重复运行测试，未修改主开发 worktree 文件，未自动 commit、push、merge 或创建 PR。文档交付检查为 `git diff --check`、`git diff --stat` 和 `git status -sb`。
