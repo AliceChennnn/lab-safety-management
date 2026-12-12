@@ -1,0 +1,123 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from django.db.models import F, Q, QuerySet
+from django.utils.timezone import is_aware
+
+from accounts.models import User
+from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
+from equipment.selectors import PolicySnapshot, get_equipment_policy
+from org.models import LabMembership
+from org.permissions import require_lab_member
+
+from .models import Qualification
+
+
+@dataclass(frozen=True, slots=True)
+class QualificationSummary:
+    id: int
+    category_name_snapshot: str
+    lab_name_snapshot: str
+    status: str
+    valid_from: datetime
+    expires_at: datetime | None
+    granted_at: datetime
+    training_version: int
+
+
+def _validate_id(value: int) -> None:
+    if type(value) is not int or not 0 < value < 2**63:
+        raise InvalidInput()
+
+
+def _as_utc(value: datetime) -> datetime:
+    try:
+        if not isinstance(value, datetime) or not is_aware(value):
+            raise InvalidInput()
+        return value.astimezone(UTC)
+    except (OverflowError, ValueError) as error:
+        raise InvalidInput() from error
+
+
+def _policy_for_member(membership_id: int, equipment_id: int) -> PolicySnapshot:
+    _validate_id(membership_id)
+    policy = get_equipment_policy(equipment_id)
+    try:
+        user_id = LabMembership.objects.values_list("user_id", flat=True).get(pk=membership_id, lab_id=policy.lab_id)
+    except LabMembership.DoesNotExist:
+        raise ResourceNotFound() from None
+    if require_lab_member(user_id, policy.lab_id).pk != membership_id:
+        raise ResourceNotFound()
+    return policy
+
+
+def _current_qualifications(membership_id: int, now: datetime) -> QuerySet[Qualification]:
+    return Qualification.objects.filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=now),
+        membership_id=membership_id,
+        category__lab_id=F("membership__lab_id"),
+        category__requires_qualification=True,
+        training_version=F("category__training_version"),
+        status=Qualification.Status.ACTIVE,
+        active_marker=1,
+        valid_from__lte=now,
+    )
+
+
+def require_qualification_for_interval(
+    *, membership_id: int, equipment_id: int, start_at: datetime, end_at: datetime, now: datetime,
+) -> None:
+    """Require eligibility now and for the entire half-open reservation interval."""
+    start_at, end_at, now = _as_utc(start_at), _as_utc(end_at), _as_utc(now)
+    if end_at <= start_at:
+        raise InvalidInput()
+    policy = _policy_for_member(membership_id, equipment_id)
+    if not policy.requires_qualification:
+        return
+    if not _current_qualifications(membership_id, now).filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gte=end_at),
+        category_id=policy.category_id, valid_from__lte=start_at,
+    ).exists():
+        raise StateConflict("当前资格未覆盖完整预约时段。")
+
+
+def is_qualification_requirement_satisfied(*, membership_id: int, equipment_id: int, now: datetime) -> bool:
+    """Evaluate qualification at the supplied instant for the bound member and equipment."""
+    now = _as_utc(now)
+    try:
+        policy = _policy_for_member(membership_id, equipment_id)
+    except ResourceNotFound:
+        return False
+    return not policy.requires_qualification or _current_qualifications(membership_id, now).filter(
+        category_id=policy.category_id,
+    ).exists()
+
+
+def _summaries(qualifications: QuerySet[Qualification]) -> list[QualificationSummary]:
+    fields = (
+        "id", "category_name_snapshot", "lab_name_snapshot", "status", "valid_from",
+        "expires_at", "granted_at", "training_version",
+    )
+    rows = qualifications.order_by("-granted_at", "-pk").values(*fields)
+    return [QualificationSummary(**row) for row in rows]
+
+
+def list_current_qualifications(*, user_id: int, lab_id: int, now: datetime) -> list[QualificationSummary]:
+    """List the verified account's currently eligible qualifications in one lab."""
+    _validate_id(user_id)
+    _validate_id(lab_id)
+    now = _as_utc(now)
+    membership = require_lab_member(user_id, lab_id)
+    return _summaries(_current_qualifications(membership.pk, now))
+
+
+def list_own_qualification_history(*, user_id: int) -> list[QualificationSummary]:
+    """List only the verified account's stored snapshots, including from past memberships."""
+    _validate_id(user_id)
+    qualifications = Qualification.objects.filter(
+        membership__user_id=user_id,
+        membership__user__account_type=User.AccountType.BUSINESS,
+        membership__user__is_active=True,
+        category__lab_id=F("membership__lab_id"),
+    )
+    return _summaries(qualifications)

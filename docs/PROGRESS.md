@@ -164,6 +164,8 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 
 ## 8. 当前遗留事项索引
 
+- B09/P06 在 `feature/qualification-foundation` 已通过定向测试。QUAL 模型、初始迁移、当前与本人有限历史查询及完整区间校验已实现。隔离 MySQL 8.0.46/InnoDB 运行 `manage.py test qualification.test_mysql equipment.test_equipment_mysql --noinput --verbosity 2`，25/25 通过（3.593 秒），含双连接有效资格唯一性与跨实验室隔离。离线运行 `manage.py test equipment.tests org.tests -v 1`，20/20 通过。`makemigrations --check --dry-run` 无差异。预约及开始使用接入和资格写流程待验证。
+
 - 需求设计正式评审与 v1.3 是否冻结仍待全组确认。
 - P02 已验收合并，P03 公共接口已合并；A/C 的真实 Session 调用、业务事务联动及各模块审计动作仍需分批验收。
 - A6.2/A7.2、最小真实业务链及复杂安全联动未完成；真实网络级 COMMIT 回执丢失实验仍待完成。
