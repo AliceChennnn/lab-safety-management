@@ -63,6 +63,15 @@ AUTH 薄层由 B 接入，只有确认本次未提交的基础设施故障才映
 
 AUTH 的独立写入口使用 `observed_outer_transaction`，只将已确认未提交的数据库错误映射为 `ServiceUnavailable`，透传 `CommitOutcomeUnknown`、`PostCommitError` 及事务管理错误。提交后异常不补写失败审计，登录成功响应只在入口正常返回后发出。
 
+AUTH 错误页面仅显示安全错误码及提示，不返回数据库异常或调用栈，不设置或删除 Session Cookie。
+
+| 异常 | HTTP | 错误码 | 提示语义 |
+|---|---|---|---|
+| `CommitOutcomeUnknown` | 503 | `COMMIT_OUTCOME_UNKNOWN` | 结果未知，先查询当前状态，不要重复提交。 |
+| `PostCommitError` | 503 | `POST_COMMIT_ERROR` | 已提交，后续处理失败，不要重复提交。 |
+| `ServiceUnavailable` | 503 | `SERVICE_UNAVAILABLE` | 确认本次操作未提交，可稍后重试。 |
+| `TransactionManagementError` | 500 | `TRANSACTION_MANAGEMENT_ERROR` | 内部事务管理错误，提示联系管理员，不推断提交或回滚结果。 |
+
 Session Cookie 仅在成功登录时设置新值。失效重定向、退出和改密依赖服务端撤销，不在旧响应中发送同名 Cookie 删除指令，防止迟到响应清除并发登录的新 Cookie。浏览器可能暂留已失效的会话标识，后续请求仍须查询数据库并重验；下一次成功登录覆盖它。并发两个成功登录响应仍按浏览器收到的先后顺序选用其中一个有效会话。
 
 A 于 2026-12-12 确认上述 Cookie 决议。自定义认证中间件的响应阶段不保存 Session，也不设置或删除 Session Cookie；其他响应入口遵循相同约定。注销删除当前服务端 Session，改密删除当前 Session 并递增账号会话版本，失效请求只拒绝授权。旧标识不能恢复已删除的会话，也不能绕过当前账号状态、版本和空闲期限校验。响应乱序回归分别覆盖旧失效响应、旧注销响应在新登录响应后到达的情况。
@@ -228,7 +237,10 @@ C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其�
 
 ## 8 audit（B）
 
-`record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；ctx 为已验证 OperationContext 或仅限未认证登录失败/拒绝的 AnonymousAuditContext。匿名上下文固定 actor=None、ANONYMOUS、PLATFORM、lab=None，不允许 SUCCESS 或业务写入；候选账号仅能作为受控 target，不作为 actor。每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。成功事件同事务；已证实的失败在外层事务结束后独立尽力写入，不递归。读取范围按当前账号/成员授权。
+`record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog | None`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；ctx 为已验证 OperationContext 或仅限未认证登录失败/拒绝的 AnonymousAuditContext。匿名上下文固定 actor=None、ANONYMOUS、PLATFORM、lab=None，不允许 SUCCESS 或业务写入；候选账号仅能作为受控 target，不作为 actor。每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。读取范围按当前账号/成员授权。
+
+- `SUCCESS` 必须在调用方事务中写入，成功返回 `AuditLog`，写入异常向调用方传播。
+- `DENIED` 和 `FAILED` 在业务事务结束后独立尽力写入，成功返回 `AuditLog`，数据库异常时返回 `None`，不递归审计。
 
 `DeniedAuditContext(actor_id, actor_role, scope, lab_id, now, request_id, source_ip)` 仅由受信认证及授权入口按拒绝时已核实的事实构造，用于受保护请求未取得完整 OperationContext 的情形。actor_id、lab_id 可空，时间、请求标识和经可信代理校验的适用来源 IP 由服务端提供。
 

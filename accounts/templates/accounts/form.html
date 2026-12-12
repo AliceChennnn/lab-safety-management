@@ -2,7 +2,7 @@
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 <h1>{{ title }}</h1>
-{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if error %}<p role="alert">{% if error_code %}<code>{{ error_code }}</code> {% endif %}{{ error }}</p>{% endif %}
 {% if form %}
 <form method="post">
     {% csrf_token %}

@@ -2,6 +2,7 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth.forms import UsernameField
 from django.db import Error
+from django.db.transaction import TransactionManagementError
 from django.middleware.csrf import rotate_token
 from django.shortcuts import redirect, render
 from django.utils import timezone
@@ -37,15 +38,21 @@ class PasswordChangeForm(forms.Form):
         return confirmation
 
 
-def _form(request, title, form=None, *, error=None, status=200):
-    return render(request, "accounts/form.html", {"title": title, "form": form, "error": error},
-                  status=status)
+def _form(request, title, form=None, *, error=None, error_code=None, status=200):
+    context = {"title": title, "form": form, "error": error, "error_code": error_code}
+    return render(request, "accounts/form.html", context, status=status)
 
 
 def _unavailable(request, error):
+    if isinstance(error, TransactionManagementError):
+        return _form(request, "内部错误", error_code="TRANSACTION_MANAGEMENT_ERROR",
+                     error="系统内部错误，请联系管理员。", status=500)
     if isinstance(error, Error):
         error = ServiceUnavailable()
-    return _form(request, "暂时无法完成操作", error=error.safe_message, status=503)
+    message = error.safe_message
+    if isinstance(error, ServiceUnavailable):
+        message = "本次操作未提交。" + message
+    return _form(request, "操作提示", error_code=error.code, error=message, status=503)
 
 
 def _require_login(request):

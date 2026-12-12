@@ -18,7 +18,7 @@ from accounts import permissions, services
 from accounts.permissions import _validate_session
 from accounts.services import LoginResult, _account_transaction, _login_denial, change_password
 from common.context import RequestContext
-from common.exceptions import AuthRequired, CommitOutcomeUnknown, ServiceUnavailable
+from common.exceptions import AuthRequired, CommitOutcomeUnknown, PostCommitError, ServiceUnavailable
 
 
 class SessionPolicyTests(SimpleTestCase):
@@ -143,6 +143,12 @@ class SharedSessionInterfaceTests(SimpleTestCase):
 
 
 class ManagementCommandTests(SimpleTestCase):
+    def test_createsuperuser_resolves_to_project_and_rejects_both_modes(self):
+        self.assertEqual(get_commands()["createsuperuser"], "accounts")
+        for args in ((), ("--noinput", "--username", "operator")):
+            with self.subTest(args=args), self.assertRaisesMessage(CommandError, "create_platform_admin"):
+                call_command("createsuperuser", *args)
+
     def test_django_resolves_changepassword_to_the_blocked_project_command(self):
         self.assertEqual(get_commands()["changepassword"], "accounts")
         with self.assertRaisesMessage(CommandError, "请使用项目的改密流程"):
@@ -212,6 +218,36 @@ class AuthenticationEndpointTests(SimpleTestCase):
             self.assertEqual(login.call_args.kwargs["expected_type"], kind)
             bodies.append(response.context["error"])
         self.assertEqual(*bodies)
+
+    def assert_login_error(self, error, status, code, message):
+        self.client.cookies["sessionid"] = "a" * 32
+        with patch("accounts.views.authenticate_login", side_effect=error) as login:
+            response = self.client.post("/login/", self.credentials)
+        login.assert_called_once()
+        self.assertContains(response, f"<code>{code}</code>", status_code=status)
+        self.assertContains(response, message, status_code=status)
+        self.assertNotContains(response, "private-database-detail", status_code=status)
+        self.assertNotIn("sessionid", response.cookies)
+        return response
+
+    def test_unknown_commit_prompts_for_status_check(self):
+        self.assert_login_error(CommitOutcomeUnknown(), 503, "COMMIT_OUTCOME_UNKNOWN",
+                                "请先查询当前状态，不要重复提交。")
+
+    def test_post_commit_error_reports_confirmed_commit(self):
+        self.assert_login_error(PostCommitError(), 503, "POST_COMMIT_ERROR",
+                                "操作已提交，但后续处理失败。请不要重复提交。")
+
+    def test_service_unavailable_reports_no_commit(self):
+        for error in (ServiceUnavailable(), InterfaceError("private-database-detail")):
+            with self.subTest(error=type(error)):
+                self.assert_login_error(error, 503, "SERVICE_UNAVAILABLE", "本次操作未提交。")
+
+    def test_transaction_management_error_does_not_claim_rollback(self):
+        response = self.assert_login_error(TransactionManagementError("private-database-detail"),
+                                           500, "TRANSACTION_MANAGEMENT_ERROR", "系统内部错误")
+        self.assertNotContains(response, "SERVICE_UNAVAILABLE", status_code=500)
+        self.assertNotContains(response, "未提交", status_code=500)
 
     @patch("accounts.views.authenticate_login", side_effect=CommitOutcomeUnknown)
     def test_unknown_commit_does_not_send_session_cookie(self, login):
