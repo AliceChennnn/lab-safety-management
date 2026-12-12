@@ -15,7 +15,7 @@ from common.enums import ActorRole, Scope
 from common.exceptions import AuthRequired, BusinessError, InvalidInput, ServiceUnavailable, StateConflict
 
 from .forms import BusinessRegistrationForm
-from .middleware import request_context, request_metadata
+from .middleware import clear_session_cookie, request_context, request_metadata
 from .models import User
 from .services import authenticate_login, change_password, logout_current, refresh_session, register_business
 
@@ -50,6 +50,8 @@ def _unavailable(request, error):
 
 def _require_login(request):
     metadata = request_metadata(request)
+    if metadata.previous_session_key is not None:
+        request.auth_session_invalid = True
     ctx = DeniedAuditContext(None, ActorRole.ANONYMOUS, Scope.PLATFORM, None, timezone.now(),
                              metadata.request_id, metadata.source_ip)
     record_denial(ctx=ctx, action=Action.PROTECTED_ACCESS, result=Result.DENIED,
@@ -57,15 +59,9 @@ def _require_login(request):
     return redirect("accounts:login")
 
 
-def _end_session(response):
-    response.delete_cookie(settings.SESSION_COOKIE_NAME, path=settings.SESSION_COOKIE_PATH,
-                           domain=settings.SESSION_COOKIE_DOMAIN, samesite="Lax")
-    return response
-
-
 def _return_to_login(request):
     entry = "accounts:platform_login" if request.user.account_type == User.AccountType.ADMIN else "accounts:login"
-    return _end_session(redirect(entry))
+    return clear_session_cookie(redirect(entry))
 
 
 @never_cache
@@ -126,7 +122,7 @@ def home(request):
         ctx = request_context(request)
         user = refresh_session(ctx) if request.method == "GET" else request.user
     except AuthRequired:
-        if request_metadata(request).previous_session_key:
+        if request_metadata(request).previous_session_key is not None:
             return _require_login(request)
         return redirect("accounts:login")
     except (BusinessError, Error) as error:

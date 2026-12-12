@@ -1,7 +1,7 @@
 import logging
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from re import fullmatch
 
 from django.contrib.auth import password_validation
@@ -14,7 +14,7 @@ from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 
 from audit.services import Action, Result, record_denial, record_event
-from common.context import AnonymousAuditContext, DeniedAuditContext, OperationContext
+from common.context import AnonymousAuditContext, DeniedAuditContext, OperationContext, RequestContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AuthRequired, CommitOutcomeUnknown, InvalidInput, ServiceUnavailable, StateConflict
 
@@ -241,14 +241,33 @@ def _locked_identity(ctx):
     return user, session, now, last_activity
 
 
-def refresh_session(ctx):
-    """Refresh activity only from an interactive entry point under the account and session locks."""
+def _save_session_activity(user, session, now, last_activity):
+    if now > last_activity:
+        session.session_data = SessionStore().encode(_session_data(user, now))
+        session.expire_date = now + SESSION_IDLE
+        session.save(update_fields=["session_data", "expire_date"], force_update=True)
+
+
+def refresh_session(ctx: RequestContext) -> User:
+    """Refresh a foreground interaction that does not already own a transaction."""
     with _account_transaction(ctx.request_id):
         user, session, now, last_activity = _locked_identity(ctx)
-        if now > last_activity:
-            session.session_data = SessionStore().encode(_session_data(user, now))
-            session.expire_date = now + SESSION_IDLE
-            session.save(update_fields=["session_data", "expire_date"])
+        _save_session_activity(user, session, now, last_activity)
+    return user
+
+
+def refresh_locked_session(ctx: RequestContext, *, now: datetime) -> User:
+    """Refresh an authorized foreground interaction inside the caller's locked transaction.
+
+    The workflow owns the User and Session locks and supplies its current lock-time sample.
+    This call revalidates the persisted session before saving activity.
+    """
+    if not connection.in_atomic_block:
+        raise TransactionManagementError("Session activity update requires the caller's locked transaction.")
+    user = User.objects.filter(pk=ctx.actor_id).first()
+    session = _session_for_key(ctx.session_key)
+    last_activity = _validate_session(user, session, now)
+    _save_session_activity(user, session, now, last_activity)
     return user
 
 

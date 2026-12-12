@@ -22,12 +22,13 @@ ALLOWED_HOSTS = [
 ]
 
 INSTALLED_APPS = [
+    # Earlier commands override commands with the same name in later apps.
+    "accounts.apps.AccountsConfig",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    "accounts.apps.AccountsConfig",
     "org.apps.OrgConfig",
     "equipment.apps.EquipmentConfig",
     "qualification.apps.QualificationConfig",

@@ -1,7 +1,11 @@
 from datetime import timedelta
 from unittest.mock import MagicMock, Mock, patch
 
+from django.contrib.auth.models import AnonymousUser
+from django.core.management import call_command, get_commands
+from django.core.management.base import CommandError
 from django.db import DatabaseError
+from django.db.transaction import TransactionManagementError
 from django.db.utils import InterfaceError
 from django.http import HttpResponse
 from django.test import Client, SimpleTestCase
@@ -10,6 +14,7 @@ from django.utils import timezone
 
 from accounts.middleware import AuthenticationSessionMiddleware
 from accounts.models import User
+from accounts import permissions, services
 from accounts.permissions import _validate_session
 from accounts.services import LoginResult, _account_transaction, _login_denial, change_password
 from common.context import RequestContext
@@ -77,6 +82,73 @@ class LoginPolicyTests(SimpleTestCase):
             self.assertIsNone(user.locked_until)
 
 
+class SharedSessionInterfaceTests(SimpleTestCase):
+    def setUp(self):
+        self.ctx = RequestContext(3, "a" * 32, "req-1", None)
+        self.start = timezone.now()
+        self.user = User(pk=3, session_version=2)
+        self.row = Mock(expire_date=self.start + timedelta(minutes=30))
+        self.row.get_decoded.return_value = {
+            "user_id": self.user.pk, "session_version": self.user.session_version,
+            "last_activity_at": self.start.isoformat(),
+        }
+
+    @patch("accounts.permissions._session_for_key")
+    def test_lock_requires_transaction_then_locks_and_verifies_owner(self, read):
+        with self.assertRaises(TransactionManagementError):
+            permissions.lock_session(self.ctx)
+        read.assert_not_called()
+        read.return_value = self.row
+        with patch("accounts.permissions.connection.in_atomic_block", True):
+            self.assertIsNone(permissions.lock_session(self.ctx))
+            read.assert_called_once_with(self.ctx.session_key, lock=True)
+            for other in (None, Mock(get_decoded=Mock(return_value={"user_id": 9}))):
+                with self.subTest(row=other), self.assertRaises(AuthRequired):
+                    read.return_value = other
+                    permissions.lock_session(self.ctx)
+
+    @patch("accounts.services._session_for_key")
+    @patch("accounts.services.User.objects.filter")
+    def test_interactive_refresh_uses_fresh_identity_and_updates_only_existing_row(self, users, rows):
+        users.return_value.first.return_value = self.user
+        rows.return_value = self.row
+        with patch("accounts.services.connection.in_atomic_block", True):
+            now = self.start + timedelta(minutes=29)
+            self.assertIs(services.refresh_locked_session(self.ctx, now=now), self.user)
+        self.assertEqual(self.row.expire_date, now + timedelta(minutes=30))
+        self.row.save.assert_called_once_with(update_fields=["session_data", "expire_date"], force_update=True)
+
+    @patch("accounts.services._session_for_key")
+    @patch("accounts.services.User.objects.filter")
+    def test_interactive_refresh_rejects_idle_cutoff_and_deleted_session(self, users, rows):
+        users.return_value.first.return_value = self.user
+        self.row.expire_date = self.start + timedelta(minutes=60)
+        with patch("accounts.services.connection.in_atomic_block", True):
+            rows.return_value = self.row
+            with self.assertRaises(AuthRequired):
+                services.refresh_locked_session(self.ctx, now=self.start + timedelta(minutes=30))
+            rows.return_value = None
+            with self.assertRaises(AuthRequired):
+                services.refresh_locked_session(self.ctx, now=self.start + timedelta(minutes=29))
+        self.row.save.assert_not_called()
+
+    @patch("accounts.services._session_for_key")
+    @patch("accounts.services.User.objects.filter")
+    def test_delayed_activity_sample_does_not_move_last_activity_backwards(self, users, rows):
+        users.return_value.first.return_value = self.user
+        rows.return_value = self.row
+        with patch("accounts.services.connection.in_atomic_block", True):
+            services.refresh_locked_session(self.ctx, now=self.start - timedelta(seconds=1))
+        self.row.save.assert_not_called()
+
+
+class ManagementCommandTests(SimpleTestCase):
+    def test_django_resolves_changepassword_to_the_blocked_project_command(self):
+        self.assertEqual(get_commands()["changepassword"], "accounts")
+        with self.assertRaisesMessage(CommandError, "请使用项目的改密流程"):
+            call_command("changepassword", "researcher", skip_checks=True)
+
+
 class AccountTransactionTests(SimpleTestCase):
     @patch("accounts.services.connection")
     @patch("accounts.services.transaction.atomic")
@@ -111,6 +183,27 @@ class SessionMiddlewareTests(SimpleTestCase):
         self.assertNotIn("sessionid", response.cookies)
         self.assertIn("Cookie", response.headers["Vary"])
 
+    @patch("accounts.middleware._request_user", return_value=AnonymousUser())
+    def test_lazy_invalidation_respects_failed_responses_and_replacement_cookies(self, user):
+        for status, replacement in ((200, None), (503, None), (200, "b" * 32)):
+            with self.subTest(status=status, replacement=bool(replacement)):
+                def endpoint(request):
+                    self.assertFalse(request.user.is_authenticated)
+                    response = HttpResponse(status=status)
+                    if replacement is not None:
+                        response.set_cookie("sessionid", replacement)
+                    return response
+
+                request = RequestFactory().get("/")
+                request.COOKIES["sessionid"] = "a" * 32
+                response = AuthenticationSessionMiddleware(endpoint)(request)
+                if status == 503:
+                    self.assertNotIn("sessionid", response.cookies)
+                elif replacement is not None:
+                    self.assertEqual(response.cookies["sessionid"].value, replacement)
+                else:
+                    self.assertEqual(response.cookies["sessionid"]["max-age"], 0)
+
 
 class AuthenticationEndpointTests(SimpleTestCase):
     def setUp(self):
@@ -130,6 +223,7 @@ class AuthenticationEndpointTests(SimpleTestCase):
 
     @patch("accounts.views.authenticate_login", side_effect=CommitOutcomeUnknown)
     def test_unknown_commit_does_not_send_session_cookie(self, login):
+        self.client.cookies["sessionid"] = "a" * 32
         response = self.client.post("/login/", self.credentials)
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("sessionid", response.cookies)
@@ -158,3 +252,20 @@ class AuthenticationEndpointTests(SimpleTestCase):
         self.assertRedirects(response, "/platform/login/", fetch_redirect_response=False)
         self.assertEqual(response.cookies["sessionid"]["max-age"], 0)
         self.assertEqual(logout.call_args.args[0].actor_id, 5)
+
+    @patch("accounts.views.record_denial")
+    @patch("accounts.middleware._session_for_key", return_value=None)
+    def test_confirmed_missing_session_expires_cookie(self, session, audit):
+        for value in ("a" * 32, ""):
+            with self.subTest(value=value):
+                self.client.cookies["sessionid"] = value
+                response = self.client.get("/")
+                self.assertRedirects(response, "/login/", fetch_redirect_response=False)
+                self.assertEqual(response.cookies["sessionid"]["max-age"], 0)
+
+    @patch("accounts.middleware._session_for_key", side_effect=DatabaseError)
+    def test_session_database_failure_preserves_cookie(self, session):
+        self.client.cookies["sessionid"] = "a" * 32
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("sessionid", response.cookies)

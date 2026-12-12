@@ -83,8 +83,10 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     """Write a success within its caller's transaction or an independently confirmed failure."""
     if not isinstance(ctx, (OperationContext, AnonymousAuditContext)):
         raise ValueError("A verified operation or anonymous login context is required.")
-    if isinstance(ctx, AnonymousAuditContext) and Action(action) is not Action.LOGIN:
-        raise ValueError("Anonymous audit context is reserved for login.")
+    action, result = Action(action), Result(result)
+    anonymous_login = action is Action.LOGIN and result != Result.SUCCESS
+    if isinstance(ctx, AnonymousAuditContext) != anonymous_login:
+        raise ValueError("Anonymous audit context is required only for unsuccessful login attempts.")
     # Current AUTH actions have an empty payload allowlist.
     if any(value is not None and (type(value) is not dict or value)
            for value in (before_data, after_data)):
@@ -101,5 +103,7 @@ def record_denial(*, ctx, action, result, reason_code, target_type=None, target_
     """Persist verified refusal facts without using them as business authorization."""
     if not isinstance(ctx, DeniedAuditContext) or Result(result) == Result.SUCCESS:
         raise ValueError("An independently verified denial or failure is required.")
+    if Action(action) is Action.LOGIN:
+        raise ValueError("Login failures must use record_event with AnonymousAuditContext.")
     fields = _fields(ctx, action, result, reason_code, target_type, target_id)
     return _write_independent(fields)

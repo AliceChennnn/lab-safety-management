@@ -74,6 +74,18 @@ def require_platform_admin(ctx: RequestContext) -> User:
     return user
 
 
+def lock_session(ctx: RequestContext) -> None:
+    """Lock the current Session after the caller has taken the necessary User locks.
+
+    The caller must sample time and call revalidate_session after acquiring locks.
+    """
+    if not connection.in_atomic_block:
+        raise TransactionManagementError("Session locking requires the caller's transaction.")
+    row = _session_for_key(ctx.session_key, lock=True)
+    if _session_owner(row) != ctx.actor_id:
+        raise AuthRequired()
+
+
 def revalidate_session(ctx: RequestContext, *, now: datetime) -> User:
     """Re-read current state after caller has locked the User and Session rows."""
     if not connection.in_atomic_block:

@@ -59,3 +59,18 @@ class AuditContractTests(SimpleTestCase):
         with self.assertLogs("audit.services", "ERROR"):
             self.assertIsNone(record_denial(ctx=ctx, action=Action.PROTECTED_ACCESS,
                                             result=Result.DENIED, reason_code="AUTH_REQUIRED"))
+
+    @patch("audit.services._write_independent")
+    def test_login_failure_rejects_authenticated_actor_through_both_entry_points(self, write):
+        attributed = DeniedAuditContext(
+            1, ActorRole.BUSINESS_USER, Scope.PLATFORM, None, self.now, "req-1", None,
+        )
+        for result, reason in ((Result.DENIED, "LOGIN_REJECTED"), (Result.FAILED, "SERVICE_UNAVAILABLE")):
+            with self.subTest(result=result):
+                with self.assertRaises(ValueError):
+                    record_event(ctx=self.member, action=Action.LOGIN, result=result,
+                                 reason_code=reason, target_type="USER", target_id=1)
+                with self.assertRaises(ValueError):
+                    record_denial(ctx=attributed, action=Action.LOGIN, result=result, reason_code=reason,
+                                  target_type="USER", target_id=1)
+        write.assert_not_called()

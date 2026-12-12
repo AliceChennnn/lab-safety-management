@@ -41,12 +41,17 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 | `require_authenticated(ctx: RequestContext)` | User | 当前账号/DB Session/版本/空闲有效 |
 | `require_business_account(ctx)` | User | 前者 + BUSINESS |
 | `require_platform_admin(ctx)` | User | 前者 + ADMIN |
+| `accounts.permissions.lock_session(ctx: RequestContext)` | None | 在调用方事务内，取得必要 User 行锁后，锁定当前 Session 行并确认归属。缺失或归属不符抛出 `AuthRequired`。 |
 | `revalidate_session(ctx, *, now: datetime)` | User | 必要 User、Session 等记录已锁定，now 取自锁后；重新读当前 session、账号、版本及空闲，不依赖 request.user 缓存 |
+| `accounts.services.refresh_session(ctx: RequestContext)` | User | 无外层事务的前台交互显式调用。内部按 User → Session 加锁，锁后取时并重验、更新活动时间。 |
+| `accounts.services.refresh_locked_session(ctx: RequestContext, *, now: datetime)` | User | 已持必要 User 和 Session 行锁的前台业务流程调用。now 由调用方锁后取值，重验有效性后仅更新现有 Session，随调用方一起提交。 |
 | `authenticate_login(*, username, password, expected_type, request_ctx)` | 登录结果 | 账号行锁，5次10min、统一提示；锁定不延长；新 Session 与成功审计确认提交后才返回登录成功及新认证 Cookie。提交结果未知时禁发新认证 Cookie、禁响应阶段保存 Session。失败计数与失败审计独立，计数提交结果未知时不重复增加；未建立认证身份的失败使用 AnonymousAuditContext，未知账号无 User 行可锁/计数，仍做适用模拟哈希及统一响应 |
 | `logout_current(ctx)` | None | User 锁协调关键业务；删除当前 Session；不可撤销其他设备 Session |
 | `change_password(ctx, *, old_password, new_password)` | None | 统一校验、版本递增、所有旧会话失效；重新登录 |
 
 禁用/恢复由 workflows/accounts.py 组织，禁用前保护最后有效 ADMIN 和禁止自禁用；不在认证服务内直接调用全局 workflow。
+
+业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
 
 ## 4 org（A）
 
