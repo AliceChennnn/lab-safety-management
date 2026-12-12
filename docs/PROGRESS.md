@@ -1,19 +1,19 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-11。M1 工程骨架已验收并合入 `main`，M2 从公共测试基础任务 A0 开始。v1.2-MVP 为已冻结需求基线。PR #2 的 v1.3-MVP 候选与设计材料已合并至 `main`，全组正式需求与设计评审仍待完成。
+更新于 2026-12-12。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
-本文为内部工程进度记录。讨论确认表示组长已确认技术讨论方案。全组评审、正式文档和代码验收按各自证据记录，已整理的课程材料仍须按教师要求核对。
+本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
 ## 1. 里程碑（相对排期）
 
-| 阶段 | 时间 | 验收目标 | 状态 |
+| 阶段 | 时间 | 验收目标 | 当前状态 |
 | --- | --- | --- | --- |
-| M1 | 第1–4天 | 需求、设计、接口、骨架及基础认证/成员关系 | 工程骨架 `MERGED`。候选需求和设计仍待正式评审，认证服务与成员关系实现待办。 |
-| M2 | 第5–10天 | 加入、资格、预约、开始/结束使用、通知审计闭环 | `IN_PROGRESS`，从 A0 公共 MySQL 测试基础开始 |
-| M3 | 第11–16天 | 完成10个 MVP 模块及安全联动，第16天功能冻结 | 未开始 |
-| M4 | 第17–21天 | 回归、静态分析整改、部署检查、文档与汇报 | 未开始 |
+| M1 | 第1–4天 | 需求、设计、接口、骨架及公共基础能力 | 骨架 PR #5、公共 MySQL 测试基础 PR #6 已 MERGED；正式需求设计及接口整体评审仍待办，不将工程完成等同于全部门槛完成。 |
+| M2 | 第5–10天 | 注册登录、创建/加入实验室、分类与设备、资格、预约、开始/结束及安全通知审计闭环 | IN_PROGRESS；ORG/NOTICE/LEAVE 基础已合并，ORG 内部服务在独立分支验收，真实 workflow 与全组集成未完成。 |
+| M3 | 第11–16天 | 完成10个 MVP 模块及复杂安全联动；原计划第16天功能冻结 | TODO；各成员本地增量待同步，尚无全组退出验收。 |
+| M4 | 第17–21天 | 全量回归、安全测试、跨平台、部署及最终交付 | TODO；正式课程材料与汇报由成员独立完成。 |
 
-以项目章程为准；正式提交日期及实际日历排期仍待确认。
+沿用章程相对排期；正式截止日期及日历安排待全组确认。进入条件、交付物和退出门槛见 [PLAN 第 2 节](PLAN.md#2-里程碑与验收门槛)。
 
 ## 2. M1 任务清单
 
@@ -37,19 +37,31 @@
 
 ## 3. 仓库状态
 
-- [x] 创建 Private 仓库 `AliceChennnn/lab-safety-management`。
-- [x] A 完成本地 Clone、仓库级代理配置。
-- [x] 建立 `docs/requirements`，导入需求材料。
-- [x] GitHub 连接器实际读取仓库成功。
-- [x] PR #1 已合并至 main；合并提交 `ba5ca30`（A 提供的本地 Git 输出）。
-- [x] PR #2 已合并至 `main`，合并提交 `4c67492`。
-- [x] `feature/project-bootstrap` 已初始化 Django 工程，骨架提交 `c72d155`。
-- [x] PR #4 已将 `accounts.User`、`AUTH_USER_MODEL` 及账号初始迁移汇入骨架分支，合并提交 `37955e6`。账号行锁随后在 `f4f93cf` 实现。
-- [x] PR #5 于 2026-12-11 合并至 `main`，合并提交 `25fdee3`，最终评审代码为 `24fe092`。[PR #5](https://github.com/AliceChennnn/lab-safety-management/pull/5)
-- [ ] 确认 B/C 已接受协作邀请。
-- [ ] 确认需求的人工交叉评审情况（PR #1 查询时无正式 Review 记录）。
-- [ ] 按教师规定核对课程交付材料并处理不符合要求的内容。
-- [ ] 全组正式评审设计与需求变更，确认 v1.3-MVP 候选后再决定是否冻结。
+截至 2026-12-12，PR #12 分支 `docs/development-plan` 的 HEAD 为 `3f8eb53`，本次同步的 `origin/main` 为 `11ff53c`。M2 仍为 IN_PROGRESS。以下为当前状态，各分支验收仅对应各自快照，不相加为集成结果。
+
+- MERGED：PR #10 EQUIP 基础（`9d4e864`）、PR #11 有效负责人查询、PR #13 共享事务机制及 PR #8 AUTH/AUDIT 基础（最终 HEAD `a212e01`）。
+- PR #8 最终验收 333/333 通过，55.684 秒（215 项普通、118 项真实 MySQL）。Bandit 扫描 6787 行，H0/M0/L11，无新增告警；八项评审问题全部关闭。
+- PR #15（HEAD `4db3d89`）已 Ready for review，未合并。分支验收 255/255；C04–C06 首批内部服务本地验收 276/276，尚无独立提交。详见 [C 线基础验收](#c-线基础验收)。
+
+### 早期仓库核对快照（保留当时状态，不代表当前进度）
+
+2026-12-12 在 `F:\Projects\lab-safety-plan` 核对：分支 `docs/development-plan`，开始时工作区干净，HEAD 与本地 `origin/main` 均为 `1104fd5`。GitHub 连接器实时读取远程 main 也为 `1104fd5f10ce557e359b755273ddb0b9850b8901`。未 fetch、切换分支或改其他 worktree；本地 PR #8 跟踪 ref 仍为旧提交，以下最新 HEAD 以远程 PR 为准。
+
+| 证据 / 来源 | 当前事实与范围 |
+| --- | --- |
+| [PR #1](https://github.com/AliceChennnn/lab-safety-management/pull/1)、[PR #2](https://github.com/AliceChennnn/lab-safety-management/pull/2) | 冻结需求基线与候选设计分别入库，合并提交 `ba5ca30`、`4c67492`；不代表 v1.3 全组冻结。 |
+| [PR #5](https://github.com/AliceChennnn/lab-safety-management/pull/5)、[PR #6](https://github.com/AliceChennnn/lab-safety-management/pull/6) | M1 骨架 `25fdee3`、A0 公共 MySQL 测试基础 `a7538b2` 已合并；User 与初始迁移经 PR #4 汇入骨架。历史验收见第 7、9 节。 |
+| [PR #7](https://github.com/AliceChennnn/lab-safety-management/pull/7) | A1～A3 已 MERGED，`fc42183`，B/C 均 APPROVED。原“待联合 PR 评审/合并”仅保留为下文历史时点记录。 |
+| [PR #9](https://github.com/AliceChennnn/lab-safety-management/pull/9) | A4/A5 已 MERGED，`1104fd5`，B/C 均 APPROVED。A 基线全量 203/203（120 普通 + 83 真实 MySQL），27.670 秒；C 对 `fd7bc28` 在 macOS 独立复验 203/203，5.053 秒、21/21 迁移成功。B/C 批准基础契约并提出有效负责人 User ID 查询需求。 |
+| `feature/org-workflows` 的 Git 提交及分支 PROGRESS | 已推送 HEAD `77f4724`，包含 A6.1 `1743055`、A7.1 `77f4724`，未合 main。分支记录 A 的全量 263/263（138 普通 + 125 真实 MySQL），40.220 秒；A7.1 MySQL 专项 23/23，7.088 秒。内部服务技术验收及独立 AI 评审完成；A6.2/A7.2 未完成，不代表完整 UC。 |
+| [PR #11](https://github.com/AliceChennnn/lab-safety-management/pull/11)、`e090bde:docs/PROGRESS.md` | 新增有效负责人查询，分支 `feature/org-leader-recipients`，HEAD `e090bde`，OPEN / TESTED，未合 main。A 全量 214/214（125 普通 + 89 真实 MySQL），31.949 秒；独立 AI 评审及 P3 文档整改完成。查询时尚无人工 Review，待 B/C 评审。 |
+| [PR #8](https://github.com/AliceChennnn/lab-safety-management/pull/8)、[最新整改提交](https://github.com/AliceChennnn/lab-safety-management/commit/dab6390fb9d801f291b37039cf8263c8aa5f3864) | AUTH/AUDIT 基础 OPEN，远程 HEAD 已从 `b7f6cf7` 更新为 `dab6390f`。A 原评审为 2 P1、2 P2、1 P3，意见已同步 B。新提交已有公开 Session 锁/续期、改密旁路及失败认证审计等整改；尚无最新 HEAD 人工复核和实库验收记录。P1 公共事务结果机制仍待 A/B 协调，不沿用旧 HEAD 的测试结论为新提交背书。 |
+| [PR #10](https://github.com/AliceChennnn/lab-safety-management/pull/10) | 2026-12-12 再核对：仍 OPEN、未合并，HEAD 0e2ab14。A 在[整改复核](https://github.com/AliceChennnn/lab-safety-management/pull/10#pullrequestreview-6311014220)确认原 1 P2/2 P3 关闭并 APPROVED；Windows 全量 157/157（103 普通 + 54 真实 MySQL），20.657 秒，EQUIP 专项 12/12、3.976 秒，20/20 迁移成功。引用 A 评审记录，本轮未重跑；旧 f55e455 证据不混用。类别独立查询与设备写服务仍属后续交付。 |
+| 当前 main 的文件及 C 的进度边界 | QUAL、RES、USAGE、FAULT 仍仅 App 骨架，workflows 仅初始化文件；C 本地 RES/USAGE/FAULT 实际开发进度未同步，不能写为“尚未开发”。 |
+
+上述 PR 状态、HEAD 和人工评审由本次 GitHub 只读查询核对；本地提交关系由 `git log --all`、`git branch -avv`、`git show <ref>:<path>` 核对。203、263、214 属于不同分支/快照，**不可相加为全仓集成结果**。本次整理未运行业务测试、数据库迁移或静态扫描，测试数字均引用明确来源。
+
+仍待全组正式评审候选需求/设计、确认实际排期及公共接口交付责任，并由各成员独立核对课程交付材料。
 
 ## 4. 设计基线同步待办
 
@@ -99,26 +111,19 @@
 - [x] C 在 macOS arm64、Python 3.13.12、MySQL 8.0.46 上完成项目依赖接入、独立库连接、首次迁移和全量测试，开发库与测试库隔离正常。[C 的验收记录](#7-m1-骨架验收证据)
 - [ ] 核对 B 的开发环境兼容性，以及其他目标平台的依赖清单和数据库配置。
 
-## 6. 模块跟踪
+## 6. 模块状态与当前任务汇总
 
-| 成员 | 模块 | 需求/设计 | 实现/测试 |
-| --- | --- | --- | --- |
-| A | ORG、NOTICE、LEAVE | 已讨论，待同步及评审 | 未开始 |
-| B | AUTH、EQUIP、QUAL、AUDIT | 已讨论，待同步及评审 | 自定义 `User` 和初始迁移已汇入骨架并通过基础测试。注册、登录、Session 重验、授权及其他业务实现待开展。 |
-| C | RES、USAGE、FAULT | 已讨论，待同步及评审 | 未开始 |
+| 主责 / 模块 | 已有证据支持的阶段 | 当前工作与边界 |
+| --- | --- | --- |
+| A / ORG、common | A0～A3、P01、P02 MERGED；A6.1/A7.1 TESTED | 共享事务及 AUTH 适配已验收合并。A6.2/A7.2 主要等待对应 ORG 审计动作及实际写能力；真实 Session、审计、通知与事务联动另验。 |
+| A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
+| B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A/C 真实 Session 调用待验收；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，优先交付 ORG 六个审计动作及实际写能力。审计范围查询与后续功能另计。 |
+| B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL 本地进度待 B 同步 | PR #10 原意见经 A 复核关闭；后续交付类别独立查询、必要状态写及资格校验；模型/查询存在不等于真实写 workflow/页面完成。 |
+| C / RES、USAGE、FAULT | C01–C03、P08 查询批 TESTED（PR #15 待评审合并）；C04–C06 IN_PROGRESS，首批内部服务仅本地验收 | 继续补齐状态转换，分批交接取消、异常与首报写能力；真实 workflow 和全组集成待验收。 |
 
-各自负责模块测试，C 统筹集成；跨模块联动由触发业务主责成员组织。
+任务 ID、细分交付、依赖、主责、验收条件及预计时间统一见 [PLAN 第 3 节](PLAN.md#3-m2-详细任务)。当前优先交接 ORG 创建与加入审计动作，推进 A6.2/A7.2 和 B/C 公共能力联调。模型/查询和独立内部能力可按确认契约并行，不等待完整页面链。
 
-### M2 公共准备任务
-
-| 编号 | 任务 | 主责 | 状态 |
-| --- | --- | --- | --- |
-| M2.A0 | 公共 MySQL 测试基础及 M1 工程记录收尾 | A | `TESTED`、`MERGED`。Windows 真实 MySQL 验收 86/86 通过；PR #6 已合入 main（`a7538b2`），ORG 分支集成见文末。 |
-| M2.A1～A3 | ORG 模型、成员权限与交叉审批授权 | A | `TESTED`，A 在 A0 集成提交上真实全量回归 134/134。联合 PR #7 待人工评审。 |
-| M2.A4 | NOTICE 个人通知最小基础能力 | A | `TESTED`，整改后真实 MySQL 专项 22/22、全量 171/171，独立 AI 评审及定向复核完成。B/C 人工确认与真实业务联调待办。 |
-| M2.A5 | LEAVE 模型及冲突查询基础 | A | `TESTED`，A 在真实 MySQL 环境全量回归 203/203 通过，含 19 项 A5 MySQL 专项。独立 AI 评审完成，时间口径、终态字段赋值确认及真实业务联调待办。 |
-
-本轮验证见[第 9 节](#9-m2a0-验证记录)。
+各自负责模块测试；C 统筹全组集成。各分支验收、独立 AI 评审、人工批准及合并分别记录，不相互替代。下方保留原详细测试及历史记录，历史“待评审/合并”描述以第 3 节最新快照为准。
 
 ## 7. M1 骨架验收证据
 
@@ -157,17 +162,14 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 
 修复后的早期工程检查另有记录。普通测试命令跑完 73 项（2.633 秒）。`python manage.py test --noinput --verbosity 2` 在当时的临时独立 MySQL 8.0.46 实例上退出码为 0，测试库及临时实例随后已清理。
 
-## 8. 遗留事项
+## 8. 当前遗留事项索引
 
-- [x] M2.A0 PR #6 已正式合入 main（`a7538b2`，A 确认并由本地提交核对）；不另推定具体评审结论。
-- [x] ORG 分支已在 `01468ee` 完成 A0 集成合并；A 提供该提交的全量回归终端输出，134/134 通过（见文末）。
-- [ ] A1～A3 联合 PR 的 B/C 人工确认、评审及合入 main；AI 评审不替代人工验收。
-- [ ] 完整注册、登录、Session 重验及认证授权。
-- [ ] `prepare_operation_context` 完整联调。
-- [ ] ORG 业务流程、NOTICE 查询页面与已读服务、LEAVE 及其他业务模块实现与联动。
-- [ ] 真实 MySQL 提交回执丢失场景验证。
-- [ ] 全组正式评审 v1.3-MVP 候选需求及设计，再决定是否冻结。
-- [ ] 最终业务功能测试、安全测试、ZAP 扫描及生产部署。
+- 需求设计正式评审与 v1.3 是否冻结仍待全组确认。
+- P02 已验收合并，P03 公共接口已合并；A/C 的真实 Session 调用、业务事务联动及各模块审计动作仍需分批验收。
+- A6.2/A7.2、最小真实业务链及复杂安全联动未完成；真实网络级 COMMIT 回执丢失实验仍待完成。
+- 全量集成、安全测试、跨平台回归、ZAP/静态分析整改及部署按实际实施记录，不预记通过。
+
+负责人、阻塞原因及解除条件见 [PLAN 第 8 节](PLAN.md#8-当前需要全组确认的事项)。详细历史验收保留如下。
 
 ## M2.A1 ORG 模型与初始迁移
 
@@ -643,3 +645,18 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 新增五项测试 5/5 通过，原 328 项测试完整保留。本轮未修改 common、AUTH 核心服务、审计服务、锁顺序及 Cookie 机制。新增三项整改全部通过复核，连同原五项，八项评审问题均已关闭，无新增阻塞性缺陷。
 
 人工批准和合并仍待完成。真实网络级 COMMIT 回执丢失实验仍待完成。
+
+## C 线基础验收
+
+截至 2026-12-12，[PR #15](https://github.com/AliceChennnn/lab-safety-management/pull/15) 的 `4db3d89` 基于已合入 EQUIP #10 的 `main`（`9d4e864`）。RES、USAGE 和 FAULT 的基础模型、迁移及内部只读查询已通过分支验收。环境为 macOS arm64、Python 3.13.12、Django 5.2.20 和独立 MySQL 8.0.46/InnoDB。
+
+| 命令 | 实际结果 |
+| --- | --- |
+| `python manage.py check --database default` | 系统检查无问题。 |
+| `python manage.py makemigrations --check --dry-run` | 模型与迁移一致。 |
+| `python manage.py migrate --noinput` | 独立空库应用全部 26 项迁移，包含 `fault.0002_initial`。建成 25 张 InnoDB 表。 |
+| `python manage.py test --noinput --verbosity 2` | 255/255 通过，0 失败、0 错误、0 跳过，耗时 9.424 秒。新增 29 项，其中 23 项使用真实 MySQL。独立测试库 `test_labsafetyc` 正常创建及销毁，测试后查询确认已清理。 |
+
+验收范围包括时段约束、实际占用、请假冲突查询及开放故障唯一性。当前及本人历史记录的访问授权、真实 Session 重验和写流程仍待联调与验收。
+
+C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
