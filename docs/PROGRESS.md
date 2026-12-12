@@ -461,3 +461,18 @@ A 提供的评审结论为 P0、P1、P2、P3 均无可确认的增量缺陷。�
 - 查询按 `[max(start_at, now), end_at)` 判断目标剩余区间，此口径待 A/C 确认。
 - 生效前取消或终止时 `effective_end_at` 与 `terminated_at` 的具体赋值待写流程确认。
 - 真实业务联调仍需验证请假审批与预约写入的并发互斥，以及审批、取消冲突预约、成功审计及必要通知的原子性。
+
+## C 线基础验收
+
+截至 2026-12-12，[PR #15](https://github.com/AliceChennnn/lab-safety-management/pull/15) 的 `4db3d89` 基于已合入 EQUIP #10 的 `main`（`9d4e864`）。RES、USAGE 和 FAULT 的基础模型、迁移及内部只读查询已通过分支验收。环境为 macOS arm64、Python 3.13.12、Django 5.2.20 和独立 MySQL 8.0.46/InnoDB。
+
+| 命令 | 实际结果 |
+| --- | --- |
+| `python manage.py check --database default` | 系统检查无问题。 |
+| `python manage.py makemigrations --check --dry-run` | 模型与迁移一致。 |
+| `python manage.py migrate --noinput` | 独立空库应用全部 26 项迁移，包含 `fault.0002_initial`。建成 25 张 InnoDB 表。 |
+| `python manage.py test --noinput --verbosity 2` | 255/255 通过，0 失败、0 错误、0 跳过，耗时 9.424 秒。新增 29 项，其中 23 项使用真实 MySQL。独立测试库 `test_labsafetyc` 正常创建及销毁，测试后查询确认已清理。 |
+
+验收范围包括时段约束、实际占用、请假冲突查询及开放故障唯一性。当前及本人历史记录的访问授权、真实 Session 重验和写流程仍待联调与验收。
+
+C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
