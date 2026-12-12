@@ -15,20 +15,28 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 
 | 函数候选 | 返回 | 约束 |
 |---|---|---|
-| `business_transaction(*, lab_ids: Iterable[int]=())` | context manager | 最外层 atomic，获取 SystemWriteLock id=1；缺失拒绝；参数为未来优化预留，不承诺实际分锁 |
-| `lock_users(*, user_ids: Iterable[int])` | `dict[int, User]` | 公共锁后升序锁定；认证单独流程可不取公共锁，但不得反向获取 |
+| `observed_outer_transaction(*, request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 同步 Django/MySQL 默认库。要求 autocommit 开启，独占最外层 `atomic(durable=True)`，从进入检查到退出回调均拒绝两个受管入口重入。不查询或取得 `SystemWriteLock`，由调用方取得自身需要的行锁。 |
+| `business_transaction(*, lab_ids: Iterable[int] = (), request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 包装共享入口，在事务内获取 `SystemWriteLock(pk=1)`。锁记录缺失时抛出 `ServiceUnavailable`，不自动补种。`lab_ids` 为未来优化预留。 |
+| `lock_users(*, user_ids: Iterable[int])` | `dict[int, User]` | 仅限持有当前连接全局业务锁的事务，按 User 主键升序加锁。 |
+| `business_savepoint()` | context manager | 仅限持有当前连接全局业务锁的事务。预期业务拒绝须先退出保存点、完成回滚，再由外层捕获。 |
 | `prepare_operation_context(request_ctx, *, scope, lab_id=None, user_ids=())` | OperationContext | 由 workflow 协调 B 的认证及 A 的权限；先确定并锁全部必要账号；取得必要 Session 等记录锁后取时，重验会话、账号及范围，成功才构造 |
 | `system_context(*, now, scope, lab_id=None, event_key)` | OperationContext | 仅内部定时/到期事件，真实系统角色 |
 
-外层退出时由 common 判定以下事务结果，workflow 据此形成响应。这三种结果仅描述本次数据库事务，不存入业务状态字段。
+业务权限在全局锁取得后授予，在外层 `atomic` 退出前撤销。独立 AUTH 事务使用共享入口，按 User → Session 的顺序取锁，不能调用 `lock_users` 或 `business_savepoint`。回调中新开的普通事务也不能取得原事务的业务权限。必要业务写入、成功审计和必要通知须在事务体内完成。提交后回调及其异常不得携带可能被 Django 记录的敏感数据。
+
+两个入口在事务体和 `on_commit` 回调期间的 `receipt.outcome` 均为 `None`，退出时才发布最终值。进入失败时，调用方可能未取得回执。结果仅描述本次数据库事务，不存入业务状态字段。
 
 | 结果 | 判定与响应 |
 |---|---|
-| `COMMITTED` | 收到提交确认，或以唯一对应本次操作的持久化证据确认已提交。按实际分支返回业务结果，包括用户操作被拒绝、仅独立到期事件提交的情形。 |
-| `ROLLED_BACK` | 有依据确认未提交或已整体回滚。报告相应失败，到期事实可由后续调度或合法写请求重新处理。 |
-| `UNKNOWN` | 提交回执丢失等原因使结果无法确认。丢弃该连接，返回 HTTP 503 / `COMMIT_OUTCOME_UNKNOWN`，提示“操作结果暂时无法确认，请先查询当前状态，不要重复提交”。不自动重放请求。 |
+| `COMMITTED` | 原事务的 `commit()` 正常返回。按实际业务结果响应，包括用户操作被拒绝而独立到期事件提交的情形。提交确认后，恢复 autocommit 传播的普通异常，或传播出 Django 的普通回调异常，包装为 `PostCommitError`。若 `on_commit(robust=True)` 的普通回调异常由 Django 捕获，外层可正常返回 `COMMITTED`。提交后的 `KeyboardInterrupt`、`SystemExit` 原样传播。 |
+| `ROLLED_BACK` | 确认未提交或已整体回滚。保留原有业务拒绝及数据库异常传播规则。rollback-only 即使未抛出事务体异常也会报告失败。到期事实可由后续调度或合法写请求重新处理。 |
+| `UNKNOWN` | 已尝试提交但无法确认结果。丢弃该连接并抛出 `CommitOutcomeUnknown`。HTTP 返回 503 / `COMMIT_OUTCOME_UNKNOWN`，提示“操作结果暂时无法确认，请先查询当前状态，不要重复提交”。不得自动重放请求。 |
 
-结果未知时，安全 Application Log 只记该错误码、服务端 request_id 等允许的运行信息，禁止写入凭据或虚构业务成功、失败或回滚审计。具备核实条件时，先通过新连接按当前权限查询，用已有业务记录、稳定事件标识或成功审计唯一关联原操作。未命中、无权读取或关联不唯一时保持 UNKNOWN。重验条件通过也不能证明先前未提交。
+结果未知时，安全 Application Log 尽力记录该错误码和通过格式校验的服务端 `request_id`。日志处理器的普通异常不改变结果，`KeyboardInterrupt` 等控制流异常仍传播。禁止写入凭据或虚构业务成功、失败或回滚审计。具备核实条件时，先通过新连接按当前权限查询，用已有业务记录、稳定事件标识或成功审计唯一关联原操作。未命中、无权读取或关联不唯一时保持 UNKNOWN。重验条件通过也不能证明先前未提交。
+
+AUTH 薄层由 B 接入，只有确认本次未提交的基础设施故障才映射为 `ServiceUnavailable`。薄层须透传 `CommitOutcomeUnknown` 和 `PostCommitError`，保留重入等事务管理错误的独立语义。
+
+退出观察绑定本次外层事务的原始物理连接，方法在 Django 可能重连或进入回调前恢复。重连后 `connection_created` 中的独立提交不会改变原回执。预检初始化失败时丢弃该连接，保留原异常。升级 Django 时须核对 `atomic` 退出、autocommit 恢复、连接信号和回调顺序，并复跑相应回归。
 
 共同枚举和 reason_code 由 owner 协调，不在多个模块复制；event_key 稳定且区分独立事件发生次数。
 
@@ -41,12 +49,32 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 | `require_authenticated(ctx: RequestContext)` | User | 当前账号/DB Session/版本/空闲有效 |
 | `require_business_account(ctx)` | User | 前者 + BUSINESS |
 | `require_platform_admin(ctx)` | User | 前者 + ADMIN |
+| `accounts.permissions.lock_session(ctx: RequestContext)` | None | 在调用方事务内，取得必要 User 行锁后，锁定当前 Session 行并确认归属。缺失或归属不符抛出 `AuthRequired`。 |
 | `revalidate_session(ctx, *, now: datetime)` | User | 必要 User、Session 等记录已锁定，now 取自锁后；重新读当前 session、账号、版本及空闲，不依赖 request.user 缓存 |
+| `accounts.services.refresh_session(ctx: RequestContext)` | User | 无外层事务的前台交互显式调用。内部按 User → Session 加锁，锁后取时并重验、更新活动时间。 |
+| `accounts.services.refresh_locked_session(ctx: RequestContext, *, now: datetime)` | User | 已持必要 User 和 Session 行锁的前台业务流程调用。now 由调用方锁后取值，重验有效性后仅更新现有 Session，随调用方一起提交。 |
 | `authenticate_login(*, username, password, expected_type, request_ctx)` | 登录结果 | 账号行锁，5次10min、统一提示；锁定不延长；新 Session 与成功审计确认提交后才返回登录成功及新认证 Cookie。提交结果未知时禁发新认证 Cookie、禁响应阶段保存 Session。失败计数与失败审计独立，计数提交结果未知时不重复增加；未建立认证身份的失败使用 AnonymousAuditContext，未知账号无 User 行可锁/计数，仍做适用模拟哈希及统一响应 |
 | `logout_current(ctx)` | None | User 锁协调关键业务；删除当前 Session；不可撤销其他设备 Session |
 | `change_password(ctx, *, old_password, new_password)` | None | 统一校验、版本递增、所有旧会话失效；重新登录 |
 
 禁用/恢复由 workflows/accounts.py 组织，禁用前保护最后有效 ADMIN 和禁止自禁用；不在认证服务内直接调用全局 workflow。
+
+业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
+
+AUTH 的独立写入口使用 `observed_outer_transaction`，只将已确认未提交的数据库错误映射为 `ServiceUnavailable`，透传 `CommitOutcomeUnknown`、`PostCommitError` 及事务管理错误。提交后异常不补写失败审计，登录成功响应只在入口正常返回后发出。
+
+AUTH 错误页面仅显示安全错误码及提示，不返回数据库异常或调用栈，不设置或删除 Session Cookie。
+
+| 异常 | HTTP | 错误码 | 提示语义 |
+|---|---|---|---|
+| `CommitOutcomeUnknown` | 503 | `COMMIT_OUTCOME_UNKNOWN` | 结果未知，先查询当前状态，不要重复提交。 |
+| `PostCommitError` | 503 | `POST_COMMIT_ERROR` | 已提交，后续处理失败，不要重复提交。 |
+| `ServiceUnavailable` | 503 | `SERVICE_UNAVAILABLE` | 确认本次操作未提交，可稍后重试。 |
+| `TransactionManagementError` | 500 | `TRANSACTION_MANAGEMENT_ERROR` | 内部事务管理错误，提示联系管理员，不推断提交或回滚结果。 |
+
+Session Cookie 仅在成功登录时设置新值。失效重定向、退出和改密依赖服务端撤销，不在旧响应中发送同名 Cookie 删除指令，防止迟到响应清除并发登录的新 Cookie。浏览器可能暂留已失效的会话标识，后续请求仍须查询数据库并重验；下一次成功登录覆盖它。并发两个成功登录响应仍按浏览器收到的先后顺序选用其中一个有效会话。
+
+A 于 2026-12-12 确认上述 Cookie 决议。自定义认证中间件的响应阶段不保存 Session，也不设置或删除 Session Cookie；其他响应入口遵循相同约定。注销删除当前服务端 Session，改密删除当前 Session 并递增账号会话版本，失效请求只拒绝授权。旧标识不能恢复已删除的会话，也不能绕过当前账号状态、版本和空闲期限校验。响应乱序回归分别覆盖旧失效响应、旧注销响应在新登录响应后到达的情况。
 
 ## 4 org（A）
 
@@ -59,12 +87,23 @@ A2 已实现前三项权限接口和两项计数接口。A 确认按 [独立账�
 | `org.permissions.require_lab_leader(user_id: int, lab_id: int)` | LabMembership | 复用成员校验，再检查当地 `LEADER` 角色。已确认有效当地成员但缺少该角色时抛出 `AccessDenied`。 |
 | `org.selectors.get_formal_leader_count(lab_id: int)` | int | 统计指定实验室的 `ACTIVE` / `LEADER` 成员记录，包含禁用账号的正式负责人记录。临时登录锁定不影响结果。 |
 | `org.selectors.get_effective_leader_count(lab_id: int)` | int | 在正式身份基础上要求账号启用、类型为 `BUSINESS` 且实验室为 `ACTIVE`。临时登录锁定不影响结果。 |
+| `org.selectors.get_effective_leader_user_ids(lab_id: int)` | list[int] | 与有效负责人数共享筛选逻辑，返回按 User 主键升序排列的已求值列表；缺失、归档或无有效负责人返回 `[]`。 |
 | `org.permissions.require_cross_approval(*, lab_id: int, reviewer_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: ReviewAction)` | None | A3 人工授权。由另一位当前有效的当地负责人办理，成功正常返回，自批抛出 `AccessDenied`。 |
 | `org.permissions.is_sole_leader_exception_applicable(*, lab_id: int, actor_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: SoleLeaderAction)` | bool | A3 新提交或直接执行。操作者具有当前当地负责人资格、与业务主体为同一人，且正式数与有效数均为 1 时返回 `True`。 |
 
 A2 接口为内部只读查询，读取数据库当前状态，数据库异常向调用方传播。关键写操作由调用者在公共事务中持必要行锁重验当前 Session 和账号，再重新执行适用的范围、角色、对象及业务条件校验，并重新读取所需计数。
 
 实验室缺失时两种计数均可返回 `0`。归档实验室的有效数为 `0`，残留 `ACTIVE` / `LEADER` 记录仍按正式计数口径统计，且不授予任何业务权限。异常 `ADMIN` 成员关系同样不授予权限，暂保留其 `ACTIVE` / `LEADER` 记录的正式计数，防止异常数据导致正式数被低估。两个计数仅供内部业务条件判断，授权须通过相应范围、账号及角色校验。
+
+### 有效负责人通知接收人查询（TESTED，独立 AI 评审通过，待 B/C 人工评审）
+
+A 提供的真实 MySQL 全量验收为 214/214 通过，31.949 秒，含 125 项普通测试和 89 项真实 MySQL 测试，0 失败、0 错误、0 跳过。Bandit 扫描 4444 行，High=0、Medium=0、Low=1，唯一告警为既有 `accounts/tests.py:72` 的 B105 测试口令，0 跳过文件、0 抑制行。独立 AI 评审结论为 P0=0、P1=0、P2=0、P3=1；唯一 P3 为本节及 PROGRESS.md 验收状态未同步，本次已补录并整改。实际通知 workflow 的并发及业务、成功审计、必要通知原子性联调仍待完成，查询验收不替代该项验证。详见 [工程验收记录](PROGRESS.md#m2-org-公共接口补充有效负责人通知接收人查询)。
+
+- 供 QUAL、RES、USAGE、FAULT、LEAVE 及 ORG 的内部通知 workflow 复用。仅包含 `ACTIVE` 实验室内 `ACTIVE` / `LEADER` 成员关系且当前启用的 `BUSINESS` 账号，排除禁用账号、异常 `ADMIN`、普通成员、历史 `ENDED` 关系及其他实验室负责人；临时登录锁定不影响结果。返回 User 主键，不是 LabMembership 主键。
+- 与 `get_effective_leader_count` 共用 `_effective_lab_leaders` 内部 QuerySet 辅助函数，不改变正式数、有效数及单负责人例外语义。不增加不同于既有选择器的 ID 校验规则；数据库异常原样传播，不转换为空列表。
+- 查询不缓存、不写入、不自行取得行锁、不发送通知；不提供新的 HTTP 入口，不等同于调用者身份认证或对象级授权。返回结果本身不保证后续写操作期间身份不变。
+- 通知 workflow 须在公共 `business_transaction` 内确定实际接收人范围，遵循全局锁 → 必要 User（含操作者及接收人，按主键升序）→ 其他必要记录的既定锁顺序；锁后重新查询确认接收人集合，并完成适用的 Session、账号、范围、角色、对象及业务校验，再将业务、成功审计及必要通知原子提交。调用方不得直接将事务外查询结果视为最终接收人集合。
+- BR-USAGE-18 的特殊规则由具体 workflow 处理：使用者同时为当地负责人时，从负责人通知批次排除该使用者，向其使用本人模板。本公共查询不实现事件特定过滤。
 
 正常退出/移除前查 C 实际占用；角色变化、实验室解散与重新加入走协调层，历史查询专用 selector，ADMIN 不能建立成员关系。
 
@@ -154,6 +193,12 @@ ORG 使用平台 `OperationContext`。为 NOTICE 从平台上下文派生事件�
 | `get_equipment_policy(equipment_id)` | PolicySnapshot | lab_id、category_id、requires_qualification、approval_mode、policy_version（设备/类别）、training_version；当前读取、不可用于陈旧授权 |
 | `require_qualification_for_interval(*, membership_id, equipment_id, start_at, end_at, now)` | None | 同 lab、当前有效成员、资格覆盖完整原预约区间且当前有效、培训版本匹配；不要求资格时仍须其他校验 |
 | `is_qualification_requirement_satisfied(*, membership_id, equipment_id, now)` | bool | 当前时刻是否满足资格要求；无要求可 true，失效不恢复；旧名 has_current_qualification 不再作为公共名 |
+
+EQUIP 的三个只读接口位于 `equipment.selectors`。调用 `get_equipment_in_lab` 前须核验实验室访问权限。调用 `require_booking_open` 和 `get_equipment_policy` 前须从已授权范围或已核验的业务对象绑定真实设备 ID。
+
+- 在调用方已验证相应历史权限的场景，`get_equipment_in_lab` 可返回归档设备或归档实验室下的设备供内部处理。历史页面按各业务快照及权限规则展示。`get_equipment_policy` 可读取这些设备的当前配置，不授予操作权限，`policy_version` 固定为 `(设备策略版本, 类别策略版本)`。
+- `require_booking_open` 对归档实验室抛出 `ResourceNotFound`；在有效实验室中对归档、其他非可用或未开放预约的设备抛出 `StateConflict`。三个接口对不存在的设备或设备与类别归属不一致均抛出 `ResourceNotFound`，范围查询对非指定实验室设备也返回同样异常。
+- 关键写流程在持锁并重验身份后重新查询设备及策略。预约开放检查只判断实验室和设备的开放状态。
 
 开始使用必须校验完整预约区间及当前资格；实际继续使用的动态检查按当前要求和真实时间，已经终止不恢复。策略申请须校验申请人与审批人的当前权限及所有相关版本，不因重新获得权限复活。重新授予允许缩短，锁内重新评估未执行预约和当前使用。
 
@@ -245,7 +290,10 @@ C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其�
 
 ## 8 audit（B）
 
-`record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；ctx 为已验证 OperationContext 或仅限未认证登录失败/拒绝的 AnonymousAuditContext。匿名上下文固定 actor=None、ANONYMOUS、PLATFORM、lab=None，不允许 SUCCESS 或业务写入；候选账号仅能作为受控 target，不作为 actor。每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。成功事件同事务；已证实的失败在外层事务结束后独立尽力写入，不递归。读取范围按当前账号/成员授权。
+`record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog | None`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；ctx 为已验证 OperationContext 或仅限未认证登录失败/拒绝的 AnonymousAuditContext。匿名上下文固定 actor=None、ANONYMOUS、PLATFORM、lab=None，不允许 SUCCESS 或业务写入；候选账号仅能作为受控 target，不作为 actor。每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。读取范围按当前账号/成员授权。
+
+- `SUCCESS` 必须在调用方事务中写入，成功返回 `AuditLog`，写入异常向调用方传播。
+- `DENIED` 和 `FAILED` 在业务事务结束后独立尽力写入，成功返回 `AuditLog`，数据库异常时返回 `None`，不递归审计。
 
 `DeniedAuditContext(actor_id, actor_role, scope, lab_id, now, request_id, source_ip)` 仅由受信认证及授权入口按拒绝时已核实的事实构造，用于受保护请求未取得完整 OperationContext 的情形。actor_id、lab_id 可空，时间、请求标识和经可信代理校验的适用来源 IP 由服务端提供。
 
