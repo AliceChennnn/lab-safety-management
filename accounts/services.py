@@ -1,8 +1,6 @@
-import logging
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from re import fullmatch
 
 from django.contrib.auth import password_validation
 from django.contrib.auth.hashers import check_password, make_password
@@ -16,13 +14,12 @@ from django.views.decorators.debug import sensitive_variables
 from audit.services import Action, Result, record_denial, record_event
 from common.context import AnonymousAuditContext, DeniedAuditContext, OperationContext, RequestContext
 from common.enums import ActorRole, Scope
-from common.exceptions import AuthRequired, CommitOutcomeUnknown, InvalidInput, ServiceUnavailable, StateConflict
+from common.exceptions import AuthRequired, InvalidInput, ServiceUnavailable, StateConflict
+from common.transactions import observed_outer_transaction
 
 from .forms import BusinessRegistrationForm
 from .models import User
 from .permissions import SESSION_IDLE, _session_for_key, _session_owner, _validate_session
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -39,33 +36,13 @@ class LoginResult:
 
 @contextmanager
 def _account_transaction(request_id):
-    """Own the commit boundary for an account-only write."""
-    if connection.in_atomic_block:
-        raise TransactionManagementError("Account writes require an outermost transaction.")
+    """Use common commit observation while keeping account-only locking."""
     try:
-        autocommit = connection.get_autocommit()
+        with observed_outer_transaction(request_id=request_id) as receipt:
+            yield receipt
+    except TransactionManagementError:
+        raise
     except Error:
-        raise ServiceUnavailable() from None
-    if not autocommit:
-        raise TransactionManagementError("Account writes require autocommit on entry.")
-
-    reached_commit = False
-    try:
-        with transaction.atomic(durable=True):
-            yield
-            if connection.needs_rollback:
-                raise ServiceUnavailable()
-            reached_commit = True
-    except Error:
-        if reached_commit:
-            # An error at commit or connection cleanup cannot establish rollback.
-            with suppress(Error):
-                connection.close()
-            if isinstance(request_id, str) and fullmatch(r"[A-Za-z0-9_-]{1,64}", request_id):
-                logger.error("COMMIT_OUTCOME_UNKNOWN request_id=%s", request_id)
-            else:
-                logger.error("COMMIT_OUTCOME_UNKNOWN")
-            raise CommitOutcomeUnknown() from None
         raise ServiceUnavailable() from None
 
 

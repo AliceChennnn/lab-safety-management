@@ -150,23 +150,15 @@ class ManagementCommandTests(SimpleTestCase):
 
 
 class AccountTransactionTests(SimpleTestCase):
-    @patch("accounts.services.connection")
-    @patch("accounts.services.transaction.atomic")
-    def test_commit_failure_is_unknown_and_discards_the_connection(self, atomic, connection):
-        connection.in_atomic_block = connection.needs_rollback = False
-        connection.get_autocommit.return_value = True
-        atomic.return_value.__exit__.side_effect = InterfaceError()
-        with self.assertLogs("accounts.services", "ERROR") as logs:
-            with self.assertRaises(CommitOutcomeUnknown), _account_transaction("req-1"):
-                pass
-        self.assertIn("COMMIT_OUTCOME_UNKNOWN request_id=req-1", logs.output[0])
-        connection.close.assert_called_once_with()
+    @patch("accounts.services.observed_outer_transaction")
+    def test_commit_failure_is_unknown_and_discards_the_connection(self, atomic):
+        atomic.return_value.__enter__.side_effect = CommitOutcomeUnknown()
+        with self.assertRaises(CommitOutcomeUnknown), _account_transaction("req-1"):
+            pass
+        atomic.assert_called_once_with(request_id="req-1")
 
-    @patch("accounts.services.connection")
-    @patch("accounts.services.transaction.atomic", return_value=MagicMock())
-    def test_body_failure_is_reported_separately_from_unknown_commit(self, atomic, connection):
-        connection.in_atomic_block = connection.needs_rollback = False
-        connection.get_autocommit.return_value = True
+    @patch("accounts.services.observed_outer_transaction", return_value=MagicMock())
+    def test_body_failure_is_reported_separately_from_unknown_commit(self, atomic):
         with self.assertRaises(ServiceUnavailable), _account_transaction("req-1"):
             raise DatabaseError()
 
@@ -202,7 +194,7 @@ class SessionMiddlewareTests(SimpleTestCase):
                 elif replacement is not None:
                     self.assertEqual(response.cookies["sessionid"].value, replacement)
                 else:
-                    self.assertEqual(response.cookies["sessionid"]["max-age"], 0)
+                    self.assertNotIn("sessionid", response.cookies)
 
 
 class AuthenticationEndpointTests(SimpleTestCase):
@@ -250,18 +242,18 @@ class AuthenticationEndpointTests(SimpleTestCase):
         self.client.cookies["sessionid"] = "a" * 32
         response = self.client.post("/logout/")
         self.assertRedirects(response, "/platform/login/", fetch_redirect_response=False)
-        self.assertEqual(response.cookies["sessionid"]["max-age"], 0)
+        self.assertNotIn("sessionid", response.cookies)
         self.assertEqual(logout.call_args.args[0].actor_id, 5)
 
     @patch("accounts.views.record_denial")
     @patch("accounts.middleware._session_for_key", return_value=None)
-    def test_confirmed_missing_session_expires_cookie(self, session, audit):
+    def test_confirmed_missing_session_does_not_delete_concurrent_login_cookie(self, session, audit):
         for value in ("a" * 32, ""):
             with self.subTest(value=value):
                 self.client.cookies["sessionid"] = value
                 response = self.client.get("/")
                 self.assertRedirects(response, "/login/", fetch_redirect_response=False)
-                self.assertEqual(response.cookies["sessionid"]["max-age"], 0)
+                self.assertNotIn("sessionid", response.cookies)
 
     @patch("accounts.middleware._session_for_key", side_effect=DatabaseError)
     def test_session_database_failure_preserves_cookie(self, session):
@@ -269,3 +261,24 @@ class AuthenticationEndpointTests(SimpleTestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("sessionid", response.cookies)
+
+    @patch("accounts.views.authenticate_login", return_value=LoginResult(session_key="b" * 32))
+    @patch("accounts.views.record_denial")
+    @patch("accounts.middleware._request_user", return_value=AnonymousUser())
+    def test_late_invalid_response_keeps_the_browser_new_login(self, user, audit, login):
+        stale = self.client.get("/", HTTP_COOKIE="sessionid=" + "a" * 32)
+        logged_in = self.client.post("/login/", self.credentials)
+        self.assertEqual(logged_in.cookies["sessionid"].value, "b" * 32)
+        self.client.cookies.update(stale.cookies)
+        self.assertEqual(self.client.cookies["sessionid"].value, "b" * 32)
+
+    @patch("accounts.views.authenticate_login", return_value=LoginResult(session_key="b" * 32))
+    @patch("accounts.views.logout_current")
+    @patch("accounts.middleware._request_user")
+    def test_late_logout_response_keeps_the_browser_new_login(self, user, logout, login):
+        user.return_value = User(pk=5)
+        self.client.cookies["sessionid"] = "a" * 32
+        logged_out = self.client.post("/logout/")
+        self.client.post("/login/", self.credentials)
+        self.client.cookies.update(logged_out.cookies)
+        self.assertEqual(self.client.cookies["sessionid"].value, "b" * 32)

@@ -15,7 +15,7 @@ from common.enums import ActorRole, Scope
 from common.exceptions import AuthRequired, BusinessError, InvalidInput, ServiceUnavailable, StateConflict
 
 from .forms import BusinessRegistrationForm
-from .middleware import clear_session_cookie, request_context, request_metadata
+from .middleware import request_context, request_metadata
 from .models import User
 from .services import authenticate_login, change_password, logout_current, refresh_session, register_business
 
@@ -50,8 +50,6 @@ def _unavailable(request, error):
 
 def _require_login(request):
     metadata = request_metadata(request)
-    if metadata.previous_session_key is not None:
-        request.auth_session_invalid = True
     ctx = DeniedAuditContext(None, ActorRole.ANONYMOUS, Scope.PLATFORM, None, timezone.now(),
                              metadata.request_id, metadata.source_ip)
     record_denial(ctx=ctx, action=Action.PROTECTED_ACCESS, result=Result.DENIED,
@@ -61,7 +59,7 @@ def _require_login(request):
 
 def _return_to_login(request):
     entry = "accounts:platform_login" if request.user.account_type == User.AccountType.ADMIN else "accounts:login"
-    return clear_session_cookie(redirect(entry))
+    return redirect(entry)
 
 
 @never_cache

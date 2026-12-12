@@ -15,20 +15,28 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 
 | 函数候选 | 返回 | 约束 |
 |---|---|---|
-| `business_transaction(*, lab_ids: Iterable[int]=())` | context manager | 最外层 atomic，获取 SystemWriteLock id=1；缺失拒绝；参数为未来优化预留，不承诺实际分锁 |
-| `lock_users(*, user_ids: Iterable[int])` | `dict[int, User]` | 公共锁后升序锁定；认证单独流程可不取公共锁，但不得反向获取 |
+| `observed_outer_transaction(*, request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 同步 Django/MySQL 默认库。要求 autocommit 开启，独占最外层 `atomic(durable=True)`，从进入检查到退出回调均拒绝两个受管入口重入。不查询或取得 `SystemWriteLock`，由调用方取得自身需要的行锁。 |
+| `business_transaction(*, lab_ids: Iterable[int] = (), request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 包装共享入口，在事务内获取 `SystemWriteLock(pk=1)`。锁记录缺失时抛出 `ServiceUnavailable`，不自动补种。`lab_ids` 为未来优化预留。 |
+| `lock_users(*, user_ids: Iterable[int])` | `dict[int, User]` | 仅限持有当前连接全局业务锁的事务，按 User 主键升序加锁。 |
+| `business_savepoint()` | context manager | 仅限持有当前连接全局业务锁的事务。预期业务拒绝须先退出保存点、完成回滚，再由外层捕获。 |
 | `prepare_operation_context(request_ctx, *, scope, lab_id=None, user_ids=())` | OperationContext | 由 workflow 协调 B 的认证及 A 的权限；先确定并锁全部必要账号；取得必要 Session 等记录锁后取时，重验会话、账号及范围，成功才构造 |
 | `system_context(*, now, scope, lab_id=None, event_key)` | OperationContext | 仅内部定时/到期事件，真实系统角色 |
 
-外层退出时由 common 判定以下事务结果，workflow 据此形成响应。这三种结果仅描述本次数据库事务，不存入业务状态字段。
+业务权限在全局锁取得后授予，在外层 `atomic` 退出前撤销。独立 AUTH 事务使用共享入口，按 User → Session 的顺序取锁，不能调用 `lock_users` 或 `business_savepoint`。回调中新开的普通事务也不能取得原事务的业务权限。必要业务写入、成功审计和必要通知须在事务体内完成。提交后回调及其异常不得携带可能被 Django 记录的敏感数据。
+
+两个入口在事务体和 `on_commit` 回调期间的 `receipt.outcome` 均为 `None`，退出时才发布最终值。进入失败时，调用方可能未取得回执。结果仅描述本次数据库事务，不存入业务状态字段。
 
 | 结果 | 判定与响应 |
 |---|---|
-| `COMMITTED` | 收到提交确认，或以唯一对应本次操作的持久化证据确认已提交。按实际分支返回业务结果，包括用户操作被拒绝、仅独立到期事件提交的情形。 |
-| `ROLLED_BACK` | 有依据确认未提交或已整体回滚。报告相应失败，到期事实可由后续调度或合法写请求重新处理。 |
-| `UNKNOWN` | 提交回执丢失等原因使结果无法确认。丢弃该连接，返回 HTTP 503 / `COMMIT_OUTCOME_UNKNOWN`，提示“操作结果暂时无法确认，请先查询当前状态，不要重复提交”。不自动重放请求。 |
+| `COMMITTED` | 原事务的 `commit()` 正常返回。按实际业务结果响应，包括用户操作被拒绝而独立到期事件提交的情形。提交确认后，恢复 autocommit 传播的普通异常，或传播出 Django 的普通回调异常，包装为 `PostCommitError`。若 `on_commit(robust=True)` 的普通回调异常由 Django 捕获，外层可正常返回 `COMMITTED`。提交后的 `KeyboardInterrupt`、`SystemExit` 原样传播。 |
+| `ROLLED_BACK` | 确认未提交或已整体回滚。保留原有业务拒绝及数据库异常传播规则。rollback-only 即使未抛出事务体异常也会报告失败。到期事实可由后续调度或合法写请求重新处理。 |
+| `UNKNOWN` | 已尝试提交但无法确认结果。丢弃该连接并抛出 `CommitOutcomeUnknown`。HTTP 返回 503 / `COMMIT_OUTCOME_UNKNOWN`，提示“操作结果暂时无法确认，请先查询当前状态，不要重复提交”。不得自动重放请求。 |
 
-结果未知时，安全 Application Log 只记该错误码、服务端 request_id 等允许的运行信息，禁止写入凭据或虚构业务成功、失败或回滚审计。具备核实条件时，先通过新连接按当前权限查询，用已有业务记录、稳定事件标识或成功审计唯一关联原操作。未命中、无权读取或关联不唯一时保持 UNKNOWN。重验条件通过也不能证明先前未提交。
+结果未知时，安全 Application Log 尽力记录该错误码和通过格式校验的服务端 `request_id`。日志处理器的普通异常不改变结果，`KeyboardInterrupt` 等控制流异常仍传播。禁止写入凭据或虚构业务成功、失败或回滚审计。具备核实条件时，先通过新连接按当前权限查询，用已有业务记录、稳定事件标识或成功审计唯一关联原操作。未命中、无权读取或关联不唯一时保持 UNKNOWN。重验条件通过也不能证明先前未提交。
+
+AUTH 薄层由 B 接入，只有确认本次未提交的基础设施故障才映射为 `ServiceUnavailable`。薄层须透传 `CommitOutcomeUnknown` 和 `PostCommitError`，保留重入等事务管理错误的独立语义。
+
+退出观察绑定本次外层事务的原始物理连接，方法在 Django 可能重连或进入回调前恢复。重连后 `connection_created` 中的独立提交不会改变原回执。预检初始化失败时丢弃该连接，保留原异常。升级 Django 时须核对 `atomic` 退出、autocommit 恢复、连接信号和回调顺序，并复跑相应回归。
 
 共同枚举和 reason_code 由 owner 协调，不在多个模块复制；event_key 稳定且区分独立事件发生次数。
 
@@ -53,6 +61,12 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 
 业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
 
+AUTH 的独立写入口使用 `observed_outer_transaction`，只将已确认未提交的数据库错误映射为 `ServiceUnavailable`，透传 `CommitOutcomeUnknown`、`PostCommitError` 及事务管理错误。提交后异常不补写失败审计，登录成功响应只在入口正常返回后发出。
+
+Session Cookie 仅在成功登录时设置新值。失效重定向、退出和改密依赖服务端撤销，不在旧响应中发送同名 Cookie 删除指令，防止迟到响应清除并发登录的新 Cookie。浏览器可能暂留已失效的会话标识，后续请求仍须查询数据库并重验；下一次成功登录覆盖它。并发两个成功登录响应仍按浏览器收到的先后顺序选用其中一个有效会话。
+
+A 于 2026-12-12 确认上述 Cookie 决议。自定义认证中间件的响应阶段不保存 Session，也不设置或删除 Session Cookie；其他响应入口遵循相同约定。注销删除当前服务端 Session，改密删除当前 Session 并递增账号会话版本，失效请求只拒绝授权。旧标识不能恢复已删除的会话，也不能绕过当前账号状态、版本和空闲期限校验。响应乱序回归分别覆盖旧失效响应、旧注销响应在新登录响应后到达的情况。
+
 ## 4 org（A）
 
 A2 已实现前三项权限接口和两项计数接口。A 确认按 [独立账号开发决议](business-rules.md#账号权限开发决议2026-12-11) 推进，并提出以下接口细化，待 B/C 人工确认。
@@ -64,12 +78,23 @@ A2 已实现前三项权限接口和两项计数接口。A 确认按 [独立账�
 | `org.permissions.require_lab_leader(user_id: int, lab_id: int)` | LabMembership | 复用成员校验，再检查当地 `LEADER` 角色。已确认有效当地成员但缺少该角色时抛出 `AccessDenied`。 |
 | `org.selectors.get_formal_leader_count(lab_id: int)` | int | 统计指定实验室的 `ACTIVE` / `LEADER` 成员记录，包含禁用账号的正式负责人记录。临时登录锁定不影响结果。 |
 | `org.selectors.get_effective_leader_count(lab_id: int)` | int | 在正式身份基础上要求账号启用、类型为 `BUSINESS` 且实验室为 `ACTIVE`。临时登录锁定不影响结果。 |
+| `org.selectors.get_effective_leader_user_ids(lab_id: int)` | list[int] | 与有效负责人数共享筛选逻辑，返回按 User 主键升序排列的已求值列表；缺失、归档或无有效负责人返回 `[]`。 |
 | `org.permissions.require_cross_approval(*, lab_id: int, reviewer_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: ReviewAction)` | None | A3 人工授权。由另一位当前有效的当地负责人办理，成功正常返回，自批抛出 `AccessDenied`。 |
 | `org.permissions.is_sole_leader_exception_applicable(*, lab_id: int, actor_user_id: int, beneficiary_membership_id: int \| None = None, requester_user_id: int \| None = None, action: SoleLeaderAction)` | bool | A3 新提交或直接执行。操作者具有当前当地负责人资格、与业务主体为同一人，且正式数与有效数均为 1 时返回 `True`。 |
 
 A2 接口为内部只读查询，读取数据库当前状态，数据库异常向调用方传播。关键写操作由调用者在公共事务中持必要行锁重验当前 Session 和账号，再重新执行适用的范围、角色、对象及业务条件校验，并重新读取所需计数。
 
 实验室缺失时两种计数均可返回 `0`。归档实验室的有效数为 `0`，残留 `ACTIVE` / `LEADER` 记录仍按正式计数口径统计，且不授予任何业务权限。异常 `ADMIN` 成员关系同样不授予权限，暂保留其 `ACTIVE` / `LEADER` 记录的正式计数，防止异常数据导致正式数被低估。两个计数仅供内部业务条件判断，授权须通过相应范围、账号及角色校验。
+
+### 有效负责人通知接收人查询（TESTED，独立 AI 评审通过，待 B/C 人工评审）
+
+A 提供的真实 MySQL 全量验收为 214/214 通过，31.949 秒，含 125 项普通测试和 89 项真实 MySQL 测试，0 失败、0 错误、0 跳过。Bandit 扫描 4444 行，High=0、Medium=0、Low=1，唯一告警为既有 `accounts/tests.py:72` 的 B105 测试口令，0 跳过文件、0 抑制行。独立 AI 评审结论为 P0=0、P1=0、P2=0、P3=1；唯一 P3 为本节及 PROGRESS.md 验收状态未同步，本次已补录并整改。实际通知 workflow 的并发及业务、成功审计、必要通知原子性联调仍待完成，查询验收不替代该项验证。详见 [工程验收记录](PROGRESS.md#m2-org-公共接口补充有效负责人通知接收人查询)。
+
+- 供 QUAL、RES、USAGE、FAULT、LEAVE 及 ORG 的内部通知 workflow 复用。仅包含 `ACTIVE` 实验室内 `ACTIVE` / `LEADER` 成员关系且当前启用的 `BUSINESS` 账号，排除禁用账号、异常 `ADMIN`、普通成员、历史 `ENDED` 关系及其他实验室负责人；临时登录锁定不影响结果。返回 User 主键，不是 LabMembership 主键。
+- 与 `get_effective_leader_count` 共用 `_effective_lab_leaders` 内部 QuerySet 辅助函数，不改变正式数、有效数及单负责人例外语义。不增加不同于既有选择器的 ID 校验规则；数据库异常原样传播，不转换为空列表。
+- 查询不缓存、不写入、不自行取得行锁、不发送通知；不提供新的 HTTP 入口，不等同于调用者身份认证或对象级授权。返回结果本身不保证后续写操作期间身份不变。
+- 通知 workflow 须在公共 `business_transaction` 内确定实际接收人范围，遵循全局锁 → 必要 User（含操作者及接收人，按主键升序）→ 其他必要记录的既定锁顺序；锁后重新查询确认接收人集合，并完成适用的 Session、账号、范围、角色、对象及业务校验，再将业务、成功审计及必要通知原子提交。调用方不得直接将事务外查询结果视为最终接收人集合。
+- BR-USAGE-18 的特殊规则由具体 workflow 处理：使用者同时为当地负责人时，从负责人通知批次排除该使用者，向其使用本人模板。本公共查询不实现事件特定过滤。
 
 正常退出/移除前查 C 实际占用；角色变化、实验室解散与重新加入走协调层，历史查询专用 selector，ADMIN 不能建立成员关系。
 
@@ -107,6 +132,12 @@ A2 接口为内部只读查询，读取数据库当前状态，数据库异常�
 | `require_qualification_for_interval(*, membership_id, equipment_id, start_at, end_at, now)` | None | 同 lab、当前有效成员、资格覆盖完整原预约区间且当前有效、培训版本匹配；不要求资格时仍须其他校验 |
 | `is_qualification_requirement_satisfied(*, membership_id, equipment_id, now)` | bool | 当前时刻是否满足资格要求；无要求可 true，失效不恢复；旧名 has_current_qualification 不再作为公共名 |
 
+EQUIP 的三个只读接口位于 `equipment.selectors`。调用 `get_equipment_in_lab` 前须核验实验室访问权限。调用 `require_booking_open` 和 `get_equipment_policy` 前须从已授权范围或已核验的业务对象绑定真实设备 ID。
+
+- 在调用方已验证相应历史权限的场景，`get_equipment_in_lab` 可返回归档设备或归档实验室下的设备供内部处理。历史页面按各业务快照及权限规则展示。`get_equipment_policy` 可读取这些设备的当前配置，不授予操作权限，`policy_version` 固定为 `(设备策略版本, 类别策略版本)`。
+- `require_booking_open` 对归档实验室抛出 `ResourceNotFound`；在有效实验室中对归档、其他非可用或未开放预约的设备抛出 `StateConflict`。三个接口对不存在的设备或设备与类别归属不一致均抛出 `ResourceNotFound`，范围查询对非指定实验室设备也返回同样异常。
+- 关键写流程在持锁并重验身份后重新查询设备及策略。预约开放检查只判断实验室和设备的开放状态。
+
 开始使用必须校验完整预约区间及当前资格；实际继续使用的动态检查按当前要求和真实时间，已经终止不恢复。策略申请须校验申请人与审批人的当前权限及所有相关版本，不因重新获得权限复活。重新授予允许缩短，锁内重新评估未执行预约和当前使用。
 
 ## 6 leave / notice（A）
@@ -120,6 +151,56 @@ A2 接口为内部只读查询，读取数据库当前状态，数据库异常�
 | `get_unread_count(user_id)` | int | 内部查询，页面从当前认证用户推导 ID |
 
 提前结束请假保留原始时间和实际有效截止，未执行旧预约不恢复；请假审批 workflow 使用 C 实际使用冲突检查及预约取消服务。
+
+### A5 LEAVE 实施细化（待全组核对）
+
+| `leave.selectors` 内部函数 | 用途 |
+|---|---|
+| `has_approved_leave_conflict(*, membership_id: int, start_at: datetime, end_at: datetime, now: datetime) -> bool` | 预约提交、批准、开始使用时检查同一成员关系的有效 `APPROVED` 请假。已批准的未来请假参与，限制区间为 `[start_at, effective_end_at)`。 |
+| `has_leave_request_conflict(*, membership_id: int, start_at: datetime, end_at: datetime, now: datetime, exclude_request_id: int \| None = None) -> bool` | A 提出的请假提交和审批查重接口。有效批准使用同一口径，`PENDING` 仅在其 `start_at > now` 时以原区间参与。审批时可传入锁内核验的当前申请主键以排除自身。 |
+
+- 两个查询只按具体 `membership_id` 匹配，终态均已解除限制。目标区间取从 `now` 起的剩余部分 `[max(start_at, now), end_at)`，`end_at <= now` 返回 `False`。开始使用时传入原预约区间，即使原开始早于 `now`，仍检查剩余区间。请假与目标相邻时无冲突，已批准请假在 `effective_end_at == now` 时已失效。比较以绝对时刻为准。
+- 两个查询接受正的有符号 BIGINT ID 和带时区的时间，要求目标 `end_at > start_at`。非法输入抛出 `InvalidInput`，数据库异常原样传播。分钟对齐、提交时间限制及写入状态校验由后续请假服务执行。
+- 关键业务调用者依第 1、2 节持公共锁及必要行锁，重验 Session、当前账号、实验室、成员和对象，传入锁后取得的 `now`。C 从已核验的提交成员关系或真实预约取得 `membership_id`。请假审批方从真实申请取得成员关系及排除 ID。两项 ID 都由可信服务端绑定。两个查询均为只读，权限、到期状态变更、审计和通知由相应的调用路径负责。
+- `LeaveRequest` 保留原始区间和实际有效截止。新建时由写服务将 `effective_end_at` 显式设为 `end_at`。数据库要求 `end_at > start_at` 和 `effective_end_at <= end_at`，并要求待审、批准记录的有效截止晚于原开始。数据库接受有效截止等于或早于原开始的终态历史记录。生效前取消和终止时 `effective_end_at` 与 `terminated_at` 的具体赋值仍待写流程评审。原区间保留、状态转换、文本校验及同成员有效申请不重叠由写服务负责，查重和写入须在同一公共锁事务内完成。
+- 后续 LEAVE workflow 先用 C 的实际使用检查，存在适用冲突时拒绝批准。批准、取消全部重叠的未执行预约、成功审计和必要通知须原子提交。实际占用保留至确认实际停止。B 的禁用 workflow 取消待审请假并保留已批准请假有效期。退出、移除、解散流程终止相关未完成请假。解除限制后，已取消的预约保持取消。
+
+### A4 NOTICE 实施细化（待人工确认）
+
+- 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 的 27 种固定纯文本模板只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。
+- 下表的“当事人”指 workflow 从真实业务对象确定的申请人、受益人、报告人或受影响用户。NOTICE 验证当事人为存在的 BUSINESS 账号，允许保存合法的历史或失权结果。当前负责人及成员校验复用 ORG 权限接口。创建与加入事件另查真实申请的状态、范围和适用的申请人绑定。创建成功使用新实验室范围，批准前的申请和拒绝结果使用平台范围。
+
+| `event_type` | 新写入接收人 | 范围 | `target_type` |
+| --- | --- | --- | --- |
+| `LAB_CREATION_SUBMITTED` | 有效平台管理员 | PLATFORM | `LAB_CREATION_REQUEST` |
+| `LAB_CREATION_APPROVED` | 创建申请人 | LAB（申请实际创建的实验室） | `LAB_CREATION_REQUEST` |
+| `LAB_CREATION_REJECTED` | 创建申请人 | PLATFORM | `LAB_CREATION_REQUEST` |
+| `LAB_JOIN_SUBMITTED` | 有效当地负责人 | LAB | `LAB_JOIN_REQUEST` |
+| `LAB_JOIN_APPROVED`、`LAB_JOIN_REJECTED` | 加入申请人 | LAB | `LAB_JOIN_REQUEST` |
+| `QUALIFICATION_SUBMITTED` | 有效当地负责人 | LAB | `QUALIFICATION_REQUEST` |
+| `QUALIFICATION_APPROVED`、`QUALIFICATION_REJECTED` | 资格申请人 | LAB | `QUALIFICATION_REQUEST` |
+| `QUALIFICATION_GRANTED` | 当前有效当地成员中的受益人 | LAB | `QUALIFICATION` |
+| `QUALIFICATION_REVOKED`、`QUALIFICATION_EXPIRED`、`QUALIFICATION_INVALIDATED` | 资格当事人 | LAB | `QUALIFICATION` |
+| `MANUAL_RESERVATION_SUBMITTED` | 有效当地负责人 | LAB | `RESERVATION` |
+| `MANUAL_RESERVATION_APPROVED`、`MANUAL_RESERVATION_REJECTED`、`RESERVATION_CANCELLED`（被动取消）、`RESERVATION_EXPIRED` | 预约当事人 | LAB | `RESERVATION` |
+| `RESERVATION_CANCELLED_BY_FAULT`（确认故障导致实际取消） | 受影响预约的预约者 | LAB | `RESERVATION` |
+| `LEAVE_SUBMITTED` | 有效当地负责人 | LAB | `LEAVE_REQUEST` |
+| `LEAVE_APPROVED`、`LEAVE_REJECTED`、`LEAVE_EXPIRED` | 请假申请人 | LAB | `LEAVE_REQUEST` |
+| `FAULT_SUSPECTED`（首次报告） | 有效当地负责人 | LAB | `FAULT_REPORT` |
+| `FAULT_DISMISSED`（确认未发现故障） | 报告人及受影响用户 | LAB | `FAULT_REPORT` |
+| `USAGE_ANOMALY_USER` | 实际使用者 | LAB | `USAGE_RECORD` |
+| `USAGE_ANOMALY_LEADER` | 有效当地负责人 | LAB | `USAGE_RECORD` |
+
+- 数据库保证外键、`(recipient, event_key)` 唯一，以及目标字段同时为空或同时有效填值（非空类型和大于零的 ID）。服务另校验事件与目标类型的组合、ID 范围、固定文本长度及验证能力范围内的业务绑定。B/C 的 QUAL、RES、USAGE、FAULT 和 A 的 LEAVE workflow 须在锁内核对真实对象、状态、归属实验室和接收人。
+- 依据 BR-FAULT-25，C 的确认故障 workflow 仅在确认故障实际导致预约取消时使用 `RESERVATION_CANCELLED_BY_FAULT`，绑定受影响预约和预约者。首次疑似故障报告按 `FAULT_SUSPECTED` 通知当地负责人。通用被动取消事件 `RESERVATION_CANCELLED` 保留，故障确认的实验室公告独立实现。
+- 依据 BR-USAGE-18，两种使用异常模板均要求确认实际安全停止后，由有权人员完成结束登记。仍有权限的使用者可按规则自行登记，使用者失权后由有权负责人办理。实际占用按实际安全停止与结束登记流程释放。若实际使用者同时是当地负责人，同一异常对该用户使用本人模板，负责人批次排除该用户。
+- `event_key` 由可信调用方按 `实体类型:实体ID:发生版本或次数:用途` 生成，最长 191 字符。类型和用途以小写 ASCII 字母开头，只使用小写 ASCII 字母、数字及下划线。两个数字段为无前导零的正十进制数。示例 `reservation:42:2:expired`。服务拒绝大小写、空白等形式变体的非规范输入，调用方为同一业务事件保留同一键并复用已批准的实体及用途命名。批量结果按接收人首次出现顺序返回。
+- workflow 持有外层 `business_transaction` 的公共写锁，按顺序获取必要账号及其他行锁，完成身份与对象授权后构造 `OperationContext`。实验室范围和生成时间分别使用 `ctx.lab_id` 与 `ctx.now`。NOTICE 使用公开的 `business_savepoint()` 校验公共写事务并保护整个批次。数据库异常和 `NotificationContractError`（含冲突）须传出外层事务，使业务变更及必要写入共同回滚。调用方只捕获已约定的 `ExpectedBusinessError`。成功审计由对应 workflow 在同一事务协调。
+
+#### 历史通知重放（A 提议，待 B/C 人工确认）
+
+- 可信 workflow 须先完成当前操作授权。对已存在的同接收人、同事件键通知，NOTICE 比较事件类型、实验室范围、目标、标题及正文。语义一致时返回原记录作为内部去重回执，保留其创建时间、已读状态和内容。禁用、免职、退出或原申请状态变化后，仍可对历史同语义事件取得该回执。用户读取通知、访问目标及重新执行业务均须各自完成当前授权和校验。
+- 新增接收人须通过当前事件的接收资格及对象范围校验。批次混合已有与新增通知时，任一新增校验失败即整批失败，已有通知保持原值。任何语义冲突均抛出 `NotificationEventConflict`，包括固定模板更新导致旧键对应的标题或正文发生变化。
 
 ## 7 reservation / usage / fault（C）
 

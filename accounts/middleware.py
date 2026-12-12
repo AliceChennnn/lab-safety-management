@@ -27,12 +27,6 @@ def request_context(request):
                           metadata.request_id, metadata.source_ip)
 
 
-def clear_session_cookie(response):
-    response.delete_cookie(settings.SESSION_COOKIE_NAME, path=settings.SESSION_COOKIE_PATH,
-                           domain=settings.SESSION_COOKIE_DOMAIN, samesite="Lax")
-    return response
-
-
 def _request_user(metadata):
     user_id = _session_owner(_session_for_key(metadata.previous_session_key))
     if user_id is None:
@@ -59,18 +53,9 @@ class AuthenticationSessionMiddleware:
         key = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
         metadata = LoginRequest(uuid4().hex, source_ip, key)
         request.auth_metadata = metadata
-        request.auth_session_invalid = False
         request.session = SessionStore(session_key=key)
-
-        def current_user():
-            user = _request_user(metadata)
-            request.auth_session_invalid = key is not None and not user.is_authenticated
-            return user
-
-        request.user = SimpleLazyObject(current_user)
+        request.user = SimpleLazyObject(lambda: _request_user(metadata))
         response = self.get_response(request)
-        if (request.auth_session_invalid and response.status_code < 500
-                and settings.SESSION_COOKIE_NAME not in response.cookies):
-            clear_session_cookie(response)
+        # A late response must not delete the cookie from a concurrent new login.
         patch_vary_headers(response, ("Cookie",))
         return response
