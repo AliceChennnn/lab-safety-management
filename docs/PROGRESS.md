@@ -660,3 +660,7 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 验收范围包括时段约束、实际占用、请假冲突查询及开放故障唯一性。当前及本人历史记录的访问授权、真实 Session 重验和写流程仍待联调与验收。
 
 C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
+
+## M2.P05 EQUIP 故障首报受限写
+
+`feature/equipment-fault-intake` 的 `equipment.services.mark_equipment_suspected_fault` 本地 TESTED。对应 BR-FAULT-01/02/03/08/09、UC-18、SEC-REQ-21。独立 MySQL 8.0.46/InnoDB 运行 `manage.py test equipment.test_fault_intake_mysql equipment.test_equipment_mysql --noinput --verbosity 2`，18/18 通过（2.054 秒），含双连接验证未提交状态不可见及失败回滚。离线运行 `manage.py test equipment.tests org.tests -v 1`，20/20 通过。`makemigrations --check --dry-run` 无差异。C08 接入后验证首次报告、设备状态、使用异常、成功审计和必要通知的整体事务。
