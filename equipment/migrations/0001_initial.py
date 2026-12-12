@@ -35,7 +35,7 @@ class Migration(migrations.Migration):
             name='Equipment',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('asset_code', models.CharField(max_length=64)),
+                ('asset_code', models.CharField(db_collation='utf8mb4_0900_bin', max_length=64)),
                 ('name', models.CharField(max_length=100)),
                 ('model', models.CharField(blank=True, default='', max_length=100)),
                 ('location', models.CharField(blank=True, default='', max_length=100)),

@@ -19,6 +19,9 @@ def example_equipment():
 
 
 class EquipmentModelTests(SimpleTestCase):
+    def test_asset_code_does_not_inherit_the_database_collation(self):
+        self.assertEqual(Equipment._meta.get_field("asset_code").db_collation, "utf8mb4_0900_bin")
+
     def test_equipment_and_category_start_with_separate_policy_versions(self):
         equipment = example_equipment()
         self.assertEqual(equipment.status, Equipment.Status.AVAILABLE)

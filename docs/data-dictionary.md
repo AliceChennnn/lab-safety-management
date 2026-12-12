@@ -104,7 +104,7 @@ UNIQUE(lab,asset_code) 永久；category.lab=lab；非 AVAILABLE 不得 booking_
 |---|---|---|---|
 | lab | FK Lab | 非空 | 归属 |
 | category | FK EquipmentCategory | 非空 | 同实验室 |
-| asset_code | Char(64) | 非空 | 永久资产编号 |
+| asset_code | Char(64) | 非空 | 永久资产编号；列使用 `utf8mb4_0900_bin` 精确比较 |
 | name | Char(100) | 非空 | 设备名称 |
 | model | Char(100) | 空串 | 型号 |
 | location | Char(100) | 空串 | 地点 |
@@ -112,6 +112,8 @@ UNIQUE(lab,asset_code) 永久；category.lab=lab；非 AVAILABLE 不得 booking_
 | status | Char(24) | AVAILABLE | AVAILABLE/SUSPECTED_FAULT/FAULTED/ARCHIVED |
 | booking_open | Boolean | true | 仅合法流程设置；AVAILABLE 也可能 false |
 | policy_version | PositiveBigInteger | 1 | 设备版本 |
+
+同一实验室内完全相同的资产编号冲突，归档后仍保留编号，不同实验室可以使用相同编号。大小写、重音或尾随空格不同的值在数据库中分别比较。后续写服务在接收资产编号时拒绝首尾空白，不做静默裁剪。
 
 ## EquipmentPolicyRequest（equipment · B）
 
@@ -389,4 +391,4 @@ event_id 唯一；应用层 append-only，≥90天；范围、前后值、详情
 - 资格当前 marker 不代替时间校验，已到期仍未物化时也不可授权。SystemWriteLock 由迁移初始化；ActiveUsage/ActiveFault/Slot 是辅助事实，不物理删除历史主体。设备类别跨 lab、预约/资格/故障/使用关联一致性均在统一事务校验。
 - 历史页面仅白名单快照与原业务事实；不直接展开当前设备/类别详情。管理员全局审计不等于私人请假/通知读取权。私密字段包括 User.password、Session 数据、请假 reason、培训证明、个人消息、内部故障和审计元数据；按授权最小化输出，不写入普通日志。
 - Django `django_session`、auth/contenttypes/migrations 等框架表另计；Session 只保存必要认证版本、最后活动时间等，禁止缓存业务角色，防止并发更新覆盖和注销复活。B 验证是否需要独立会话元数据实现；当前23模型不包含新会话表。
-- 需评审的候选：请求类细粒度终态、策略变更 payload schema、账号名称/资产编号排序规则语义、文本长度与枚举、故障阶段/状态、历史快照和具体索引、审计/通知事件键稳定编码；确认后才生成迁移。
+- 需评审的候选：请求类细粒度终态、策略变更 payload schema、账号名称排序规则语义、文本长度与枚举、故障阶段/状态、历史快照和具体索引、审计/通知事件键稳定编码；确认后才生成迁移。
