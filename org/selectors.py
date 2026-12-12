@@ -16,6 +16,10 @@ def _effective_lab_memberships(lab_id: int) -> QuerySet[LabMembership]:
     )
 
 
+def _effective_lab_leaders(lab_id: int) -> QuerySet[LabMembership]:
+    return _effective_lab_memberships(lab_id).filter(role=LabMembership.Role.LEADER)
+
+
 def get_formal_leader_count(lab_id: int) -> int:
     """统计指定实验室的 ACTIVE/LEADER 成员记录，实验室缺失时返回 0。
 
@@ -33,4 +37,17 @@ def get_effective_leader_count(lab_id: int) -> int:
     计数仅供内部业务判断。依赖该计数的关键写操作须在公共事务及必要行锁内
     重新查询并完成授权重验。
     """
-    return _effective_lab_memberships(lab_id).filter(role=LabMembership.Role.LEADER).count()
+    return _effective_lab_leaders(lab_id).count()
+
+
+def get_effective_leader_user_ids(lab_id: int) -> list[int]:
+    """返回当前有效当地负责人的 User 主键，升序求值为列表。
+
+    筛选口径与有效负责人数一致；缺失、归档或无有效负责人返回空列表。
+    仅供内部业务查询，不代表调用者已认证或取得对象权限。通知 workflow
+    须在公共事务内按序锁定必要 User，锁后重查接收人并完成授权及业务校验。
+    本查询不缓存、不写入、不取行锁；数据库异常原样传播。
+    """
+    return list(
+        _effective_lab_leaders(lab_id).order_by("user_id").values_list("user_id", flat=True)
+    )
