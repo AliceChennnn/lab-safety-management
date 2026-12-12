@@ -15,20 +15,28 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 
 | 函数候选 | 返回 | 约束 |
 |---|---|---|
-| `business_transaction(*, lab_ids: Iterable[int]=())` | context manager | 最外层 atomic，获取 SystemWriteLock id=1；缺失拒绝；参数为未来优化预留，不承诺实际分锁 |
-| `lock_users(*, user_ids: Iterable[int])` | `dict[int, User]` | 公共锁后升序锁定；认证单独流程可不取公共锁，但不得反向获取 |
+| `observed_outer_transaction(*, request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 同步 Django/MySQL 默认库。要求 autocommit 开启，独占最外层 `atomic(durable=True)`，从进入检查到退出回调均拒绝两个受管入口重入。不查询或取得 `SystemWriteLock`，由调用方取得自身需要的行锁。 |
+| `business_transaction(*, lab_ids: Iterable[int] = (), request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 包装共享入口，在事务内获取 `SystemWriteLock(pk=1)`。锁记录缺失时抛出 `ServiceUnavailable`，不自动补种。`lab_ids` 为未来优化预留。 |
+| `lock_users(*, user_ids: Iterable[int])` | `dict[int, User]` | 仅限持有当前连接全局业务锁的事务，按 User 主键升序加锁。 |
+| `business_savepoint()` | context manager | 仅限持有当前连接全局业务锁的事务。预期业务拒绝须先退出保存点、完成回滚，再由外层捕获。 |
 | `prepare_operation_context(request_ctx, *, scope, lab_id=None, user_ids=())` | OperationContext | 由 workflow 协调 B 的认证及 A 的权限；先确定并锁全部必要账号；取得必要 Session 等记录锁后取时，重验会话、账号及范围，成功才构造 |
 | `system_context(*, now, scope, lab_id=None, event_key)` | OperationContext | 仅内部定时/到期事件，真实系统角色 |
 
-外层退出时由 common 判定以下事务结果，workflow 据此形成响应。这三种结果仅描述本次数据库事务，不存入业务状态字段。
+业务权限在全局锁取得后授予，在外层 `atomic` 退出前撤销。独立 AUTH 事务使用共享入口，按 User → Session 的顺序取锁，不能调用 `lock_users` 或 `business_savepoint`。回调中新开的普通事务也不能取得原事务的业务权限。必要业务写入、成功审计和必要通知须在事务体内完成。提交后回调及其异常不得携带可能被 Django 记录的敏感数据。
+
+两个入口在事务体和 `on_commit` 回调期间的 `receipt.outcome` 均为 `None`，退出时才发布最终值。进入失败时，调用方可能未取得回执。结果仅描述本次数据库事务，不存入业务状态字段。
 
 | 结果 | 判定与响应 |
 |---|---|
-| `COMMITTED` | 收到提交确认，或以唯一对应本次操作的持久化证据确认已提交。按实际分支返回业务结果，包括用户操作被拒绝、仅独立到期事件提交的情形。 |
-| `ROLLED_BACK` | 有依据确认未提交或已整体回滚。报告相应失败，到期事实可由后续调度或合法写请求重新处理。 |
-| `UNKNOWN` | 提交回执丢失等原因使结果无法确认。丢弃该连接，返回 HTTP 503 / `COMMIT_OUTCOME_UNKNOWN`，提示“操作结果暂时无法确认，请先查询当前状态，不要重复提交”。不自动重放请求。 |
+| `COMMITTED` | 原事务的 `commit()` 正常返回。按实际业务结果响应，包括用户操作被拒绝而独立到期事件提交的情形。提交确认后，恢复 autocommit 传播的普通异常，或传播出 Django 的普通回调异常，包装为 `PostCommitError`。若 `on_commit(robust=True)` 的普通回调异常由 Django 捕获，外层可正常返回 `COMMITTED`。提交后的 `KeyboardInterrupt`、`SystemExit` 原样传播。 |
+| `ROLLED_BACK` | 确认未提交或已整体回滚。保留原有业务拒绝及数据库异常传播规则。rollback-only 即使未抛出事务体异常也会报告失败。到期事实可由后续调度或合法写请求重新处理。 |
+| `UNKNOWN` | 已尝试提交但无法确认结果。丢弃该连接并抛出 `CommitOutcomeUnknown`。HTTP 返回 503 / `COMMIT_OUTCOME_UNKNOWN`，提示“操作结果暂时无法确认，请先查询当前状态，不要重复提交”。不得自动重放请求。 |
 
-结果未知时，安全 Application Log 只记该错误码、服务端 request_id 等允许的运行信息，禁止写入凭据或虚构业务成功、失败或回滚审计。具备核实条件时，先通过新连接按当前权限查询，用已有业务记录、稳定事件标识或成功审计唯一关联原操作。未命中、无权读取或关联不唯一时保持 UNKNOWN。重验条件通过也不能证明先前未提交。
+结果未知时，安全 Application Log 尽力记录该错误码和通过格式校验的服务端 `request_id`。日志处理器的普通异常不改变结果，`KeyboardInterrupt` 等控制流异常仍传播。禁止写入凭据或虚构业务成功、失败或回滚审计。具备核实条件时，先通过新连接按当前权限查询，用已有业务记录、稳定事件标识或成功审计唯一关联原操作。未命中、无权读取或关联不唯一时保持 UNKNOWN。重验条件通过也不能证明先前未提交。
+
+AUTH 薄层由 B 接入，只有确认本次未提交的基础设施故障才映射为 `ServiceUnavailable`。薄层须透传 `CommitOutcomeUnknown` 和 `PostCommitError`，保留重入等事务管理错误的独立语义。
+
+退出观察绑定本次外层事务的原始物理连接，方法在 Django 可能重连或进入回调前恢复。重连后 `connection_created` 中的独立提交不会改变原回执。预检初始化失败时丢弃该连接，保留原异常。升级 Django 时须核对 `atomic` 退出、autocommit 恢复、连接信号和回调顺序，并复跑相应回归。
 
 共同枚举和 reason_code 由 owner 协调，不在多个模块复制；event_key 稳定且区分独立事件发生次数。
 
