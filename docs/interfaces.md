@@ -385,6 +385,19 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 - 快照使用 `{"status": "<状态>"}`。批准时可在 `after_data` 中加入对应的实际结果 ID，要求为正的有符号 BIGINT 范围整数。六类事件均禁止写入名称、描述、驳回自由文本、请求正文或凭据。
 - 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
 
+### C08 首报及设备故障异常审计
+
+C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `record_event`。调用方在持有公共业务事务和业务保存点时传入已锁内核验的 `OperationContext`，操作者取实际首报账号及其当地 `MEMBER/LEADER` 角色，范围为实际实验室 `LAB`。普通报告、开始登记发现故障及负责人代结束发现故障共用此口径。
+
+| 动作 | 目标 | 快照及写入条件 |
+| --- | --- | --- |
+| `FAULT_REPORTED` | `FAULT_REPORT`，实际 `report.pk` | `before_data=None`，`after_data` 仅含 `status=REPORTED` 和实际 `occurrence_stage`（BEFORE/DURING/AFTER/OTHER）；仅在首报 `created=True` 时调用 |
+| `USAGE_ANOMALY_MARKED` | `USAGE_RECORD`，实际 `anomaly.usage_id` | `before_data=None`，`after_data={"anomaly_type": "EQUIPMENT_FAULT"}`；仅在使用异常服务本次 `created=True` 时调用 |
+
+快照排除故障描述、自由文本及额外对象标识。首报操作者与受影响使用者不同时，异常审计仍以首报操作者归因，受影响使用由目标记录体现。审计服务验证动作、角色范围、目标类型/ID及字段白名单，真实对象绑定与 `created` 门控由 C08 在同一锁内完成。重复报告跳过整组首报联动，首次报告遇到已有异常时只写首报审计。
+
+这两个动作本批只接受 `SUCCESS`。未认证及功能权限的页面前置拒绝沿用既有 PROTECTED_ACCESS 契约；其他业务拒绝和失败审计动作按后续明确的白名单接入。成功审计插入异常向外传播，调用方将首报及开放标记、设备停约、适用异常、成功审计和必要通知放在同一业务保存点内。代结束需要记录使用期间异常时，由 C 在写入 `ended_at` 和释放 ActiveUsage 前完成。当前 C06 可选 usage_id 的本人使用限制及 C09 代结束目标绑定分别由 C 维护。
+
 ## 9 workflows 与实现顺序
 
 按触发业务 org/accounts/equipment/qualification/reservation/usage/fault/leave/maintenance 拆文件。底层 service 不反向调用 workflow。典型 approve_leave：锁→重验→到期→savepoint→检查审批/实际使用冲突→选出重叠未执行预约→批准→C取消→通知/审计→提交；预期拒绝只回滚保存点，独立到期事实以外层提交结果为准。禁用、退出、解散、策略、资格、故障同理；明确操作权限、影响范围及通知接收人。

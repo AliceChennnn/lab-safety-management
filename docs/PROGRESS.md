@@ -871,3 +871,13 @@ PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使�
 ## M2.P05 EQUIP 故障首报受限写
 
 `feature/equipment-fault-intake` 的 `equipment.services.mark_equipment_suspected_fault` 本地 TESTED。对应 BR-FAULT-01/02/03/08/09、UC-18、SEC-REQ-21。独立 MySQL 8.0.46/InnoDB 运行 `manage.py test equipment.test_fault_intake_mysql equipment.test_equipment_mysql --noinput --verbosity 2`，18/18 通过（2.054 秒），含双连接验证未提交状态不可见及失败回滚。离线运行 `manage.py test equipment.tests org.tests -v 1`，20/20 通过。`makemigrations --check --dry-run` 无差异。C08 接入后验证首次报告、设备状态、使用异常、成功审计和必要通知的整体事务。
+
+## B04/P04 C08 首报和设备故障异常审计
+
+任务分支 `feature/audit-fault-usage` 基于 `main@d9fa639`，本地 TESTED。按 C 在本会话确认的接口，实现 `FAULT_REPORTED` 与 `USAGE_ANOMALY_MARKED` 两个 SUCCESS 动作，目标分别为实际故障报告和受影响使用记录。操作者为已重验的首报账号，范围为实际实验室和当地 MEMBER/LEADER。快照严格按接口第 8 节白名单校验，插入异常向调用方传播。关联 UC-18、BR-FAULT-08/10、BR-USAGE-31、BR-AUDIT-04/06/18、SEC-REQ-17/21。
+
+独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test audit.test_c08_mysql audit.test_org_mysql --noinput --verbosity 2`，14/14 通过（0.862 秒），包括 9 项新增 C08 审计测试及 5 项 ORG 回归。覆盖角色范围、目标类型/ID、精确快照、公共事务前置、审计外键插入失败以及设备变更与审计共同回滚。使用临时实例端口 51838、测试库 `authm2test7216cab1baaf5da5`，测试库及实例数据目录已清理。开发库未执行 migrate。
+
+离线执行 `python manage.py test audit.tests audit.test_org accounts.tests accounts.test_inputs accounts.test_authentication accounts.test_transaction_outcome -v 1`，72/72 通过（1.578 秒）。迁移一致性检查无差异。
+
+本批两个动作仅接受已确认的 SUCCESS 契约。真实 FaultReport/UsageRecord 绑定由 C08 负责，本轮审计测试使用调用方传入的多态目标 ID。C 的真实业务对象、各自 created 门控、重复报告跳过整组联动，以及首报/开放标记/停约/使用异常/审计/通知同保存点的组合验收仍待 C 接入。负责人代结束路径还需按 C 的约定在 ended_at 写入和 ActiveUsage 释放前处理使用期间故障异常。
