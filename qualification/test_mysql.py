@@ -193,6 +193,31 @@ class QualificationMySQLTests(MySQLTransactionTestCase):
         self.equipment.category = new_category
         self.equipment.save(update_fields=["category"])
         self.assertFalse(self.current())
+        with self.assertRaises(StateConflict):
+            self.require_interval()
+
+    def test_category_change_rejects_old_grant_with_matching_training_version(self):
+        grant = Qualification.objects.create(**self.grant_fields(expires_at=self.end))
+        self.assertTrue(self.current())
+        self.assertIsNone(self.require_interval())
+        new_category = EquipmentCategory.objects.create(
+            lab=self.lab, name="Different training", training_version=self.category.training_version,
+        )
+        self.equipment.category = new_category
+        self.equipment.save(update_fields=["category"])
+
+        grant.refresh_from_db()
+        self.assertEqual(grant.status, Qualification.Status.ACTIVE)
+        self.assertEqual(grant.training_version, new_category.training_version)
+        self.assertFalse(self.current())
+        with self.assertRaises(StateConflict):
+            self.require_interval()
+        self.assertEqual(
+            [entry.id for entry in list_current_qualifications(
+                user_id=self.user.pk, lab_id=self.lab.pk, now=self.now,
+            )],
+            [grant.pk],
+        )
 
     def test_no_requirement_still_rejects_cross_lab_disabled_and_stale_memberships(self):
         self.category.requires_qualification = False
@@ -239,8 +264,53 @@ class QualificationMySQLTests(MySQLTransactionTestCase):
         self.assertEqual(entry.id, own.pk)
         self.assertEqual(entry.lab_name_snapshot, "Stored lab")
         self.assertEqual(entry.category_name_snapshot, "Stored category")
-        self.assertNotIn("training_evidence", asdict(entry))
-        self.assertNotIn("trainer", asdict(entry))
+        self.assertEqual(asdict(entry), {
+            "id": own.pk,
+            "category_name_snapshot": own.category_name_snapshot,
+            "lab_name_snapshot": own.lab_name_snapshot,
+            "status": own.status,
+            "valid_from": own.valid_from,
+            "expires_at": own.expires_at,
+            "granted_at": own.granted_at,
+            "training_version": own.training_version,
+        })
         self.user.is_active = False
         self.user.save(update_fields=["is_active"])
         self.assertEqual(list_own_qualification_history(user_id=self.user.pk), [])
+
+    def test_rejoining_requires_new_grant_and_preserves_old_history(self):
+        old_grant = Qualification.objects.create(**self.grant_fields(expires_at=self.end))
+        self.member.status = LabMembership.Status.ENDED
+        self.member.active_marker = None
+        self.member.save(update_fields=["status", "active_marker"])
+        new_member = LabMembership.objects.create(lab=self.lab, user=self.user)
+
+        self.assertFalse(self.current())
+        self.assertFalse(self.current(membership_id=new_member.pk))
+        with self.assertRaises(ResourceNotFound):
+            self.require_interval()
+        with self.assertRaises(StateConflict):
+            self.require_interval(membership_id=new_member.pk)
+        self.assertEqual(
+            list_current_qualifications(user_id=self.user.pk, lab_id=self.lab.pk, now=self.now), [],
+        )
+        self.assertEqual(
+            [entry.id for entry in list_own_qualification_history(user_id=self.user.pk)], [old_grant.pk],
+        )
+
+        new_grant = Qualification.objects.create(**self.grant_fields(membership=new_member))
+        self.assertTrue(self.current(membership_id=new_member.pk))
+        self.assertIsNone(self.require_interval(membership_id=new_member.pk))
+        self.assertEqual(
+            [entry.id for entry in list_current_qualifications(
+                user_id=self.user.pk, lab_id=self.lab.pk, now=self.now,
+            )],
+            [new_grant.pk],
+        )
+        self.assertEqual(
+            {entry.id for entry in list_own_qualification_history(user_id=self.user.pk)},
+            {old_grant.pk, new_grant.pk},
+        )
+        old_grant.refresh_from_db()
+        self.assertEqual(old_grant.membership_id, self.member.pk)
+        self.assertEqual(old_grant.status, Qualification.Status.ACTIVE)
