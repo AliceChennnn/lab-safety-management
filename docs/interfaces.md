@@ -140,12 +140,20 @@ A 提供的真实 MySQL 全量验收为 214/214 通过，31.949 秒，含 125 �
 | `get_equipment_policy(equipment_id)` | PolicySnapshot | lab_id、category_id、requires_qualification、approval_mode、policy_version（设备/类别）、training_version；当前读取、不可用于陈旧授权 |
 | `require_qualification_for_interval(*, membership_id, equipment_id, start_at, end_at, now)` | None | 同 lab、当前有效成员、资格覆盖完整原预约区间且当前有效、培训版本匹配；不要求资格时仍须其他校验 |
 | `is_qualification_requirement_satisfied(*, membership_id, equipment_id, now)` | bool | 当前时刻是否满足资格要求；无要求可 true，失效不恢复；旧名 has_current_qualification 不再作为公共名 |
+| `list_current_qualifications(*, user_id, lab_id, now)` | list[QualificationSummary] | 当前有效成员本人，按当前资格与类别培训版本筛选，范围失效时抛出 `ResourceNotFound` |
+| `list_own_qualification_history(*, user_id)` | list[QualificationSummary] | 有效 BUSINESS 账号的本人有限历史。展示已保存的状态、期限、类别和实验室名称快照等摘要 |
 
 EQUIP 的三个只读接口位于 `equipment.selectors`。调用 `get_equipment_in_lab` 前须核验实验室访问权限。调用 `require_booking_open` 和 `get_equipment_policy` 前须从已授权范围或已核验的业务对象绑定真实设备 ID。
 
 - 在调用方已验证相应历史权限的场景，`get_equipment_in_lab` 可返回归档设备或归档实验室下的设备供内部处理。历史页面按各业务快照及权限规则展示。`get_equipment_policy` 可读取这些设备的当前配置，不授予操作权限，`policy_version` 固定为 `(设备策略版本, 类别策略版本)`。
 - `require_booking_open` 对归档实验室抛出 `ResourceNotFound`；在有效实验室中对归档、其他非可用或未开放预约的设备抛出 `StateConflict`。三个接口对不存在的设备或设备与类别归属不一致均抛出 `ResourceNotFound`，范围查询对非指定实验室设备也返回同样异常。
 - 关键写流程在持锁并重验身份后重新查询设备及策略。预约开放检查只判断实验室和设备的开放状态。
+
+QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的业务对象绑定成员关系与设备。写流程在公共事务内重验当前 Session，传入锁后采样的 `now`。本人查询的 `user_id` 来自当前认证账号。
+
+- 区间接口要求资格当前生效，并覆盖完整原预约的半开区间 `[start_at, end_at)`。到期时间等于 `end_at` 可覆盖区间，到期时间等于 `now` 时资格当前已失效。适用永久资格无需截止时间。非法 ID、无时区时间或倒置/空区间抛出 `InvalidInput`。
+- 设备、有效成员或同实验室绑定无效时，区间接口抛出 `ResourceNotFound`，当前时刻判断返回 `False`。资格不足或培训版本过时时，区间接口抛出 `StateConflict`。类别免资格时仍重验当前成员和设备范围，设备状态、预约窗口、实际占用与其他业务条件由各自入口校验。
+- 本人历史仅返回白名单摘要，不读取原实验室内部详情。资格到期即按时间拒绝授权，即使存储状态仍是 `ACTIVE`。取消资格要求、实质培训变更时失效原资格由策略写流程在事务内负责。
 
 开始使用必须校验完整预约区间及当前资格；实际继续使用的动态检查按当前要求和真实时间，已经终止不恢复。策略申请须校验申请人与审批人的当前权限及所有相关版本，不因重新获得权限复活。重新授予允许缩短，锁内重新评估未执行预约和当前使用。
 
