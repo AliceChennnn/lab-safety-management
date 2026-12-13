@@ -115,7 +115,7 @@
 
 | 主责 / 模块 | 已有证据支持的阶段 | 当前工作与边界 |
 | --- | --- | --- |
-| A / ORG、common | A0～A3、P01、P02 MERGED，A6.1、A6.2、A7.1、A7.2 TESTED，A6/A7 汇总 IN_PROGRESS | 协调层专项 11/11，workflow 联合专项 15/15，分支全量集成 450/450 通过。汇总等待 A8 页面验收，PR #19 待合并。 |
+| A / ORG、common | A0～A3、P01、P02 MERGED，A6.1、A6.2、A7.1、A7.2 TESTED，A6/A7 汇总 IN_PROGRESS | 同步 main 后分支全量 476/476 通过。PR #19 的 R01～R03 整改完成，待独立增量复核及合并。汇总等待 A8 页面验收。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
 | B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A 侧 ORG 真实 Session 调用、锁内重验及续期已通过分支专项验收，正式 workflow 多连接动态撤权待 A9 验收，C 侧真实调用按其任务单独跟踪；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
 | B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL B09/P06 经 A/C 评审后随 PR #17 合并，EQUIP 首报受限写随 PR #18 合并，C08 组合验收待完成 | QUAL 模型、迁移及查询接口已交付并补齐评审建议测试；C 在预约提交、人工批准、正常开始及继续使用中的实际接入待验收，资格写流程和页面另行推进。 |
@@ -838,6 +838,18 @@ A6.1、A6.2、A7.1、A7.2 均为 `TESTED`。按 PR #19 独立评审 ORG-R03 修�
 - 两项新增 MySQL 测试均实际执行通过，验证业务回滚后仅保留一条独立失败日志，以及嵌套事务无回执时跳过业务调用和审计。此前 15/15 专项及 450/450 全量结果均属整改前版本，本轮未执行全量回归。
 - B 确认的首页分流、页面前置拒绝、通知标已读及共享入口会话失效约定见 `interfaces.md` §4。A8 仍为 TODO。P03 已合并，A 侧真实 Session 分支专项通过，C 侧按自身任务跟踪。
 - A9 保留正式 ORG workflow 与注销的多连接撤权验收，覆盖注销先完成时旧会话被拒绝，以及业务先持锁时注销等待并在完成后撤权。后续结合安全需求覆盖审计细化测试计划。
+
+### PR #19 同步 main 后的最终集成验收（2026-12-13）
+
+A 在 `feature/org-workflows` 的合并提交 `a687087b04dfbce6680bd5f796d3bdfd0fd579fb` 上完成验收。第一父提交为整改提交 `07287bd`，第二父提交为集成基准 `origin/main@d9fa6390027e5cb6d2a0a824a99d7da487eb3343`（含 PR #17 QUAL、PR #18 EQUIP）。
+
+| 实际执行命令 | 验收结果 |
+|---|---|
+| `python manage.py check --database default` | 0 issues |
+| `python manage.py makemigrations --check --dry-run` | No changes detected |
+| `python manage.py test --noinput --verbosity 1` | 476/476 通过，116.374 秒，0 失败、0 错误、0 跳过。测试库正常创建和销毁。 |
+
+本次全量包含 262 项普通测试和 214 项真实 MySQL 测试。整改前全量 450/450 和整改专项 22/22 分别保留，均不累加。ORG-R01～R03 整改完成，待独立增量复核。A6/A7 汇总仍为 `IN_PROGRESS`，A8 页面验收和 A9 模块验收均为 `TODO`。
 
 ## PR #17 评审建议收尾（2026-12-13）
 
