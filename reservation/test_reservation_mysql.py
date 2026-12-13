@@ -73,17 +73,15 @@ class ReservationMySQLTests(MySQLTransactionTestCase):
                 self.reserve(**overrides)
 
     def test_half_open_overlap_is_bound_to_the_same_equipment(self):
-        self.slot(self.reserve(), self.start)
-        self.assertTrue(self.conflict(self.start + timedelta(minutes=10), self.start + self.slot_length))
+        end = self.start + self.slot_length
+        period = {"end_at": end, "effective_end_at": end}
+        self.slot(self.reserve(**period), self.start)
+        self.assertTrue(self.conflict(self.start + timedelta(minutes=10), end))
         self.assertFalse(self.conflict(self.start - self.slot_length, self.start))
-        self.assertFalse(self.conflict(self.start + self.slot_length, self.start + 2 * self.slot_length))
-        self.assertFalse(
-            self.conflict(self.start, self.start + self.slot_length, equipment=self.other_equipment),
-        )
-        self.slot(self.reserve(equipment=self.other_equipment), self.start)
-        self.assertTrue(
-            self.conflict(self.start, self.start + self.slot_length, equipment=self.other_equipment),
-        )
+        self.assertFalse(self.conflict(end, end + self.slot_length))
+        self.assertFalse(self.conflict(self.start, end, equipment=self.other_equipment))
+        self.slot(self.reserve(equipment=self.other_equipment, **period), self.start)
+        self.assertTrue(self.conflict(self.start, end, equipment=self.other_equipment))
 
     def test_non_occupying_statuses_ignore_even_stale_slot_rows(self):
         reservation = self.reserve()

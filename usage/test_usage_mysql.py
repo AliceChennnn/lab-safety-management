@@ -1,7 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, transaction
+from django.db import DEFAULT_DB_ALIAS, IntegrityError, OperationalError, connection, connections, transaction
 from django.db.transaction import TransactionManagementError
 
 from common.context import system_context
@@ -77,6 +78,51 @@ class UsageMySQLTests(BusinessMySQLTestCase):
         with self.assertRaises(IntegrityError), transaction.atomic():
             ActiveUsage.objects.create(equipment=another_device, usage=self.usage)
         self.assertEqual(ActiveUsage.objects.get(), marker)
+
+    def test_same_equipment_occupation_is_unique_across_connections(self):
+        later_reservation = self.create_reservation(self.end_at, self.end_at + timedelta(hours=1))
+        later_usage = self.create_usage(later_reservation)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT CONNECTION_ID()")
+            (holder_id,) = cursor.fetchone()
+
+        def try_insert():
+            database = connections[DEFAULT_DB_ALIAS]
+            with database.cursor() as cursor:
+                cursor.execute("SET SESSION innodb_lock_wait_timeout = 1")
+                cursor.execute("SELECT CONNECTION_ID()")
+                (contender_id,) = cursor.fetchone()
+            try:
+                ActiveUsage.objects.using(DEFAULT_DB_ALIAS).create(
+                    equipment_id=self.equipment.pk, usage_id=later_usage.pk,
+                )
+            except (IntegrityError, OperationalError) as error:
+                return contender_id, error.args[0]
+            return contender_id, None
+
+        cases = (
+            (False, 1062, self.usage.pk),  # Duplicate key after the holder commits.
+            (True, None, later_usage.pk),
+        )
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            try:
+                for holder_rolls_back, expected_error, expected_usage in cases:
+                    with self.subTest(holder_rolls_back=holder_rolls_back):
+                        with transaction.atomic():
+                            ActiveUsage.objects.create(equipment=self.equipment, usage=self.usage)
+                            contender_id, error = worker.submit(try_insert).result(timeout=10)
+                            self.assertNotEqual(contender_id, holder_id)
+                            self.assertEqual(error, 1205)  # The uncommitted marker locks the key.
+                            if holder_rolls_back:
+                                transaction.set_rollback(True)
+                        retry_id, error = worker.submit(try_insert).result(timeout=10)
+                        self.assertEqual(retry_id, contender_id)
+                        self.assertEqual(error, expected_error)
+                        marker = ActiveUsage.objects.get(equipment=self.equipment)
+                        self.assertEqual(marker.usage_id, expected_usage)
+                    ActiveUsage.objects.filter(equipment=self.equipment).delete()
+            finally:
+                worker.submit(connections.close_all).result(timeout=10)
 
     def test_actual_occupation_persists_after_authorization_ends(self):
         self.assertIsNone(get_active_usage(self.equipment.pk))

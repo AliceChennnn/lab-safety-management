@@ -13,7 +13,13 @@ from django.utils import timezone
 
 from common.exceptions import ResourceNotFound, ServiceUnavailable, StateConflict
 from common.models import SystemWriteLock
-from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
+from common.transactions import (
+    TransactionOutcome,
+    business_savepoint,
+    business_transaction,
+    lock_users,
+    observed_outer_transaction,
+)
 from tests.mysql import BusinessMySQLTestCase, MySQLTransactionTestCase
 
 
@@ -46,6 +52,23 @@ class MissingSystemWriteLockTests(MySQLTransactionTestCase):
             self.fail("缺少锁记录时不能进入业务代码。")
 
         self.assertEqual(caught.exception.code, "SERVICE_UNAVAILABLE")
+        self.assertFalse(SystemWriteLock.objects.exists())
+        self.assertTrue(connection.get_autocommit())
+
+    def test_observed_transaction_commits_without_a_global_lock_row(self):
+        self.assert_innodb_tables(SystemWriteLock, Session)
+        SystemWriteLock.objects.filter(pk=1).delete()
+
+        with observed_outer_transaction() as receipt:
+            self.assertIsNone(receipt.outcome)
+            with self.assertRaises(TransactionManagementError):
+                lock_users(user_ids=())
+            with self.assertRaises(TransactionManagementError), business_savepoint():
+                self.fail("共享入口不能授予业务保存点权限。")
+            Session.objects.create(session_key="mysql-observed-commit", session_data="", expire_date=timezone.now())
+
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+        self.assertTrue(Session.objects.filter(pk="mysql-observed-commit").exists())
         self.assertFalse(SystemWriteLock.objects.exists())
         self.assertTrue(connection.get_autocommit())
 
@@ -107,6 +130,17 @@ class BusinessTransactionMySQLTests(BusinessMySQLTestCase):
         self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
         self.assertFalse(Session.objects.filter(pk__in=("mysql-tx-outer", "mysql-tx-savepoint")).exists())
 
+    def test_observed_transaction_rolls_back_database_write(self):
+        rejection = StateConflict()
+        with self.assertRaises(StateConflict) as caught, observed_outer_transaction() as receipt:
+            self._write_marker("observed-rollback")
+            raise rejection
+
+        self.assertIs(caught.exception, rejection)
+        self.assertIs(receipt.outcome, TransactionOutcome.ROLLED_BACK)
+        self.assertFalse(Session.objects.filter(pk="mysql-tx-observed-rollback").exists())
+        self.assertTrue(connection.get_autocommit())
+
     def test_savepoint_rollback_preserves_outer_writes(self):
         with business_transaction() as receipt:
             self._write_marker("before")
@@ -129,6 +163,21 @@ class BusinessTransactionMySQLTests(BusinessMySQLTestCase):
                 contender.result(timeout=self.wait_timeout)
             self.assertEqual(caught.exception.args[0], 1205)  # ER_LOCK_WAIT_TIMEOUT
             self.assertIsNone(holder.outcome)
+
+        self.assertIs(holder.outcome, TransactionOutcome.COMMITTED)
+
+    def test_observed_transaction_can_commit_while_another_connection_holds_global_lock(self):
+        def write_without_global_lock():
+            with observed_outer_transaction() as receipt:
+                self._write_marker("without-global-lock")
+            self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+
+        with business_transaction() as holder:
+            ready, contender = self._start_contender(write_without_global_lock, lock_wait_seconds=1)
+            self.assertTrue(ready.wait(self.wait_timeout), "竞争连接未就绪。")
+            contender.result(timeout=self.wait_timeout)
+            self.assertIsNone(holder.outcome)
+            self.assertTrue(Session.objects.filter(pk="mysql-tx-without-global-lock").exists())
 
         self.assertIs(holder.outcome, TransactionOutcome.COMMITTED)
 
