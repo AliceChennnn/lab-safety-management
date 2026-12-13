@@ -1,8 +1,18 @@
 {% extends "base.html" %}
 {% block title %}账号主页{% endblock %}
+{% block sidebar %}
+    {% if account.account_type == "ADMIN" %}
+        {% include "components/workspace_sidebar.html" with platform=True %}
+    {% elif account.account_type == "BUSINESS" %}
+        {% include "components/workspace_sidebar.html" %}
+    {% endif %}
+{% endblock %}
 {% block content %}
 <h1>账号主页</h1>
 <p>当前账号：{{ account.get_username }}</p>
+{% if account.account_type == "ADMIN" %}
+    <p><a class="button" href="{% url 'org:creation_review_list' %}">实验室创建审批{% include "components/pending_badge.html" %}</a></p>
+{% endif %}
 <a href="{% url 'accounts:password_change' %}">修改密码</a>
 <form action="{% url 'accounts:logout' %}" method="post">
     {% csrf_token %}

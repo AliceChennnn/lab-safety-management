@@ -1,0 +1,29 @@
+{% extends "workspace.html" %}
+{% block title %}{% if review_lab %}{{ review_lab.name }} · 加入审批{% elif joining %}我的加入申请{% elif platform %}实验室创建审批{% else %}我的创建申请{% endif %}{% endblock %}
+{% block content %}
+    <h1>{% if review_lab %}{{ review_lab.name }} · 加入审批{% elif joining %}我的加入申请{% elif platform %}实验室创建审批{% else %}我的创建申请{% endif %}</h1>
+    {% if joining and not review_lab %}
+        <p><a class="button" href="{% url 'org:lab_discovery' %}">浏览实验室</a></p>
+    {% elif not platform and not joining %}
+        <p><a class="button" href="{% url 'org:creation_request_create' %}">申请创建实验室</a></p>
+    {% endif %}
+    {% for item in page_obj %}
+        <article class="card">
+            {% if review_lab %}
+                {% url 'org:join_review_detail' review_lab.id item.id as detail %}
+            {% elif joining %}
+                {% url 'org:my_join_request_detail' item.id as detail %}
+            {% elif platform %}
+                {% url 'org:creation_review_detail' item.id as detail %}
+            {% else %}
+                {% url 'org:my_creation_request_detail' item.id as detail %}
+            {% endif %}
+            <h2><a href="{{ detail }}">{% if review_lab %}{{ item.applicant__username }} 申请加入{% elif joining %}{{ item.lab__name }}{% else %}{{ item.proposed_name }}{% endif %}</a></h2>
+            <p>申请 #{{ item.id }} · {{ item.created_at|date:"Y-m-d H:i" }} {% include "org/request_status.html" %}</p>
+            {% if platform %}<p>申请人：{{ item.applicant__username }}</p>{% endif %}
+        </article>
+    {% empty %}
+        <p>暂无{% if joining %}加入{% else %}创建{% endif %}申请。</p>
+    {% endfor %}
+    {% include "components/pagination.html" %}
+{% endblock %}
