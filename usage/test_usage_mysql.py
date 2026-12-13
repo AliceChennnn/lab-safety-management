@@ -2,12 +2,16 @@ from datetime import UTC, datetime, timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
+from django.db.transaction import TransactionManagementError
 
-from common.exceptions import ServiceUnavailable
+from common.context import system_context
+from common.enums import Scope
+from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
+from common.transactions import business_transaction
 from equipment.models import Equipment, EquipmentCategory
 from org.models import Lab, LabMembership
 from reservation.models import Reservation
-from tests.mysql import MySQLTransactionTestCase
+from tests.mysql import BusinessMySQLTestCase
 
 from .models import ActiveUsage, UsageAnomaly, UsageRecord
 from .selectors import (
@@ -16,9 +20,10 @@ from .selectors import (
     has_active_usage_in_lab,
     has_usage_leave_conflict,
 )
+from .services import record_usage_anomaly_state
 
 
-class UsageMySQLTests(MySQLTransactionTestCase):
+class UsageMySQLTests(BusinessMySQLTestCase):
     def setUp(self):
         super().setUp()
         self.user = get_user_model().objects.create(username="usage-user")
@@ -169,3 +174,124 @@ class UsageMySQLTests(MySQLTransactionTestCase):
                 UsageAnomaly.objects.create(**anomaly, anomaly_type=invalid_type)
         UsageAnomaly.objects.create(**anomaly, anomaly_type=UsageAnomaly.Type.EQUIPMENT_FAULT)
         self.assertEqual(UsageAnomaly.objects.filter(usage=self.usage).count(), 2)
+
+    def anomaly_context(self, now, *, lab=None):
+        return system_context(
+            scope=Scope.LAB,
+            lab_id=(self.lab if lab is None else lab).pk,
+            now=now,
+            event_key="usage-anomaly-state-test",
+        )
+
+    def test_recording_anomalies_preserves_first_end_and_actual_occupation(self):
+        marker = ActiveUsage.objects.create(equipment=self.equipment, usage=self.usage)
+        fact = self.start_at + timedelta(minutes=10)
+        detected = fact + timedelta(minutes=5)
+
+        with business_transaction():
+            first, created = record_usage_anomaly_state(
+                usage_id=self.usage.pk,
+                anomaly_type=UsageAnomaly.Type.EQUIPMENT_FAULT,
+                occurred_at=fact,
+                ctx=self.anomaly_context(detected),
+            )
+        self.assertTrue(created)
+        self.assertEqual((first.occurred_at, first.detected_at), (fact, detected))
+
+        later = self.end_at + timedelta(minutes=2)
+        with business_transaction():
+            duplicate, created = record_usage_anomaly_state(
+                usage_id=self.usage.pk,
+                anomaly_type=UsageAnomaly.Type.EQUIPMENT_FAULT,
+                occurred_at=detected,
+                ctx=self.anomaly_context(later),
+            )
+            overdue, overdue_created = record_usage_anomaly_state(
+                usage_id=self.usage.pk,
+                anomaly_type=UsageAnomaly.Type.OVERDUE,
+                occurred_at=self.end_at,
+                ctx=self.anomaly_context(later),
+            )
+
+        self.assertFalse(created)
+        self.assertEqual(duplicate.pk, first.pk)
+        self.assertEqual((duplicate.occurred_at, duplicate.detected_at), (fact, detected))
+        self.assertTrue(overdue_created)
+        self.assertEqual(overdue.occurred_at, self.end_at)
+        self.assertEqual(UsageAnomaly.objects.count(), 2)
+        self.usage.refresh_from_db()
+        self.assertEqual(self.usage.authorization_ended_at, fact)
+        self.assertEqual(self.usage.authorization_end_reason, UsageAnomaly.Type.EQUIPMENT_FAULT)
+        self.assertIsNone(self.usage.ended_at)
+        self.assertEqual(get_active_usage(self.equipment.pk), self.usage)
+        self.assertEqual(ActiveUsage.objects.get(usage=self.usage), marker)
+
+    def test_prior_reservation_cutoff_applies_when_later_anomaly_is_detected_first(self):
+        ActiveUsage.objects.create(equipment=self.equipment, usage=self.usage)
+        later = self.end_at + timedelta(minutes=5)
+        with business_transaction():
+            fault, created = record_usage_anomaly_state(
+                usage_id=self.usage.pk,
+                anomaly_type=UsageAnomaly.Type.EQUIPMENT_FAULT,
+                occurred_at=later,
+                ctx=self.anomaly_context(later),
+            )
+
+        self.assertTrue(created)
+        self.assertEqual(fault.occurred_at, later)
+        self.assertEqual(UsageAnomaly.objects.get(), fault)
+        self.usage.refresh_from_db()
+        self.assertEqual(self.usage.authorization_ended_at, self.end_at)
+        self.assertEqual(self.usage.authorization_end_reason, UsageAnomaly.Type.OVERDUE)
+        self.assertEqual(get_active_usage(self.equipment.pk), self.usage)
+
+    def test_anomaly_state_requires_public_transaction_and_verified_usage_scope(self):
+        ActiveUsage.objects.create(equipment=self.equipment, usage=self.usage)
+        fact = self.start_at + timedelta(minutes=10)
+        args = {
+            "usage_id": self.usage.pk,
+            "anomaly_type": UsageAnomaly.Type.EQUIPMENT_FAULT,
+            "occurred_at": fact,
+        }
+
+        with self.assertRaises(TransactionManagementError), transaction.atomic():
+            record_usage_anomaly_state(**args, ctx=self.anomaly_context(fact))
+        with self.assertRaises(ResourceNotFound), business_transaction():
+            record_usage_anomaly_state(**args, ctx=self.anomaly_context(fact, lab=self.other_lab))
+        self.assertFalse(UsageAnomaly.objects.exists())
+
+    def test_anomaly_rejects_future_or_incorrect_overdue_observation(self):
+        ActiveUsage.objects.create(equipment=self.equipment, usage=self.usage)
+        for occurrence, now in (
+            (self.end_at, self.start_at),
+            (self.end_at + timedelta(minutes=1), self.end_at + timedelta(minutes=2)),
+        ):
+            with self.subTest(occurrence=occurrence), self.assertRaises(InvalidInput), business_transaction():
+                record_usage_anomaly_state(
+                    usage_id=self.usage.pk,
+                    anomaly_type=UsageAnomaly.Type.OVERDUE,
+                    occurred_at=occurrence,
+                    ctx=self.anomaly_context(now),
+                )
+        self.usage.refresh_from_db()
+        self.assertIsNone(self.usage.authorization_ended_at)
+        self.assertFalse(UsageAnomaly.objects.exists())
+
+    def test_anomaly_requires_active_marker_and_rolls_back_with_caller(self):
+        args = {
+            "usage_id": self.usage.pk,
+            "anomaly_type": UsageAnomaly.Type.OVERDUE,
+            "occurred_at": self.end_at,
+            "ctx": self.anomaly_context(self.end_at),
+        }
+        with self.assertRaises(ServiceUnavailable), business_transaction():
+            record_usage_anomaly_state(**args)
+        marker = ActiveUsage.objects.create(equipment=self.equipment, usage=self.usage)
+
+        with self.assertRaises(StateConflict), business_transaction():
+            record_usage_anomaly_state(**args)
+            raise StateConflict()
+        self.usage.refresh_from_db()
+        self.assertIsNone(self.usage.authorization_ended_at)
+        self.assertFalse(UsageAnomaly.objects.exists())
+        self.assertEqual(ActiveUsage.objects.get(usage=self.usage), marker)
