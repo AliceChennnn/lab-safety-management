@@ -3,6 +3,7 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 from django.db import OperationalError
+from django.db.transaction import TransactionManagementError
 from django.test import SimpleTestCase
 from django.utils import timezone
 
@@ -188,21 +189,57 @@ class OrgWorkflowTests(SimpleTestCase):
             self.assertEqual(call.kwargs["reason_code"], "SERVICE_UNAVAILABLE")
             self.assertIsNone(call.kwargs["target_id"])
 
+    def test_transaction_error_after_rollback_survives_independent_audit_failure(self):
+        original = TransactionManagementError()
+        self.submit.side_effect = original
+        outcomes = []
+
+        def fail_audit(**kwargs):
+            outcomes.append(self.receipt.outcome)
+            raise OperationalError()
+
+        self.denial.side_effect = fail_audit
+        with self.assertRaises(TransactionManagementError) as caught:
+            self.join()
+        self.assertIs(caught.exception, original)
+        self.submit.assert_called_once()
+        self.assertEqual(outcomes, [TransactionOutcome.ROLLED_BACK])
+        fields = self.denial.call_args.kwargs
+        self.assertEqual((fields["result"], fields["reason_code"]), (Result.FAILED, "TRANSACTION_MANAGEMENT_ERROR"))
+        self.assertIsNone(fields["target_id"])
+
+    def test_transaction_error_without_receipt_skips_business_and_audit(self):
+        original = TransactionManagementError()
+        self.prepare.side_effect = original
+        with self.assertRaises(TransactionManagementError) as caught:
+            self.join()
+        self.assertIs(caught.exception, original)
+        self.prepare.assert_called_once()
+        self.submit.assert_not_called()
+        self.denial.assert_not_called()
+
     def test_unconfirmed_rollback_does_not_produce_failed_record(self):
         @contextmanager
         def unconfirmed(request_ctx, *, evidence, **kwargs):
             evidence.receipt = self.receipt
             yield self.prepared
             self.receipt.outcome = TransactionOutcome.UNKNOWN
-            raise OperationalError()
+            raise error
 
         self.prepare.side_effect = unconfirmed
-        with self.assertRaises(OperationalError):
-            self.join()
+        for error in (OperationalError(), TransactionManagementError()):
+            self.submit.reset_mock()
+            with self.subTest(error=error), self.assertRaises(type(error)) as caught:
+                self.join()
+            self.assertIs(caught.exception, error)
+            self.submit.assert_called_once()
         self.denial.assert_not_called()
 
     def test_exit_classifications_propagate_without_retry_or_denial(self):
         for error in (CommitOutcomeUnknown(), PostCommitError()):
+            self.submit.reset_mock()
+            self.notify.reset_mock()
+
             @contextmanager
             def fail_on_exit(*args, **kwargs):
                 yield self.prepared
@@ -212,6 +249,6 @@ class OrgWorkflowTests(SimpleTestCase):
             with self.subTest(error=error), self.assertRaises(type(error)) as caught:
                 self.join()
             self.assertIs(caught.exception, error)
-        self.assertEqual(self.submit.call_count, 2)
-        self.assertEqual(self.notify.call_count, 2)
+            self.submit.assert_called_once()
+            self.notify.assert_called_once()
         self.denial.assert_not_called()

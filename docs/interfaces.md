@@ -174,6 +174,17 @@ A6.2/A7.2 均为 `TESTED`。A 的真实 MySQL 联合专项 15/15 通过，耗时
 - 六个入口固定使用 `foreground=True`。在公共事务内续期，在同一业务保存点完成 ORG 写入、`record_event` 和 `create_notifications`。用 `prepared.persisted_outcome(result)` 一次重读已持久化申请及其结果，构造通知上下文。审计上下文按实际业务范围独立确定，目标和批准结果 ID 均取自重读记录。正式驳回记 `SUCCESS`，业务快照及拒绝原因码遵循第 8 节。通知使用下面两组稳定键及空数据白名单。必要写入异常或返回的收件人集合不完整会使外层事务整体回滚，包括本次续期。
 - 退出事务后，预期业务拒绝记 `DENIED`，确认未提交的基础设施失败记 `FAILED`。无法核实 Session 时使用匿名平台范围。已核实身份但未完成对象授权时只保留基础身份和平台范围。仅已通过授权和锁内绑定的审批可带原申请目标，其中加入审批可带已验证的 LAB。提交回滚时省略新申请目标。独立审计异常不覆盖原异常。`CommitOutcomeUnknown` 和 `PostCommitError` 原样透传，禁止补记失败和自动重放。
 
+- B 已在 [PR #19 评论 7666946011](https://github.com/AliceChennnn/lab-safety-management/pull/19#issuecomment-7666946011) 确认 P04 增量。仅当 ORG workflow 已取得回执且结果为 `ROLLED_BACK` 时，才在退出事务后为 `TransactionManagementError` 独立尽力记录 `FAILED / TRANSACTION_MANAGEMENT_ERROR`。无回执或未确认回滚时直接传播该异常。保留原异常供页面按 500 处理。其他已确认未提交的基础设施失败沿用 `SERVICE_UNAVAILABLE`。
+
+### A8 页面接口交接（B 已确认，待实施）
+
+P03 公共接口已 MERGED（PR #8）。A 侧 ORG 真实 Session 调用、锁内重验和续期已通过分支专项。正式 ORG workflow 与注销的多连接动态撤权待 A9 验收，C 侧真实调用按自身任务跟踪。以下四项沿用 PR #19 评论 7666946011 的确认口径。
+
+1. 两个登录入口当前均跳转 `accounts:home`，A8 可先沿用。接入 `/platform/`（`accounts:platform_home`）时同步实现 ADMIN 登录分流及导航，平台首页由服务端重验 ADMIN 权限。
+2. 页面前置拒绝在业务事务外用 `record_denial` 记录 `PROTECTED_ACCESS / DENIED`，固定 `PLATFORM`，省略实验室和目标，仅使用当前核实的身份。未认证或会话失效记匿名 `AUTH_REQUIRED`。功能权限不足和已确认对象越权均记 `PERMISSION_DENIED`，分别返回 403 和 404。普通查无对象返回 404，禁止越范围探查。已有 workflow 审计时页面免重复记录。
+3. 通知标已读使用 POST 和 CSRF，按公共业务事务 → User 锁 → Session 锁 → 锁后重验处理。仅更新接收人为当前账号的未读通知，本人历史通知同样按接收人判断。重复操作保留首次 `read_at`。普通成功免新增审计，拒绝沿用第 2 项。
+4. 会话失效时，共享通知入口默认跳转业务登录并提供平台登录链接，平台专属页按路由进入平台登录。沿用现有失效请求的 Session Cookie 处理约定。
+
 ### A6.1 创建实验室申请内部写接口
 
 以下函数均在 `org.services`，返回本次写入的 `LabCreationRequest`。`request_id` 指业务申请主键，`ctx.request_id` 指服务端请求关联号。函数返回后由调用方继续协调同一事务，提交结果以公共事务回执为准。
@@ -362,7 +373,7 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 
 - A6.2/A7.2 在公共 `business_transaction` 中完成会话重验和授权，用实际申请的主键作 `target_id`，在同一业务保存点内调用 `record_event(..., result=Result.SUCCESS)`。创建成功审计的 `lab_id=None`。加入提交可使用 `BUSINESS_USER`，调用方在校验目标实验室后用实际申请的 `lab_id` 构造审计用 `OperationContext`。审批角色和申请对象均由调用方在锁内核实。正式驳回成功也使用 `SUCCESS`，审计异常须传播，以便回滚对应业务变更。
 - 快照使用 `{"status": "<状态>"}`。批准时可在 `after_data` 中加入对应的实际结果 ID，要求为正的有符号 BIGINT 范围整数。六类事件均禁止写入名称、描述、驳回自由文本、请求正文或凭据。
-- 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
+- 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
 
 ## 9 workflows 与实现顺序
 

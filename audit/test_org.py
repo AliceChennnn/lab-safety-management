@@ -102,6 +102,21 @@ class OrgAuditContractTests(SimpleTestCase):
         write.assert_not_called()
 
     @patch("audit.services._write_independent")
+    def test_transaction_management_error_is_org_failed_only(self, write):
+        reason = "TRANSACTION_MANAGEMENT_ERROR"
+        for action, result in (
+            (Action.LAB_JOIN_APPROVED, Result.DENIED),
+            (Action.PROTECTED_ACCESS, Result.FAILED),
+        ):
+            with self.subTest(action=action), self.assertRaises(ValueError):
+                record_denial(ctx=self.denied, action=action, result=result, reason_code=reason)
+        write.assert_not_called()
+        record_denial(ctx=self.denied, action=Action.LAB_CREATION_SUBMITTED,
+                      result=Result.FAILED, reason_code=reason)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[0]["reason_code"], reason)
+
+    @patch("audit.services._write_independent")
     def test_denial_fields_follow_verified_scope_and_target_whitelist(self, write):
         lab_context = DeniedAuditContext(
             1, ActorRole.MEMBER, Scope.LAB, 2, self.denied.now, "req-1", None,

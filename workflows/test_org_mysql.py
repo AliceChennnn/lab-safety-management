@@ -18,6 +18,7 @@ from common.exceptions import (
 )
 from notice.models import Notification
 from notice.services import create_notifications
+from org import services as org_services
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
 from tests.mysql import BusinessMySQLTestCase
 from workflows import org
@@ -305,6 +306,44 @@ class OrgWorkflowMySQLTests(BusinessMySQLTestCase):
         log = AuditLog.objects.get(request_id=ctx.request_id)
         self.assertEqual((log.result, log.actor_id, log.scope), (Result.FAILED, self.applicant.pk, Scope.PLATFORM))
         self.assertEqual((log.target_type, log.target_id), ("", None))
+
+    def test_transaction_error_rolls_back_writes_then_records_one_independent_failure(self):
+        ctx = self.login(self.applicant)
+        before = self.session_snapshot(ctx)
+        original = transaction.TransactionManagementError()
+
+        def fail_after_notice(**kwargs):
+            create_notifications(**kwargs)
+            raise original
+
+        with (
+            patch("org.services.submit_lab_join_request", wraps=org_services.submit_lab_join_request) as submit,
+            patch("notice.services.create_notifications", side_effect=fail_after_notice),
+            self.assertRaises(transaction.TransactionManagementError) as caught,
+        ):
+            org.submit_lab_join_request(request_ctx=ctx, lab_id=self.lab.pk)
+        self.assertIs(caught.exception, original)
+        submit.assert_called_once()
+        self.assertFalse(LabJoinRequest.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+        self.assertEqual(self.session_snapshot(ctx), before)
+        log = AuditLog.objects.get(request_id=ctx.request_id)
+        self.assertEqual((log.result, log.reason_code), (Result.FAILED, "TRANSACTION_MANAGEMENT_ERROR"))
+        self.assertEqual((log.action, log.actor_id), (Action.LAB_JOIN_SUBMITTED, self.applicant.pk))
+        self.assertEqual((log.scope, log.lab_id, log.target_type, log.target_id), (Scope.PLATFORM, None, "", None))
+
+    def test_nested_workflow_has_no_receipt_or_independent_audit(self):
+        ctx = self.login(self.applicant)
+        with (
+            transaction.atomic(),
+            patch("org.services.submit_lab_join_request") as submit,
+            patch("audit.services.record_denial") as denial,
+            self.assertRaises(transaction.TransactionManagementError),
+        ):
+            org.submit_lab_join_request(request_ctx=ctx, lab_id=self.lab.pk)
+        submit.assert_not_called()
+        denial.assert_not_called()
+        self.assertFalse(AuditLog.objects.filter(request_id=ctx.request_id).exists())
 
     def test_injected_lost_acknowledgement_does_not_retry_or_audit_failure(self):
         ctx = self.login(self.applicant)

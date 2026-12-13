@@ -54,6 +54,7 @@ _ORG_ACTIONS = {
     ),
     Action.LAB_JOIN_REJECTED: _OrgAction(Scope.LAB, ActorRole.LEADER, LabRequestStatus.REJECTED),
 }
+_ORG_FAILURE_REASONS = {"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"}
 _ORG_DENIAL_REASONS = {"AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
 
 
@@ -78,7 +79,7 @@ def _validate_org_fields(ctx, rule, result, reason_code, target_id):
             raise ValueError("This ORG action does not allow the supplied denial scope.")
         if ctx.actor_role is ActorRole.ANONYMOUS and target_id is not None:
             raise ValueError("Anonymous ORG denial must omit its target.")
-        allowed_reasons = _ORG_DENIAL_REASONS if result == Result.DENIED else {"SERVICE_UNAVAILABLE"}
+        allowed_reasons = _ORG_DENIAL_REASONS if result == Result.DENIED else _ORG_FAILURE_REASONS
         if reason_code not in allowed_reasons:
             raise ValueError("Reason is not allowed for this ORG audit action and result.")
 

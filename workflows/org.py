@@ -45,10 +45,14 @@ def _record_unsuccessful(request_ctx, action, evidence, prepared, error):
         else:
             target_type = "LAB_CREATION_REQUEST"
 
-    denied = isinstance(error, ExpectedBusinessError)
+    if isinstance(error, ExpectedBusinessError):
+        result, reason = Result.DENIED, error.code
+    elif isinstance(error, TransactionManagementError):
+        result, reason = Result.FAILED, "TRANSACTION_MANAGEMENT_ERROR"
+    else:
+        result, reason = Result.FAILED, "SERVICE_UNAVAILABLE"
     audit.record_denial(
-        ctx=identity, action=action, result=Result.DENIED if denied else Result.FAILED,
-        reason_code=error.code if denied else "SERVICE_UNAVAILABLE",
+        ctx=identity, action=action, result=result, reason_code=reason,
         target_type=target_type, target_id=target_id,
     )
 

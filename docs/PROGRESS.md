@@ -115,9 +115,9 @@
 
 | 主责 / 模块 | 已有证据支持的阶段 | 当前工作与边界 |
 | --- | --- | --- |
-| A / ORG、common | A0～A3、P01、P02 MERGED，A6/A7 及各子项 TESTED | 协调层专项 11/11，workflow 联合专项 15/15，分支全量集成 450/450 通过。待独立评审及 PR 合并。 |
+| A / ORG、common | A0～A3、P01、P02 MERGED，A6.1、A6.2、A7.1、A7.2 TESTED，A6/A7 汇总 IN_PROGRESS | 协调层专项 11/11，workflow 联合专项 15/15，分支全量集成 450/450 通过。汇总等待 A8 页面验收，PR #19 待合并。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
-| B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A/C 真实 Session 调用待验收；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
+| B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A 侧 ORG 真实 Session 调用、锁内重验及续期已通过分支专项验收，正式 workflow 多连接动态撤权待 A9 验收，C 侧真实调用按其任务单独跟踪；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
 | B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL 本地进度待 B 同步 | PR #10 原意见经 A 复核关闭；后续交付类别独立查询、必要状态写及资格校验；模型/查询存在不等于真实写 workflow/页面完成。 |
 | C / RES、USAGE、FAULT | C01–C03、P08 查询批 TESTED（PR #15 待评审合并）；C04–C06 IN_PROGRESS，首批内部服务仅本地验收 | 继续补齐状态转换，分批交接取消、异常与首报写能力；真实 workflow 和全组集成待验收。 |
 
@@ -172,7 +172,7 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 ## 8. 当前遗留事项索引
 
 - 需求设计正式评审与 v1.3 是否冻结仍待全组确认。
-- P02 已验收合并，P03 公共接口已合并；A/C 的真实 Session 调用、业务事务联动及各模块审计动作仍需分批验收。
+- P02 已验收合并，P03 公共接口 MERGED（PR #8）。A 侧 ORG 协调层和正式 workflow 的 MySQL 专项分别通过 11/11、15/15。A9 仍需验收多连接动态撤权，C 侧真实调用及其业务联动按自身任务跟踪。
 - A6.2/A7.2 已通过专项，最小真实业务链及复杂安全联动未完成；真实网络级 COMMIT 回执丢失实验仍待完成。
 - 全量集成、安全测试、跨平台回归、ZAP/静态分析整改及部署按实际实施记录，不预记通过。
 
@@ -814,4 +814,25 @@ A 提供的验收结果对应 `feature/org-workflows` 的 HEAD `9d0ae4d626b296e0
 | `python manage.py makemigrations --check --dry-run` | No changes detected |
 | `python manage.py test --noinput --verbosity 1` | 450/450 通过，耗时 102.293 秒，0 失败、0 错误、0 跳过。测试库正常创建及销毁。 |
 
-A6/A7 分支集成状态为 `TESTED`，待独立评审及 PR 合并。此前专项结果单独保留，不与全量计数累加。A8 页面联调及完整用例验收另行跟踪。`UNKNOWN` 已通过受控故障注入验证，真实网络层 COMMIT 确认丢失仍待验收。
+A6.1、A6.2、A7.1、A7.2 均为 `TESTED`。按 PR #19 独立评审 ORG-R03 修正，A6/A7 汇总均为 `IN_PROGRESS`，等待 A8 页面验收。此前专项结果单独保留，不与全量计数累加。`UNKNOWN` 已通过受控故障注入验证，真实网络层 COMMIT 确认丢失仍待验收。
+
+### PR #19 增量测试分类与后续事项
+
+2026-12-13，对照合并基点 `a8a067c` 和分支提交 `598d59f`，使用 Django `DiscoverRunner.build_suite()` 离线发现 8 个新增测试文件中的 107 个唯一测试 ID，按 `MySQLTransactionTestCase` 继承关系分类。本次仅核对分类，历史执行结果见上表。
+
+| 新增范围 | 普通 | 真实 MySQL | 合计 |
+|---|---:|---:|---:|
+| A6.1 创建内部服务 | 12 | 19 | 31 |
+| A7.1 加入内部服务 | 6 | 23 | 29 |
+| 共享协调层 | 11 | 11 | 22 |
+| 正式 ORG workflow | 10 | 15 | 25 |
+| 合计 | 39 | 68 | 107 |
+
+### PR #19 ORG-R01/R02 整改与接口交接（2026-12-13）
+
+- B 已在 [评论 7666946011](https://github.com/AliceChennnn/lab-safety-management/pull/19#issuecomment-7666946011) 确认 P04 契约。ORG 的 `FAILED` 增加 `TRANSACTION_MANAGEMENT_ERROR`，仅在取得回执且确认 `ROLLED_BACK` 后独立尽力记录，保留原异常供页面按 500 处理。无回执直接传播，`UNKNOWN` 和 `PostCommitError` 均禁止补记失败或重放。关联 UC-03/04、BR-AUDIT-18、SEC-REQ-21。
+- 本轮另增普通测试 3 项、MySQL 测试 2 项，强化未确认回滚、提交未知和提交后异常的逐次调用断言。离线使用 Django `DiscoverRunner` 执行 `audit.tests audit.test_org workflows.test_org workflows.test_org_context`，35/35 通过，0.088 秒，系统检查 0 issues。五个改动 Python 文件 `py_compile` 通过。Bandit 定向扫描 `audit/services.py` 和 `workflows/org.py`，仅报告 HEAD 已有的 B105 低危提示（`AUTH_CHANGE_PASSWORD` 动作名），中高危均为 0。
+- **ORG-R01/R02 整改专项验收通过，待独立增量复核。** A 执行 `python manage.py test workflows.test_org_mysql audit.test_org_mysql --noinput --verbosity 2`，真实 MySQL 专项 22/22 通过（ORG workflow 17 项、AUDIT 5 项），耗时 25.581 秒，0 失败、0 错误、0 跳过。系统检查 0 issues，测试库正常创建、迁移及销毁。
+- 两项新增 MySQL 测试均实际执行通过，验证业务回滚后仅保留一条独立失败日志，以及嵌套事务无回执时跳过业务调用和审计。此前 15/15 专项及 450/450 全量结果均属整改前版本，本轮未执行全量回归。
+- B 确认的首页分流、页面前置拒绝、通知标已读及共享入口会话失效约定见 `interfaces.md` §4。A8 仍为 TODO。P03 已合并，A 侧真实 Session 分支专项通过，C 侧按自身任务跟踪。
+- A9 保留正式 ORG workflow 与注销的多连接撤权验收，覆盖注销先完成时旧会话被拒绝，以及业务先持锁时注销等待并在完成后撤权。后续结合安全需求覆盖审计细化测试计划。
