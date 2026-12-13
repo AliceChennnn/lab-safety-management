@@ -769,11 +769,18 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 | `python manage.py check --database default` | 系统检查无问题。 |
 | `python manage.py makemigrations --check --dry-run` | 模型与迁移一致。 |
 | `python manage.py migrate --noinput` | 独立空库应用全部 26 项迁移，包含 `fault.0002_initial`。建成 25 张 InnoDB 表。 |
-| `python manage.py test --noinput --verbosity 2` | 255/255 通过，0 失败、0 错误、0 跳过，耗时 9.424 秒。新增 29 项，其中 23 项使用真实 MySQL。独立测试库 `test_labsafetyc` 正常创建及销毁，测试后查询确认已清理。 |
+| `python manage.py test --noinput --verbosity 2` | 255/255 通过，0 失败、0 错误、0 跳过，耗时 9.424 秒。新增 29 项，其中 7 项普通测试、22 项真实 MySQL 测试。独立测试库 `test_labsafetyc` 正常创建及销毁，测试后查询确认已清理。 |
 
 验收范围包括时段约束、实际占用、请假冲突查询及开放故障唯一性。当前及本人历史记录的访问授权、真实 Session 重验和写流程仍待联调与验收。
 
-C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
+2026-12-12 的分支记录。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
+
+### PR #15 评审整改
+
+2026-12-13，PR #15 源分支同步 `origin/main`（`4a8739e`）。半开区间用例的两笔预约均与实际写入的 30 分钟时段一致。新增 `ActiveUsage` 单设备双连接测试，使用不同使用记录验证未提交时锁等待，同一竞争连接在持锁方提交后重试得到 1062，持锁方回滚后重试成功。两种结果均核对最终唯一占用归属。
+
+- 在 macOS arm64、Python 3.13.12、Django 5.2.20 和独立 MySQL 8.0.46/InnoDB 上，`python manage.py check --database default` 和 `python manage.py makemigrations --check --dry-run` 通过。空库应用 28/28 条迁移，建立 28 张 InnoDB 表。
+- `python manage.py test --noinput --verbosity 2 reservation usage fault tests.test_c_foundation_mysql` 专项 **30/30** 通过，其中 7 项普通测试和 23 项真实 MySQL 测试，耗时 4.741 秒。全量 `python manage.py test --noinput --verbosity 2` **506/506** 通过，耗时 25.437 秒。两次均无失败、错误或跳过，测试库已销毁。
 
 ## M2.A6.2 / A7.2 共享事务协调基础
 
