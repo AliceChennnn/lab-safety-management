@@ -1,0 +1,195 @@
+import logging
+from dataclasses import dataclass
+from enum import StrEnum
+from ipaddress import ip_address
+
+from django.db import Error, connection
+
+from common.context import AnonymousAuditContext, DeniedAuditContext, OperationContext
+from common.enums import ActorRole, Scope
+from common.transactions import business_savepoint
+from org.models import LabRequestStatus
+
+from .models import AuditLog, Result
+
+logger = logging.getLogger(__name__)
+
+
+class Action(StrEnum):
+    REGISTER = "AUTH_REGISTER"
+    CREATE_ADMIN = "AUTH_CREATE_ADMIN"
+    LOGIN = "AUTH_LOGIN"
+    LOGOUT = "AUTH_LOGOUT"
+    CHANGE_PASSWORD = "AUTH_CHANGE_PASSWORD"
+    PROTECTED_ACCESS = "AUTH_PROTECTED_ACCESS"
+    LAB_CREATION_SUBMITTED = "LAB_CREATION_SUBMITTED"
+    LAB_CREATION_APPROVED = "LAB_CREATION_APPROVED"
+    LAB_CREATION_REJECTED = "LAB_CREATION_REJECTED"
+    LAB_JOIN_SUBMITTED = "LAB_JOIN_SUBMITTED"
+    LAB_JOIN_APPROVED = "LAB_JOIN_APPROVED"
+    LAB_JOIN_REJECTED = "LAB_JOIN_REJECTED"
+
+
+@dataclass(frozen=True)
+class _OrgAction:
+    scope: Scope
+    role: ActorRole
+    status: LabRequestStatus
+    approval_id_field: str | None = None
+
+    @property
+    def target_type(self) -> str:
+        return "LAB_CREATION_REQUEST" if self.scope is Scope.PLATFORM else "LAB_JOIN_REQUEST"
+
+
+_ORG_ACTIONS = {
+    Action.LAB_CREATION_SUBMITTED: _OrgAction(Scope.PLATFORM, ActorRole.BUSINESS_USER, LabRequestStatus.PENDING),
+    Action.LAB_CREATION_APPROVED: _OrgAction(
+        Scope.PLATFORM, ActorRole.PLATFORM_ADMIN, LabRequestStatus.APPROVED, "created_lab_id",
+    ),
+    Action.LAB_CREATION_REJECTED: _OrgAction(Scope.PLATFORM, ActorRole.PLATFORM_ADMIN, LabRequestStatus.REJECTED),
+    Action.LAB_JOIN_SUBMITTED: _OrgAction(Scope.LAB, ActorRole.BUSINESS_USER, LabRequestStatus.PENDING),
+    Action.LAB_JOIN_APPROVED: _OrgAction(
+        Scope.LAB, ActorRole.LEADER, LabRequestStatus.APPROVED, "created_membership_id",
+    ),
+    Action.LAB_JOIN_REJECTED: _OrgAction(Scope.LAB, ActorRole.LEADER, LabRequestStatus.REJECTED),
+}
+_ORG_FAILURE_REASONS = {"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"}
+_ORG_DENIAL_REASONS = {"AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
+
+
+_REASONS = {
+    (Action.REGISTER, Result.DENIED): {"STATE_CONFLICT", "INVALID_INPUT"},
+    (Action.LOGIN, Result.DENIED): {"LOGIN_REJECTED", "LOGIN_LOCKED", "ACCOUNT_DISABLED", "WRONG_ENTRY"},
+    (Action.CHANGE_PASSWORD, Result.DENIED): {"INVALID_INPUT"},
+    (Action.PROTECTED_ACCESS, Result.DENIED): {"AUTH_REQUIRED", "PERMISSION_DENIED"},
+}
+
+
+def _valid_id(value) -> bool:
+    return type(value) is int and 0 < value < 2**63
+
+
+def _validate_org_fields(ctx, rule, result, reason_code, target_id):
+    if result == Result.SUCCESS:
+        if ctx.scope is not rule.scope or ctx.actor_role is not rule.role or reason_code not in (None, ""):
+            raise ValueError("Invalid scope, actor role or reason for successful ORG audit event.")
+    else:
+        if ctx.scope not in (Scope.PLATFORM, rule.scope):
+            raise ValueError("This ORG action does not allow the supplied denial scope.")
+        if ctx.actor_role is ActorRole.ANONYMOUS and target_id is not None:
+            raise ValueError("Anonymous ORG denial must omit its target.")
+        allowed_reasons = _ORG_DENIAL_REASONS if result == Result.DENIED else _ORG_FAILURE_REASONS
+        if reason_code not in allowed_reasons:
+            raise ValueError("Reason is not allowed for this ORG audit action and result.")
+
+
+def _validate_org_payload(rule, before_data, after_data):
+    expected_before = None if rule.status == LabRequestStatus.PENDING else {"status": LabRequestStatus.PENDING}
+    if (before_data is not None and type(before_data) is not dict) or before_data != expected_before:
+        raise ValueError("Invalid previous status for this ORG audit action.")
+    if type(after_data) is not dict or after_data.get("status") != rule.status:
+        raise ValueError("Invalid resulting status for this ORG audit action.")
+    extra_fields = after_data.keys() - {"status"}
+    if extra_fields and (
+        extra_fields != {rule.approval_id_field} or rule.approval_id_field is None
+        or not _valid_id(after_data[rule.approval_id_field])
+    ):
+        raise ValueError("Invalid payload fields for this ORG audit action.")
+
+
+def _validate_auth_fields(ctx, action, result, reason_code, target_id):
+    if ctx.scope is not Scope.PLATFORM:
+        raise ValueError("This action requires platform scope.")
+    if result == Result.SUCCESS:
+        if not isinstance(ctx, OperationContext) or reason_code or action is Action.PROTECTED_ACCESS:
+            raise ValueError("Invalid context or reason for successful audit event.")
+        roles = (ActorRole.BUSINESS_USER, ActorRole.PLATFORM_ADMIN)
+        if action is Action.REGISTER:
+            roles = (ActorRole.BUSINESS_USER,)
+        elif action is Action.CREATE_ADMIN:
+            roles = (ActorRole.SYSTEM,)
+        if ctx.actor_role not in roles:
+            raise ValueError("Invalid actor role for successful audit event.")
+        if action is not Action.CREATE_ADMIN and target_id != ctx.actor_id:
+            raise ValueError("Target must be the authenticated account.")
+    else:
+        if reason_code not in _REASONS.get((action, result), ()) and not (
+            result == Result.FAILED and reason_code == "SERVICE_UNAVAILABLE"
+        ):
+            raise ValueError("Reason is not allowed for this audit action and result.")
+
+
+def _fields(ctx, action, result, reason_code, target_type, target_id):
+    org_rule = _ORG_ACTIONS.get(action)
+    if org_rule is None:
+        _validate_auth_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = "USER"
+    else:
+        _validate_org_fields(ctx, org_rule, result, reason_code, target_id)
+        allowed_target = org_rule.target_type
+    target_type = target_type or ""
+    if target_type or target_id is not None:
+        if action is Action.PROTECTED_ACCESS or target_type != allowed_target or not _valid_id(target_id):
+            raise ValueError("Target is not allowed for this audit action.")
+    elif result == Result.SUCCESS:
+        raise ValueError("Success requires a target.")
+
+    return dict(
+        actor_id=ctx.actor_id, actor_role=ctx.actor_role, scope=ctx.scope, lab_id=ctx.lab_id,
+        occurred_at=ctx.now, request_id=ctx.request_id, action=action, result=result,
+        reason_code=reason_code or "", target_type=target_type, target_id=target_id,
+        source_ip=str(ip_address(ip_address(ctx.source_ip).packed)) if ctx.source_ip is not None else None,
+    )
+
+
+def _write_independent(fields):
+    if connection.in_atomic_block:
+        raise ValueError("Failure audit requires an independent write after the business transaction.")
+    try:
+        if not connection.get_autocommit():
+            raise ValueError("Failure audit requires autocommit.")
+        return AuditLog.objects.create(**fields)
+    except Error:
+        logger.error("AUDIT_STORAGE_FAILED action=%s", fields["action"])
+        return None
+
+
+def record_event(*, ctx, action, target_type, target_id, result, reason_code=None,
+                 before_data=None, after_data=None):
+    """Write a success within its caller's transaction or an independently confirmed failure."""
+    if not isinstance(ctx, (OperationContext, AnonymousAuditContext)):
+        raise ValueError("A verified operation or anonymous login context is required.")
+    action, result = Action(action), Result(result)
+    anonymous_login = action is Action.LOGIN and result != Result.SUCCESS
+    if isinstance(ctx, AnonymousAuditContext) != anonymous_login:
+        raise ValueError("Anonymous audit context is required only for unsuccessful login attempts.")
+    org_rule = _ORG_ACTIONS.get(action)
+    if org_rule is not None:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful ORG audit events must use record_denial.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_org_payload(org_rule, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+
+    if any(value is not None and (type(value) is not dict or value)
+           for value in (before_data, after_data)):
+        raise ValueError("This audit action does not accept payload fields.")
+    fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+    if fields["result"] == Result.SUCCESS:
+        if not connection.in_atomic_block:
+            raise ValueError("Success audit requires the caller's transaction.")
+        return AuditLog.objects.create(**fields)
+    return _write_independent(fields)
+
+
+def record_denial(*, ctx, action, result, reason_code, target_type=None, target_id=None):
+    """Persist verified refusal facts without using them as business authorization."""
+    action, result = Action(action), Result(result)
+    if not isinstance(ctx, DeniedAuditContext) or result == Result.SUCCESS:
+        raise ValueError("An independently verified denial or failure is required.")
+    if action is Action.LOGIN:
+        raise ValueError("Login failures must use record_event with AnonymousAuditContext.")
+    fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+    return _write_independent(fields)

@@ -6,6 +6,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from enum import Enum
+from threading import local
 from typing import TYPE_CHECKING
 
 from django.contrib.auth import get_user_model
@@ -40,8 +41,10 @@ class _BusinessTransactionState:
 
 
 logger = logging.getLogger(__name__)
-_active: ContextVar[_BusinessTransactionState | None] = ContextVar(
-    "business_transaction_active", default=None
+# 同步事务占用整个线程的默认连接，回调切换 Context 也不能重入。
+_outer_transaction_owner = local()
+_locked_business: ContextVar[_BusinessTransactionState | None] = ContextVar(
+    "locked_business_transaction", default=None
 )
 _request_id_pattern = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -68,19 +71,23 @@ def _discard_connection(connection):
         connection.close()
 
 
-def _observe_atomic_exit(connection, stack, record_commit):
-    """仅在外层 atomic 退出时观察当前连接的方法。
+def _observe_atomic_exit(connection, original_driver, stack, record_commit):
+    """仅观察本次外层 atomic 在原物理连接上的提交。
 
     依赖 Django 5.2.20 的退出顺序：atomic 通过同一连接实例调用 commit()
-    或 rollback()，随后恢复 autocommit，成功提交时再运行 on_commit 回调。
+    或 rollback()，随后恢复 autocommit，期间可能重连或执行 on_commit 回调。
     Django 升级时须复核该顺序及对应测试。
     """
     commit = connection.commit
     rollback = connection.rollback
 
     def observe_commit():
-        if connection.connection is None:
-            raise ServiceUnavailable()
+        driver = connection.connection
+        if driver is None or driver is not original_driver:
+            stack.close()
+            if driver is None:
+                raise ServiceUnavailable()
+            return commit()
         record_commit(TransactionOutcome.UNKNOWN)
         try:
             commit()
@@ -89,6 +96,7 @@ def _observe_atomic_exit(connection, stack, record_commit):
             raise
         except BaseException:
             # 对 atomic 不会处理的异常，避免恢复 autocommit 时隐式提交。
+            stack.close()
             _discard_connection(connection)
             raise
         record_commit(TransactionOutcome.COMMITTED)
@@ -96,6 +104,10 @@ def _observe_atomic_exit(connection, stack, record_commit):
         stack.close()
 
     def guard_rollback():
+        # 回滚后 Django 可能在恢复 autocommit 时重连。此时原结果已定。
+        stack.close()
+        if connection.connection is not original_driver:
+            return rollback()
         try:
             rollback()
         except Error:
@@ -114,36 +126,30 @@ def _observe_atomic_exit(connection, stack, record_commit):
 
 
 def _log_unknown(request_id):
-    if isinstance(request_id, str) and _request_id_pattern.fullmatch(request_id):
-        logger.error("COMMIT_OUTCOME_UNKNOWN request_id=%s", request_id)
-    else:
-        logger.error("COMMIT_OUTCOME_UNKNOWN")
+    # 尽力记录，普通日志异常不能替换事务结果。
+    with suppress(Exception):
+        if isinstance(request_id, str) and _request_id_pattern.fullmatch(request_id):
+            logger.error("COMMIT_OUTCOME_UNKNOWN request_id=%s", request_id)
+        else:
+            logger.error("COMMIT_OUTCOME_UNKNOWN")
 
 
 @contextmanager
-def business_transaction(
-    *, lab_ids: Iterable[int] = (), request_id: str | None = None
+def observed_outer_transaction(
+    *, request_id: str | None = None
 ) -> Iterator[TransactionReceipt]:
-    """仅支持同步 Django/MySQL，持有默认库的全局写锁。
+    """观察默认库的最外层事务，适用于同步 Django/MySQL 调用。
 
-    lab_ids 预留，request_id 由可信入口提供。在 with 退出后读取事务回执。
-    提交结果不确定时抛出 CommitOutcomeUnknown。确认提交后的普通异常
-    抛出 PostCommitError，调用方按已提交处理，不记录业务失败或回滚审计。
+    调用方负责自身需要的行锁。本入口不获取全局锁或授予业务辅助函数权限。
+    request_id 由可信入口提供。在 with 退出后读取事务回执。
+    提交结果不确定时抛出 CommitOutcomeUnknown。确认提交后从 Django
+    退出流程传播的普通异常抛出 PostCommitError，调用方按已提交处理。
     进入 with 失败且未取得回执时，本次未提交业务写入。
-    必要业务通知和成功审计须在事务内完成，禁止委托给 on_commit。
+    必要写入须在事务内完成。on_commit 回调及其异常不得携带敏感数据。
     """
     connection = connections[DEFAULT_DB_ALIAS]
-    if _active.get() or connection.in_atomic_block:
-        raise TransactionManagementError("业务事务必须拥有最外层事务。")
-    if connection.vendor != "mysql" or not connection.features.has_select_for_update:
-        raise NotSupportedError("业务事务需要支持行锁的 MySQL 连接。")
-    try:
-        autocommit = transaction.get_autocommit()
-    except Error:
-        _discard_connection(connection)
-        raise
-    if not autocommit:
-        raise TransactionManagementError("进入业务事务前必须启用 autocommit。")
+    if getattr(_outer_transaction_owner, "active", False) or connection.in_atomic_block:
+        raise TransactionManagementError("事务入口必须拥有最外层事务。")
 
     receipt = TransactionReceipt()
     outcome = TransactionOutcome.ROLLED_BACK
@@ -153,46 +159,78 @@ def business_transaction(
         nonlocal outcome
         outcome = value
 
-    state = _BusinessTransactionState()
-    token = _active.set(state)
+    _outer_transaction_owner.active = True
     try:
-        with ExitStack() as atomic_exit, transaction.atomic(durable=True):
-            try:
+        if connection.vendor != "mysql" or not connection.features.has_select_for_update:
+            raise NotSupportedError("事务入口需要支持行锁的 MySQL 连接。")
+        try:
+            autocommit = transaction.get_autocommit()
+        except BaseException:
+            # 初始化可能已挂接驱动连接，随后才在连接信号或初始化步骤中失败。
+            _discard_connection(connection)
+            raise
+        if not autocommit:
+            raise TransactionManagementError("进入事务前必须启用 autocommit。")
+
+        try:
+            with ExitStack() as atomic_exit, transaction.atomic(durable=True):
+                original_driver = connection.connection
                 try:
-                    locked_rows = SystemWriteLock.objects.using(DEFAULT_DB_ALIAS)
-                    locked_rows.select_for_update().get(pk=1)
-                except SystemWriteLock.DoesNotExist:
-                    raise ServiceUnavailable() from None
-                state.locked_connection = connection
-                yield receipt
-                if transaction.get_rollback():
-                    raise ServiceUnavailable()
-            except BaseException as error:
-                body_error = error
-                raise
-            finally:
-                state.locked_connection = None
-                _observe_atomic_exit(connection, atomic_exit, record_commit)
-        if outcome is TransactionOutcome.ROLLED_BACK:
-            raise ServiceUnavailable()
-    except BaseException as error:
-        if outcome is TransactionOutcome.UNKNOWN:
-            _discard_connection(connection)
-            _log_unknown(request_id)
-            raise CommitOutcomeUnknown() from None
-        if error is not body_error:
-            _discard_connection(connection)
-        if outcome is TransactionOutcome.COMMITTED and isinstance(error, Exception):
-            raise PostCommitError() from None
-        raise
+                    yield receipt
+                    if transaction.get_rollback():
+                        raise ServiceUnavailable()
+                except BaseException as error:
+                    body_error = error
+                    raise
+                finally:
+                    _observe_atomic_exit(connection, original_driver, atomic_exit, record_commit)
+            if outcome is TransactionOutcome.ROLLED_BACK:
+                raise ServiceUnavailable()
+        except BaseException as error:
+            if outcome is TransactionOutcome.UNKNOWN:
+                _discard_connection(connection)
+                _log_unknown(request_id)
+                raise CommitOutcomeUnknown() from None
+            if error is not body_error:
+                _discard_connection(connection)
+            if outcome is TransactionOutcome.COMMITTED and isinstance(error, Exception):
+                raise PostCommitError() from None
+            raise
     finally:
         receipt._outcome = outcome
-        _active.reset(token)
+        del _outer_transaction_owner.active
+
+
+@contextmanager
+def business_transaction(
+    *, lab_ids: Iterable[int] = (), request_id: str | None = None
+) -> Iterator[TransactionReceipt]:
+    """在默认库的最外层事务持有全局写锁。
+
+    lab_ids 预留。回执和异常语义同 observed_outer_transaction。
+    必要业务通知和成功审计须在事务内完成，禁止委托给 on_commit。
+    """
+    with observed_outer_transaction(request_id=request_id) as receipt:
+        connection = connections[DEFAULT_DB_ALIAS]
+        try:
+            locked_rows = SystemWriteLock.objects.using(DEFAULT_DB_ALIAS)
+            locked_rows.select_for_update().get(pk=1)
+        except SystemWriteLock.DoesNotExist:
+            raise ServiceUnavailable() from None
+        state = _BusinessTransactionState()
+        state.locked_connection = connection
+        token = _locked_business.set(state)
+        try:
+            yield receipt
+        finally:
+            # 已复制的 Context 也持有该状态对象，先撤销权限再重置当前绑定。
+            state.locked_connection = None
+            _locked_business.reset(token)
 
 
 def _require_locked_business_transaction(*, error_message: str) -> None:
     connection = connections[DEFAULT_DB_ALIAS]
-    state = _active.get()
+    state = _locked_business.get()
     if state is None or state.locked_connection is not connection or not connection.in_atomic_block:
         raise TransactionManagementError(error_message)
     if transaction.get_rollback():
