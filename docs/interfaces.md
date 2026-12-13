@@ -241,6 +241,8 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 
 C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其内部 `report_fault_in_transaction` 与 C 服务 `report_fault` 接受相同的关键字参数，返回相同的 FaultReportResult，要求调用方持有已授权外层事务。普通报告使用自己的外层事务，开始/结束使用入口在原有已授权事务和保存点内复用同一协调逻辑。C 的 `report_fault` 返回 `FaultReportResult(report: FaultReport, created: bool)`，此结果仅供内部使用。created=True 时，协调者调用 B 的 `mark_equipment_suspected_fault`、C 的 `mark_usage_anomaly`（有实际使用时），并调用 A 的 NOTICE 与 B 的 AUDIT 各记录首次报告应有的消息与成功审计。使用异常为独立事件，按自身规则去重、通知及审计。created=False 时保留原报告并提示已有事件，跳过首次报告全部联动。故障确认时才批量取消未执行预约。
 
+EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Session 和实际报告对象，确认 `created=True` 后，在同一公共业务事务和保存点调用该入口。入口重验实验室、成员角色和设备归属，仅写入状态及预约开放标记。跨实验室或有效范围不存在时抛出 `ResourceNotFound`，归档设备抛出 `StateConflict`，角色不符合时抛出 `AccessDenied`。
+
 开始入口先重验当前会话、成员、本人预约与设备范围，处理相关到期事实，再根据是否发现故障分支：发现故障按 report_fault 的独立授权条件处理；正常开始才校验 APPROVED、窗口、资格、请假、健康、开放、实际占用。普通报告入口无需预约。归档或无权目标拒绝报告；报告成功或已有开放事件均不创建使用记录，不得作为一般开始失败抛异常导致报告回滚。重复报告不新增成功上报通知。结束发现新故障时先按报告和实际停止事实协调，确认结束后仍不得自动恢复预约开放。
 
 ## 8 audit（B）

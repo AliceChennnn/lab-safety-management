@@ -672,3 +672,7 @@ B09/P06 状态为 TESTED，原 HEAD `04da877` 已获 [A 的 Approve](https://git
 本轮定向回归使用 Windows、Python 3.13.2、Django 5.2.20、mysqlclient 2.3.2 和独立 MySQL 8.0.46/InnoDB。命令为 `python manage.py test qualification.test_mysql --noinput --verbosity 2`，15/15 通过（2.739 秒），0 失败、0 错误、0 跳过。临时实例端口 64943，测试库 `authm2testc4b0b7ae6316e47c`，空库迁移全部通过；测试库、临时实例及数据目录随后清理。开发库未执行迁移。`python manage.py check` 无问题，`python manage.py makemigrations --check --dry-run` 无差异。
 
 PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使用及继续使用接入，以及与审计和通知的组合验收仍待开展。
+
+## M2.P05 EQUIP 故障首报受限写
+
+`feature/equipment-fault-intake` 的 `equipment.services.mark_equipment_suspected_fault` 本地 TESTED。对应 BR-FAULT-01/02/03/08/09、UC-18、SEC-REQ-21。独立 MySQL 8.0.46/InnoDB 运行 `manage.py test equipment.test_fault_intake_mysql equipment.test_equipment_mysql --noinput --verbosity 2`，18/18 通过（2.054 秒），含双连接验证未提交状态不可见及失败回滚。离线运行 `manage.py test equipment.tests org.tests -v 1`，20/20 通过。`makemigrations --check --dry-run` 无差异。C08 接入后验证首次报告、设备状态、使用异常、成功审计和必要通知的整体事务。
