@@ -140,12 +140,20 @@ A 提供的真实 MySQL 全量验收为 214/214 通过，31.949 秒，含 125 �
 | `get_equipment_policy(equipment_id)` | PolicySnapshot | lab_id、category_id、requires_qualification、approval_mode、policy_version（设备/类别）、training_version；当前读取、不可用于陈旧授权 |
 | `require_qualification_for_interval(*, membership_id, equipment_id, start_at, end_at, now)` | None | 同 lab、当前有效成员、资格覆盖完整原预约区间且当前有效、培训版本匹配；不要求资格时仍须其他校验 |
 | `is_qualification_requirement_satisfied(*, membership_id, equipment_id, now)` | bool | 当前时刻是否满足资格要求；无要求可 true，失效不恢复；旧名 has_current_qualification 不再作为公共名 |
+| `list_current_qualifications(*, user_id, lab_id, now)` | list[QualificationSummary] | 当前有效成员本人，按当前资格与类别培训版本筛选，范围失效时抛出 `ResourceNotFound` |
+| `list_own_qualification_history(*, user_id)` | list[QualificationSummary] | 有效 BUSINESS 账号的本人有限历史。展示已保存的状态、期限、类别和实验室名称快照等摘要 |
 
 EQUIP 的三个只读接口位于 `equipment.selectors`。调用 `get_equipment_in_lab` 前须核验实验室访问权限。调用 `require_booking_open` 和 `get_equipment_policy` 前须从已授权范围或已核验的业务对象绑定真实设备 ID。
 
 - 在调用方已验证相应历史权限的场景，`get_equipment_in_lab` 可返回归档设备或归档实验室下的设备供内部处理。历史页面按各业务快照及权限规则展示。`get_equipment_policy` 可读取这些设备的当前配置，不授予操作权限，`policy_version` 固定为 `(设备策略版本, 类别策略版本)`。
 - `require_booking_open` 对归档实验室抛出 `ResourceNotFound`；在有效实验室中对归档、其他非可用或未开放预约的设备抛出 `StateConflict`。三个接口对不存在的设备或设备与类别归属不一致均抛出 `ResourceNotFound`，范围查询对非指定实验室设备也返回同样异常。
 - 关键写流程在持锁并重验身份后重新查询设备及策略。预约开放检查只判断实验室和设备的开放状态。
+
+QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的业务对象绑定成员关系与设备。写流程在公共事务内重验当前 Session，传入锁后采样的 `now`。本人查询的 `user_id` 来自当前认证账号。
+
+- 区间接口要求资格当前生效，并覆盖完整原预约的半开区间 `[start_at, end_at)`。到期时间等于 `end_at` 可覆盖区间，到期时间等于 `now` 时资格当前已失效。适用永久资格无需截止时间。非法 ID、无时区时间或倒置/空区间抛出 `InvalidInput`。
+- 设备、有效成员或同实验室绑定无效时，区间接口抛出 `ResourceNotFound`，当前时刻判断返回 `False`。资格不足或培训版本过时时，区间接口抛出 `StateConflict`。类别免资格时仍重验当前成员和设备范围，设备状态、预约窗口、实际占用与其他业务条件由各自入口校验。
+- 本人历史仅返回白名单摘要，不读取原实验室内部详情。资格到期即按时间拒绝授权，即使存储状态仍是 `ACTIVE`。取消资格要求、实质培训变更时失效原资格由策略写流程在事务内负责。
 
 开始使用必须校验完整预约区间及当前资格；实际继续使用的动态检查按当前要求和真实时间，已经终止不恢复。策略申请须校验申请人与审批人的当前权限及所有相关版本，不因重新获得权限复活。重新授予允许缩短，锁内重新评估未执行预约和当前使用。
 
@@ -253,6 +261,21 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 | 当前实验室范围已独立验证 | 仅事件允许当地日志访问时可使用 LAB 和已验证的 lab_id。请求中的 lab_id 不能建立审计范围。 |
 
 B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, target_type=None, target_id=None) -> AuditLog | None` 只接受 DENIED/FAILED，目标必须经服务端解析且在该动作白名单内，否则留空。此类型不能传给业务写服务或成功审计。事务结束后独立尽力写入，写入失败时返回 None，保留原拒绝结果，不递归审计。禁止写入凭据、Session key、原始请求正文等敏感信息。未认证登录失败继续使用 AnonymousAuditContext。
+
+### ORG 创建与加入审计（B04/P04）
+
+| `audit.services.Action` | 成功范围和角色 | `target_type` | `before_data` → `after_data` 中的状态 |
+| --- | --- | --- | --- |
+| `LAB_CREATION_SUBMITTED` | `PLATFORM`、`BUSINESS_USER` | `LAB_CREATION_REQUEST` | `None` → `PENDING` |
+| `LAB_CREATION_APPROVED` | `PLATFORM`、`PLATFORM_ADMIN` | `LAB_CREATION_REQUEST` | `PENDING` → `APPROVED`，可附 `created_lab_id` |
+| `LAB_CREATION_REJECTED` | `PLATFORM`、`PLATFORM_ADMIN` | `LAB_CREATION_REQUEST` | `PENDING` → `REJECTED` |
+| `LAB_JOIN_SUBMITTED` | `LAB`、`BUSINESS_USER` | `LAB_JOIN_REQUEST` | `None` → `PENDING` |
+| `LAB_JOIN_APPROVED` | `LAB`、`LEADER` | `LAB_JOIN_REQUEST` | `PENDING` → `APPROVED`，可附 `created_membership_id` |
+| `LAB_JOIN_REJECTED` | `LAB`、`LEADER` | `LAB_JOIN_REQUEST` | `PENDING` → `REJECTED` |
+
+- A6.2/A7.2 在公共 `business_transaction` 中完成会话重验和授权，用实际申请的主键作 `target_id`，在同一业务保存点内调用 `record_event(..., result=Result.SUCCESS)`。创建成功审计的 `lab_id=None`。加入提交可使用 `BUSINESS_USER`，调用方在校验目标实验室后用实际申请的 `lab_id` 构造审计用 `OperationContext`。审批角色和申请对象均由调用方在锁内核实。正式驳回成功也使用 `SUCCESS`，审计异常须传播，以便回滚对应业务变更。
+- 快照使用 `{"status": "<状态>"}`。批准时可在 `after_data` 中加入对应的实际结果 ID，要求为正的有符号 BIGINT 范围整数。六类事件均禁止写入名称、描述、驳回自由文本、请求正文或凭据。
+- 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
 
 ## 9 workflows 与实现顺序
 

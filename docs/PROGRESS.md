@@ -118,7 +118,7 @@
 | A / ORG、common | A0～A3、P01、P02 MERGED；A6.1/A7.1 TESTED | 共享事务及 AUTH 适配已验收合并。A6.2/A7.2 主要等待对应 ORG 审计动作及实际写能力；真实 Session、审计、通知与事务联动另验。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
 | B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A/C 真实 Session 调用待验收；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，优先交付 ORG 六个审计动作及实际写能力。审计范围查询与后续功能另计。 |
-| B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL 本地进度待 B 同步 | PR #10 原意见经 A 复核关闭；后续交付类别独立查询、必要状态写及资格校验；模型/查询存在不等于真实写 workflow/页面完成。 |
+| B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL B09/P06 TESTED，PR #17 A/C 评审通过、待合并 | QUAL 模型、迁移及查询接口已交付并补齐评审建议测试；C 在预约提交、人工批准、正常开始及继续使用中的实际接入待验收，资格写流程和页面另行推进。 |
 | C / RES、USAGE、FAULT | C01–C03、P08 查询批 TESTED（PR #15 待评审合并）；C04–C06 IN_PROGRESS，首批内部服务仅本地验收 | 继续补齐状态转换，分批交接取消、异常与首报写能力；真实 workflow 和全组集成待验收。 |
 
 任务 ID、细分交付、依赖、主责、验收条件及预计时间统一见 [PLAN 第 3 节](PLAN.md#3-m2-详细任务)。当前优先交接 ORG 创建与加入审计动作，推进 A6.2/A7.2 和 B/C 公共能力联调。模型/查询和独立内部能力可按确认契约并行，不等待完整页面链。
@@ -163,6 +163,8 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 修复后的早期工程检查另有记录。普通测试命令跑完 73 项（2.633 秒）。`python manage.py test --noinput --verbosity 2` 在当时的临时独立 MySQL 8.0.46 实例上退出码为 0，测试库及临时实例随后已清理。
 
 ## 8. 当前遗留事项索引
+
+- B09/P06 在 `feature/qualification-foundation` 为 TESTED，PR #17 已获 A/C Approve，待合并及 C 实际 workflow 接入验收。原 HEAD `04da877` 的 QUAL/EQUIP MySQL 回归 25/25（3.593 秒）和离线 20/20 为历史证据。本轮同步 `main@a8a067c` 后的 QUAL 定向回归与新增边界见下方记录。
 
 - 需求设计正式评审与 v1.3 是否冻结仍待全组确认。
 - P02 已验收合并，P03 公共接口已合并；A/C 的真实 Session 调用、业务事务联动及各模块审计动作仍需分批验收。
@@ -660,6 +662,16 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 验收范围包括时段约束、实际占用、请假冲突查询及开放故障唯一性。当前及本人历史记录的访问授权、真实 Session 重验和写流程仍待联调与验收。
 
 C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
+
+## PR #17 评审建议收尾（2026-12-13）
+
+B09/P06 状态为 TESTED，原 HEAD `04da877` 已获 [A 的 Approve](https://github.com/AliceChennnn/lab-safety-management/pull/17#pullrequestreview-6313854330) 和 [C 的 Approve](https://github.com/AliceChennnn/lab-safety-management/pull/17#pullrequestreview-6317035561)。本轮在 `feature/qualification-foundation` 合入 `main@a8a067c`，文档自动合并成功。模型、选择器和初始迁移沿用评审版本。
+
+补测覆盖设备换类别后完整区间校验拒绝，单独验证原资格仍有效且新旧类别培训版本相同的场景。本人历史摘要逐一断言完整八字段及其值。重新加入后旧成员资格只保留本人历史，新成员需重新授予后才可通过当前资格和完整区间校验，当前列表仅列新成员资格。
+
+本轮定向回归使用 Windows、Python 3.13.2、Django 5.2.20、mysqlclient 2.3.2 和独立 MySQL 8.0.46/InnoDB。命令为 `python manage.py test qualification.test_mysql --noinput --verbosity 2`，15/15 通过（2.739 秒），0 失败、0 错误、0 跳过。临时实例端口 64943，测试库 `authm2testc4b0b7ae6316e47c`，空库迁移全部通过；测试库、临时实例及数据目录随后清理。开发库未执行迁移。`python manage.py check` 无问题，`python manage.py makemigrations --check --dry-run` 无差异。
+
+PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使用及继续使用接入，以及与审计和通知的组合验收仍待开展。
 
 ## M2.P05 EQUIP 故障首报受限写
 
