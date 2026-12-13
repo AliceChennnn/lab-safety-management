@@ -17,6 +17,7 @@ from common.exceptions import (
 )
 from org.forms import LabCreationRequestForm, ReviewRejectionForm
 from org.models import LabCreationRequest
+from org.page_test_helpers import assert_request_pages
 
 
 MINE = "/me/lab-creation-requests/"
@@ -141,6 +142,29 @@ class CreationPageTests(SimpleTestCase):
         self.assertContains(response, "有效内容", status_code=400)
         self.refresh.assert_called_once()
         self.assertFalse(self.workflow.mock_calls)
+
+    def test_creation_lists_paginate_supplied_rows(self):
+        ids = list(range(21, 0, -1))
+        for url, query in ((MINE, self.rows.list_my_creation_requests),
+                           (REVIEWS, self.rows.list_creation_reviews)):
+            with self.subTest(url=url):
+                query.return_value = [dict(self.item, id=pk) for pk in ids]
+                assert_request_pages(self, self.client, url, ids)
+
+    def test_invalid_rejection_respects_creation_status(self):
+        for status in ("PENDING", "APPROVED", "REJECTED"):
+            with self.subTest(status=status):
+                self.item["status"] = status
+                response = self.client.post(DETAIL + "reject/", {"review_reason": " "})
+                if status == "PENDING":
+                    self.assertContains(response, "请填写有效内容", status_code=400)
+                    self.assertContains(response, DETAIL + "reject/", status_code=400)
+                else:
+                    self.assertContains(response, "本次驳回操作未执行", status_code=409)
+                    self.assertContains(response, f'href="{REVIEWS}"', status_code=409)
+                    self.assertNotContains(response, "<form", status_code=409)
+        self.assertFalse(self.workflow.mock_calls)
+        self.refresh.assert_not_called()
 
     def test_submit_whitelist_and_redirect(self):
         self.workflow.submit_lab_creation_request.return_value = LabCreationRequest(pk=5)

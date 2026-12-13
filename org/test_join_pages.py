@@ -3,6 +3,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.conf import settings
+from django.db.transaction import TransactionManagementError
 from django.test import Client, SimpleTestCase
 from django.urls import resolve, reverse
 
@@ -14,6 +15,7 @@ from common.exceptions import (
     ResourceNotFound, StateConflict,
 )
 from org.models import LabJoinRequest
+from org.page_test_helpers import assert_request_pages
 
 
 MINE = "/me/lab-join-requests/"
@@ -150,18 +152,36 @@ class JoinPageTests(SimpleTestCase):
             request_ctx=self.ctx, lab_id=3, request_id=9, review_reason="note")
         self.refresh.assert_not_called()
 
+    def test_join_lists_paginate_supplied_rows(self):
+        ids = list(range(21, 0, -1))
+        for url, query in ((MINE, self.rows.list_my_join_requests), (QUEUE, self.rows.list_join_reviews)):
+            with self.subTest(url=url):
+                query.return_value = [dict(self.item, id=pk) for pk in ids]
+                assert_request_pages(self, self.client, url, ids)
+
     def test_invalid_rejection_renders_scoped_form(self):
         for reason in (" ", "x" * 500 + " "):
             response = self.client.post(DETAIL + "reject/", {"review_reason": reason})
             self.assertContains(response, DETAIL + "reject/", status_code=400)
+            self.assertIn("review_reason", response.context["form"].errors)
+        for status in ("APPROVED", "REJECTED"):
+            with self.subTest(status=status):
+                self.item["status"] = status
+                response = self.client.post(DETAIL + "reject/", {"review_reason": " "})
+                self.assertContains(response, "本次驳回操作未执行", status_code=409)
+                self.assertContains(response, f'href="{QUEUE}"', status_code=409)
+                self.assertNotContains(response, "<form", status_code=409)
         self.assertFalse(self.workflow.mock_calls)
         self.refresh.assert_not_called()
 
     def test_workflow_errors_do_not_repeat_audit_or_refresh(self):
+        approve = self.workflow.approve_lab_join_request
         for error, status in ((StateConflict(), 409), (AuthRequired(), 302), (AccessDenied(), 403),
                               (CommitOutcomeUnknown(), 503), (PostCommitError(), 503)):
-            self.workflow.approve_lab_join_request.side_effect = error
+            approve.reset_mock()
+            approve.side_effect = error
             response = self.client.post(DETAIL + "approve/")
+            approve.assert_called_once_with(request_ctx=self.ctx, lab_id=3, request_id=9)
             self.assertEqual(response.status_code, status)
             self.assertNotIn(settings.SESSION_COOKIE_NAME, response.cookies)
             if status == 503:
@@ -170,5 +190,19 @@ class JoinPageTests(SimpleTestCase):
                 self.assertNotContains(response, "<form", status_code=503)
         self.workflow.submit_lab_join_request.side_effect = StateConflict
         self.assertContains(self.client.post(SUBMIT), MINE, status_code=409)
+        self.workflow.submit_lab_join_request.assert_called_once_with(request_ctx=self.ctx, lab_id=3)
+        self.audit.assert_not_called()
+        self.refresh.assert_not_called()
+
+    def test_approval_transaction_management_error_is_safe(self):
+        approve = self.workflow.approve_lab_join_request
+        approve.side_effect = TransactionManagementError("private")
+        response = self.client.post(DETAIL + "approve/")
+        approve.assert_called_once_with(request_ctx=self.ctx, lab_id=3, request_id=9)
+        self.assertContains(response, "系统内部错误", status_code=500)
+        self.assertContains(response, f'href="{QUEUE}"', status_code=500)
+        for text in ("private", "<form", "已提交", "未提交"):
+            self.assertNotContains(response, text, status_code=500)
+        self.assertNotIn(settings.SESSION_COOKIE_NAME, response.cookies)
         self.audit.assert_not_called()
         self.refresh.assert_not_called()

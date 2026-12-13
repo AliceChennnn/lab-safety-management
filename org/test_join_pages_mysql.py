@@ -12,6 +12,7 @@ from audit.services import Action
 from common.exceptions import ServiceUnavailable
 from notice.models import Notification
 from org.models import Lab, LabJoinRequest, LabMembership
+from org.page_test_helpers import assert_database_order
 from tests.mysql import BusinessMySQLTestCase
 
 
@@ -57,6 +58,33 @@ class JoinPageMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(response.url, f"{MINE}{item.pk}/")
         return item, f"{self.queue}{item.pk}/"
 
+    def test_my_join_pages_order_equal_timestamps_by_descending_pk(self):
+        now = timezone.now()
+        ids = []
+        for i in range(21):
+            lab = Lab.objects.create(name=f"Lab {i}", created_by=self.owner)
+            ids.append(LabJoinRequest.objects.create(applicant=self.user, lab=lab, created_at=now).pk)
+        other = User.objects.create_user(username="other")
+        LabJoinRequest.objects.create(applicant=other, lab=self.lab)
+        assert_database_order(self, self.reader, MINE, LabJoinRequest, ids)
+
+    def test_local_pages_order_equal_timestamps_by_descending_pk(self):
+        now = timezone.now()
+        ids = []
+        for i in range(21):
+            applicant = User.objects.create_user(username=f"applicant{i}")
+            ids.append(LabJoinRequest.objects.create(applicant=applicant, lab=self.lab, created_at=now).pk)
+        other = Lab.objects.create(name="Outside", created_by=self.owner)
+        LabJoinRequest.objects.create(applicant=self.user, lab=other)
+        assert_database_order(self, self.leader, self.queue, LabJoinRequest, ids)
+
+    def assert_stale_rejection(self, detail):
+        before = self.activity(self.leader)
+        response = self.post(self.leader, detail + "reject/", review_reason=" ")
+        self.assertContains(response, "本次驳回操作未执行", status_code=409)
+        self.assertContains(response, f'href="{self.queue}"', status_code=409)
+        self.assertEqual(self.activity(self.leader), before)
+
     def test_join_badge_is_local_and_only_visible_to_current_leader(self):
         _, detail = self.submit()
         other = Lab.objects.create(name="Other", created_by=self.owner)
@@ -93,6 +121,7 @@ class JoinPageMySQLTests(BusinessMySQLTestCase):
         member = LabMembership.objects.get(user=self.user, lab=self.lab)
         self.assertEqual((member.pk, member.status, member.role), (item.created_membership_id, "ACTIVE", "MEMBER"))
         self.assertNotContains(self.leader.get(detail), "批准加入")
+        self.assert_stale_rejection(detail)
         self.assertContains(self.reader.get(f"{MINE}{item.pk}/"), "已批准")
         self.assertContains(self.reader.get(self.home), "普通成员")
         self.assertNotContains(self.reader.get(self.home), self.queue)
@@ -107,6 +136,7 @@ class JoinPageMySQLTests(BusinessMySQLTestCase):
         self.assertRedirects(response, detail, fetch_redirect_response=False)
         self.assertContains(self.reader.get(f"{MINE}{item.pk}/"), "&lt;why&gt;")
         self.assertNotContains(self.leader.get(detail), detail + "reject/")
+        self.assert_stale_rejection(detail)
         self.assertEqual(AuditLog.objects.get(action=Action.LAB_JOIN_REJECTED).result, Result.SUCCESS)
         self.assertFalse(LabMembership.objects.filter(user=self.user).exists())
         self.assertContains(self.reader.get(self.overview), self.join)

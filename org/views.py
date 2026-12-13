@@ -1,10 +1,11 @@
 from django.core.paginator import Paginator
 from django.shortcuts import redirect, render
 
-from common.exceptions import ResourceNotFound
+from common.exceptions import ResourceNotFound, StateConflict
 from common.page_responses import ObjectAccessDenied, business_read_page, protected_page
 from org import selectors
 from org.forms import LabCreationRequestForm, ReviewRejectionForm
+from org.models import LabRequestStatus
 from org.permissions import require_lab_leader, require_lab_member
 from workflows import org as workflow
 
@@ -90,6 +91,11 @@ def creation_review_approve(request, *, request_ctx, request_id):
     return redirect("org:creation_review_detail", request_id=request_id)
 
 
+def _require_pending_for_form_errors(item):
+    if item["status"] != LabRequestStatus.PENDING:
+        raise StateConflict("申请状态已变更，本次驳回操作未执行。请查询当前申请状态。")
+
+
 @protected_page(platform=True, methods=("POST",), result_list="org:creation_review_list")
 def creation_review_reject(request, *, request_ctx, request_id):
     if not 0 < request_id < 2**63:
@@ -97,6 +103,7 @@ def creation_review_reject(request, *, request_ctx, request_id):
     form = ReviewRejectionForm(request.POST)
     if not form.is_valid():
         item = selectors.get_creation_review(request_id=request_id)
+        _require_pending_for_form_errors(item)
         return render(request, "org/request_detail.html",
                       {"item": item, "platform": True, "form": form,
                        "pending_count": selectors.pending_creation_count()}, status=400)
@@ -163,6 +170,7 @@ def join_review_approve(request, *, request_ctx, lab_id, request_id, scope):
 def join_review_reject(request, *, request_ctx, lab_id, request_id, scope):
     form = ReviewRejectionForm(request.POST)
     if not form.is_valid():
+        _require_pending_for_form_errors(scope["item"])
         return render(request, "org/request_detail.html", {
             **scope, "form": form, "pending_count": selectors.pending_join_count(lab_id=lab_id),
         }, status=400)

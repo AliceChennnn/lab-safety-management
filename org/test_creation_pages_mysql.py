@@ -4,6 +4,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.sessions.models import Session
 from django.test import Client
+from django.utils import timezone
 
 from accounts.models import User
 from audit.models import AuditLog, Result
@@ -11,6 +12,7 @@ from audit.services import Action
 from common.exceptions import ServiceUnavailable
 from notice.models import Notification
 from org.models import Lab, LabCreationRequest, LabMembership
+from org.page_test_helpers import assert_database_order
 from tests.mysql import BusinessMySQLTestCase
 
 
@@ -57,6 +59,31 @@ class CreationPageMySQLTests(BusinessMySQLTestCase):
         self.assertEqual((item.proposed_name, item.proposed_description), ("<Local>", " X "))
         return item, f"{REVIEWS}{item.pk}/"
 
+    def creation_ids(self):
+        now = timezone.now()
+        return [
+            LabCreationRequest.objects.create(
+                applicant=self.applicant, proposed_name=f"Lab {i}", created_at=now,
+            ).pk for i in range(21)
+        ]
+
+    def test_my_creation_pages_order_equal_timestamps_by_descending_pk(self):
+        ids = self.creation_ids()
+        other = User.objects.create_user(username="other")
+        LabCreationRequest.objects.create(applicant=other, proposed_name="Outside")
+        assert_database_order(self, self.reader, MINE, LabCreationRequest, ids)
+
+    def test_platform_pages_order_equal_timestamps_by_descending_pk(self):
+        ids = self.creation_ids()
+        assert_database_order(self, self.platform, REVIEWS, LabCreationRequest, ids)
+
+    def assert_stale_rejection(self, detail):
+        before = self.session(self.platform)
+        response = self.post(self.platform, detail + "reject/", review_reason=" ")
+        self.assertContains(response, "本次驳回操作未执行", status_code=409)
+        self.assertContains(response, f'href="{REVIEWS}"', status_code=409)
+        self.assertEqual(self.session(self.platform), before)
+
     def test_platform_badge_tracks_only_pending_creations(self):
         _, detail = self.submit()
         second = LabCreationRequest.objects.create(applicant=self.applicant, proposed_name="Second")
@@ -85,6 +112,7 @@ class CreationPageMySQLTests(BusinessMySQLTestCase):
         leader = LabMembership.objects.get(lab=item.created_lab)
         self.assertEqual((leader.user_id, leader.role, leader.status), (self.applicant.pk, "LEADER", "ACTIVE"))
         self.assertNotContains(self.platform.get(detail), detail + "approve/")
+        self.assert_stale_rejection(detail)
         self.assertContains(self.reader.get(f"{MINE}{item.pk}/"), "已批准")
         home = f"/labs/{item.created_lab_id}/"
         self.assertContains(self.reader.get("/me/labs/"), home)
@@ -98,6 +126,7 @@ class CreationPageMySQLTests(BusinessMySQLTestCase):
     def test_rejection_is_terminal_and_escaped(self):
         item, detail = self.submit()
         self.post(self.platform, detail + "reject/", review_reason=" <reason> ", expected=detail)
+        self.assert_stale_rejection(detail)
         item.refresh_from_db()
         self.assertEqual((item.status, item.review_reason), ("REJECTED", "<reason>"))
         self.assertNotContains(self.platform.get(detail), detail + "reject/")
