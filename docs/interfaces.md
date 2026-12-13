@@ -19,7 +19,7 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 | `business_transaction(*, lab_ids: Iterable[int] = (), request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 包装共享入口，在事务内获取 `SystemWriteLock(pk=1)`。锁记录缺失时抛出 `ServiceUnavailable`，不自动补种。`lab_ids` 为未来优化预留。 |
 | `lock_users(*, user_ids: Iterable[int])` | `dict[int, User]` | 仅限持有当前连接全局业务锁的事务，按 User 主键升序加锁。 |
 | `business_savepoint()` | context manager | 仅限持有当前连接全局业务锁的事务。预期业务拒绝须先退出保存点、完成回滚，再由外层捕获。 |
-| `prepare_operation_context(request_ctx, *, scope, lab_id=None, user_ids=())` | OperationContext | 由 workflow 协调 B 的认证及 A 的权限；先确定并锁全部必要账号；取得必要 Session 等记录锁后取时，重验会话、账号及范围，成功才构造 |
+| `workflows.org_context.prepare_operation_context` | context manager，yield `PreparedOperation` | A6.2/A7.2 内部实现见第 4 节。操作类型决定角色、目标和所需的账号集合。 |
 | `system_context(*, now, scope, lab_id=None, event_key)` | OperationContext | 仅内部定时/到期事件，真实系统角色 |
 
 业务权限在全局锁取得后授予，在外层 `atomic` 退出前撤销。独立 AUTH 事务使用共享入口，按 User → Session 的顺序取锁，不能调用 `lock_users` 或 `business_savepoint`。回调中新开的普通事务也不能取得原事务的业务权限。必要业务写入、成功审计和必要通知须在事务体内完成。提交后回调及其异常不得携带可能被 Django 记录的敏感数据。
@@ -129,6 +129,114 @@ A 提供的真实 MySQL 全量验收为 214/214 通过，31.949 秒，含 125 �
 - C 在人工审核模式的新预约提交时检查例外，旧待审预约始终使用人工授权，即使负责人数量或审核模式改变。A 的请假、B 的资格及策略模块对既有待审申请同样拒绝本人批准。其后续处置待主责确认。B 须校验策略申请的失效记录及原版本，权限恢复不复活旧申请。真正的对象绑定、Session 重验及联动结果由各模块集成测试验收。
 
 追踪：BR-AUTH-06/07/10/12、BR-EQUIP-11～15、BR-QUAL-03/04/07～09、BR-RES-02/03/15/17/34/35、BR-LEAVE-09～13；UC-08/09/11/13/14/22；SEC-REQ-04～07。A3 实现 SEC-REQ-07 的职责分离和本人例外判断，其余业务条件及审计由触发方落实。
+
+### A6.2 / A7.2 共享事务协调基础
+
+`workflows.org_context` 提供以下内部接口。由受信 workflow 选择 `OrgOperation` 和是否为合法前台交互，从 AUTH 的 `request_context(request)` 获取 `RequestContext`。外部输入只可作为经过校验的目标 ID，角色、时间、会话状态和收件人均由服务端确定。
+
+```python
+@contextmanager
+def prepare_operation_context(
+    request_ctx: RequestContext, *, operation: OrgOperation, lab_id: int | None = None,
+    request_id: int | None = None, foreground: bool = False,
+    evidence: OperationEvidence | None = None,
+) -> Iterator[PreparedOperation]
+```
+
+| OrgOperation | 必传目标 | 业务 ctx 范围 / 角色 | recipient_ids |
+|---|---|---|---|
+| `SUBMIT_CREATION` | 无 | PLATFORM / BUSINESS_USER | 当前全部启用的 ADMIN |
+| `REVIEW_CREATION` | request_id | PLATFORM / PLATFORM_ADMIN | 实际申请人 |
+| `SUBMIT_JOIN` | lab_id | PLATFORM / BUSINESS_USER | 目标实验室全部当前有效负责人 |
+| `REVIEW_JOIN` | lab_id、request_id | LAB / LEADER | 当地实际申请人 |
+
+- 目标参数须为正的有符号 BIGINT，未列出的参数须为 `None`。业务申请主键为 `prepared.request_id`，服务端请求关联号为 `prepared.ctx.request_id`。加入提交使用 `prepared.lab_id`，业务上下文保持平台范围。业务入口仍须完成前置身份和范围检查。
+- 上下文管理器进入 `business_transaction` 后，仅为规划账号锁预读候选接收人或限定范围的申请人 ID。一次调用 `lock_users` 按主键升序锁齐操作者及候选账号，再调用 `lock_session`。加入业务锁实验室和相关当前成员关系，加入提交还锁本人的当地待审记录。审批锁目标申请，加入审批始终按目标实验室过滤。取得必要行锁后才取服务器时间，调用 `revalidate_session`，按当前账号类型和 `require_active_lab` 或 `require_lab_leader` 重验适用范围。缺失或跨范围的审批目标在授权后统一抛出 `ResourceNotFound`。
+- 提交锁后重查最终集合，加入复用 `get_effective_leader_user_ids`。若增加未纳入锁计划的接收人或审批申请人绑定变化，抛出 `StateConflict`，由外层回滚。正式 workflow 在无必要收件人时抛出 `StateConflict`，按 BR-AUTH-12 暂停依赖负责人的操作，创建申请也须有可接收待审通知的有效管理员。通过授权后，仅 `foreground=True` 调用 `refresh_locked_session`，续期与外层事务一同提交或回滚。后续若再等待锁或临近时限，须重新取时并重验。
+- `with` 内使用 `prepared.ctx` 调用 ORG。业务 `event_key` 初值为请求关联号。`prepared.notification_context(result: LabCreationRequest | LabJoinRequest) -> OperationContext` 按本次操作、实际申请主键、主体、时间和范围重读结果，派生下表约定的通知范围及稳定键。保留原角色和操作者，派生值仅供 NOTICE，不能据此取得成员或审批权限。结果绑定错误抛出 `NotificationContractError`。通知目标访问另行授权。
+- `prepared.receipt` 直接沿用公共回执。每次 workflow 创建独立的 `OperationEvidence`，保存本次回执及 Session 重验通过后的平台基础身份，用于角色或范围校验失败时的独立审计。该对象仅承载审计依据。
+
+### A6.2 / A7.2 正式 ORG workflow
+
+A6.2/A7.2 均为 `TESTED`。A 的真实 MySQL 联合专项 15/15 通过，耗时 21.532 秒。`UNKNOWN` 采用受控故障注入，真实网络层 COMMIT 确认丢失仍待验收。[专项记录](PROGRESS.md#a-的-a62a72-真实-mysql-联合验收)
+
+`workflows.org` 提供六个前台业务入口。仅受信调用方传入 AUTH 的 `RequestContext`。各函数在外层成功退出后返回本次重读的申请对象。创建返回 `LabCreationRequest`，加入返回 `LabJoinRequest`。
+
+| 函数签名 | 业务身份 | 成功审计范围 | 通知范围及接收人 |
+|---|---|---|---|
+| `submit_lab_creation_request(*, request_ctx: RequestContext, proposed_name: str, proposed_description: str = "")` | PLATFORM / BUSINESS_USER | PLATFORM | PLATFORM，全部启用的 ADMIN |
+| `approve_lab_creation_request(*, request_ctx: RequestContext, request_id: int)` | PLATFORM / PLATFORM_ADMIN | PLATFORM | 新建 LAB，申请人 |
+| `reject_lab_creation_request(*, request_ctx: RequestContext, request_id: int, review_reason: str)` | PLATFORM / PLATFORM_ADMIN | PLATFORM | PLATFORM，申请人 |
+| `submit_lab_join_request(*, request_ctx: RequestContext, lab_id: int)` | PLATFORM / BUSINESS_USER | 实际 LAB / BUSINESS_USER | 实际 LAB，全部有效当地负责人 |
+| `approve_lab_join_request(*, request_ctx: RequestContext, lab_id: int, request_id: int)` | LAB / LEADER | 实际 LAB | 实际 LAB，申请人 |
+| `reject_lab_join_request(*, request_ctx: RequestContext, lab_id: int, request_id: int, review_reason: str)` | LAB / LEADER | 实际 LAB | 实际 LAB，申请人 |
+
+- 六个入口固定使用 `foreground=True`。在公共事务内续期，在同一业务保存点完成 ORG 写入、`record_event` 和 `create_notifications`。用 `prepared.persisted_outcome(result)` 一次重读已持久化申请及其结果，构造通知上下文。审计上下文按实际业务范围独立确定，目标和批准结果 ID 均取自重读记录。正式驳回记 `SUCCESS`，业务快照及拒绝原因码遵循第 8 节。通知使用下面两组稳定键及空数据白名单。必要写入异常或返回的收件人集合不完整会使外层事务整体回滚，包括本次续期。
+- 退出事务后，预期业务拒绝记 `DENIED`，确认未提交的基础设施失败记 `FAILED`。无法核实 Session 时使用匿名平台范围。已核实身份但未完成对象授权时只保留基础身份和平台范围。仅已通过授权和锁内绑定的审批可带原申请目标，其中加入审批可带已验证的 LAB。提交回滚时省略新申请目标。独立审计异常不覆盖原异常。`CommitOutcomeUnknown` 和 `PostCommitError` 原样透传，禁止补记失败和自动重放。
+
+- B 已在 [PR #19 评论 7666946011](https://github.com/AliceChennnn/lab-safety-management/pull/19#issuecomment-7666946011) 确认 P04 增量。仅当 ORG workflow 已取得回执且结果为 `ROLLED_BACK` 时，才在退出事务后为 `TransactionManagementError` 独立尽力记录 `FAILED / TRANSACTION_MANAGEMENT_ERROR`。无回执或未确认回滚时直接传播该异常。保留原异常供页面按 500 处理。其他已确认未提交的基础设施失败沿用 `SERVICE_UNAVAILABLE`。
+
+### A8 页面接口交接（B 已确认，待实施）
+
+P03 公共接口已 MERGED（PR #8）。A 侧 ORG 真实 Session 调用、锁内重验和续期已通过分支专项。正式 ORG workflow 与注销的多连接动态撤权待 A9 验收，C 侧真实调用按自身任务跟踪。以下四项沿用 PR #19 评论 7666946011 的确认口径。
+
+1. 两个登录入口当前均跳转 `accounts:home`，A8 可先沿用。接入 `/platform/`（`accounts:platform_home`）时同步实现 ADMIN 登录分流及导航，平台首页由服务端重验 ADMIN 权限。
+2. 页面前置拒绝在业务事务外用 `record_denial` 记录 `PROTECTED_ACCESS / DENIED`，固定 `PLATFORM`，省略实验室和目标，仅使用当前核实的身份。未认证或会话失效记匿名 `AUTH_REQUIRED`。功能权限不足和已确认对象越权均记 `PERMISSION_DENIED`，分别返回 403 和 404。普通查无对象返回 404，禁止越范围探查。已有 workflow 审计时页面免重复记录。
+3. 通知标已读使用 POST 和 CSRF，按公共业务事务 → User 锁 → Session 锁 → 锁后重验处理。仅更新接收人为当前账号的未读通知，本人历史通知同样按接收人判断。重复操作保留首次 `read_at`。普通成功免新增审计，拒绝沿用第 2 项。
+4. 会话失效时，共享通知入口默认跳转业务登录并提供平台登录链接，平台专属页按路由进入平台登录。沿用现有失效请求的 Session Cookie 处理约定。
+
+### A6.1 创建实验室申请内部写接口
+
+以下函数均在 `org.services`，返回本次写入的 `LabCreationRequest`。`request_id` 指业务申请主键，`ctx.request_id` 指服务端请求关联号。函数返回后由调用方继续协调同一事务，提交结果以公共事务回执为准。
+
+| 函数 | 锁内校验与写入 |
+|---|---|
+| `submit_lab_creation_request(*, ctx: OperationContext, proposed_name: str, proposed_description: str = "")` | `PLATFORM` 范围，角色 `BUSINESS_USER`，当前账号为启用的 `BUSINESS`。名称原始长度至多 100 字符，去首尾空白后须非空。描述至多 2000 字符，可为空并保留原文。以数据库核实的操作者为申请人，创建 `PENDING` 申请。 |
+| `approve_lab_creation_request(*, ctx: OperationContext, request_id: int)` | `PLATFORM` 范围，角色 `PLATFORM_ADMIN`，当前账号为启用的 `ADMIN`。重读 `PENDING` 申请及实际申请人，要求申请人仍为启用的 `BUSINESS`。按申请名称和描述创建 `ACTIVE` 实验室，`created_by` 为申请人。随后为该申请人建立 `ACTIVE` / `LEADER` 关系（`active_marker=1`），最后标记 `APPROVED` 并写入实际审批人、时间和 `created_lab`。 |
+| `reject_lab_creation_request(*, ctx: OperationContext, request_id: int, review_reason: str)` | 同批准的审批人和范围校验。原因原始长度至多 500 字符，去首尾空白后须非空。将 `PENDING` 更新为 `REJECTED` 并记录实际审批人、时间和原因。 |
+
+- 提交仅写申请，驳回仅更新申请。建档、加入和审批时间均使用锁后的 `ctx.now`。平台角色按实际账号类型判定。审批接口从数据库取得所需的申请字段，签名仅接受申请 ID 和适用的驳回原因。申请人、审批人、审批结果、实验室和首任角色由服务固定赋值。平台审批按账号判断。
+- 调用方先取得 `business_transaction` 的 `SystemWriteLock`。审批可在全局锁内先普通读取目标的 `applicant_id`，仅用于确定账号锁集合。用 `lock_users` 按主键升序一次锁齐本操作涉及的 User（提交至少操作者，审批应包含审批人和实际申请人，提交的联动再包含待通知管理员）。随后锁定当前 Session 等需要的记录及审批申请行，并核对锁定申请的主体与已锁的账号一致。锁齐后采样时间，真实重验当前 Session、账号和平台授权后构造 `OperationContext`。提前读取的对象信息仅在授权后可用于业务响应。ORG 在调用方已持锁的前提下重读当前账号和申请，职责限于本模块业务检查，Session 重验及行锁顺序由调用方保证。
+- `business_savepoint()` 要求当前连接持有公共事务，事务外和普通 `atomic()` 调用均抛出 `TransactionManagementError`。功能角色、平台范围或当前操作者校验失败抛出 `AccessDenied`。文本、上下文类型或非正的有符号 BIGINT 申请 ID 无效时抛出 `InvalidInput`。授权通过后目标缺失抛出 `ResourceNotFound`。终态、已有结果或评审记录的异常待审数据、批准时申请人无效均抛出 `StateConflict`。业务拒绝经保存点回滚后传播，数据库异常原样向外传播。
+- 调用方在同一外层事务及同一业务保存点内组合 ORG、必要 NOTICE 和成功 AUDIT。基础设施或必要写入失败时让异常传出外层事务，由 common 提供 `COMMITTED`、`ROLLED_BACK` 或 `UNKNOWN`。请求不自动重放。
+- 当前名称为显示名，现有规则与模型未规定平台名称唯一、名称冲突处理或同一账号待审申请数量限制。按现有规则接受独立提交，上述口径待全组确认。禁用申请人时批准会拒绝并保留待审记录。仍为 `PENDING` 的记录可以由有效管理员正式驳回。账号禁用是否自动转为 `INVALIDATED` 以及恢复后的处理待全组确认，`INVALIDATED` 终态拒绝任何再次审批。
+
+### A6.2 创建申请联动
+
+下表为 A6.2 使用的稳定通知键。`{id}` 使用实际持久化的 `LabCreationRequest.pk`，`1` 表示提交，`2` 表示终态审批。通知目标一律为 `LAB_CREATION_REQUEST`，`target_id={id}`，`data={}`。
+
+| A4 通知事件 | 接收人 | 通知范围 | 候选 `event_key` |
+|---|---|---|---|
+| `LAB_CREATION_SUBMITTED` | 锁内确定的有效平台管理员 | `PLATFORM`，`lab_id=None` | `lab_creation_request:{id}:1:submitted` |
+| `LAB_CREATION_APPROVED` | 实际申请人 | `LAB`，`lab_id=result.created_lab_id` | `lab_creation_request:{id}:2:approved` |
+| `LAB_CREATION_REJECTED` | 实际申请人 | `PLATFORM`，`lab_id=None` | `lab_creation_request:{id}:2:rejected` |
+
+ORG 使用平台 `OperationContext`。为 NOTICE 从平台上下文派生事件上下文，保留经过验证的 actor、角色、时间、请求关联号及适用 IP，以表中稳定键替换 `event_key`。批准后从 ORG 返回结果派生 `LAB` 范围，提交与驳回沿用平台范围。提交的稳定键在取得真实申请 ID 后生成。通知目标每次访问仍须重验授权。
+
+- AUTH 的锁内重验与交互续期已接入上述共享协调层，A 的真实 MySQL 协调层专项 11/11 通过。
+- PR #16 已交付 P04 的 ORG 创建批。入口使用 `LAB_CREATION_SUBMITTED`、`LAB_CREATION_APPROVED`、`LAB_CREATION_REJECTED`，成功记录使用 `PLATFORM` 范围、`LAB_CREATION_REQUEST` 目标及实际申请 ID。按动作仅允许结构化合法状态转换及必要的批准结果实验室 ID，保留已核验的操作者、角色、时间、请求关联号和适用 IP。驳回操作执行成功时记 `SUCCESS`。拒绝或异常使用约定的 `DENIED` / `FAILED` 及稳定原因码，只有服务端已验证且该动作允许时才记录目标。实验室名称、描述、驳回自由文本、原始请求、密码、哈希、Session、CSRF 和其他凭证均排除在审计数据白名单外。
+- 创建申请三个 workflow 已接入 AUTH、AUDIT 及 NOTICE。真实模块组合及回滚专项已通过，UC-03 页面由 A8 接入。
+
+### A7.1 加入实验室申请内部写接口
+
+| `org.services` 接口 | 锁内校验与写入 |
+|---|---|
+| `submit_lab_join_request(*, ctx: OperationContext, lab_id: int) -> LabJoinRequest` | `PLATFORM` 范围、`BUSINESS_USER` 角色，重读当前启用的 `BUSINESS` 账号。`ctx.lab_id` 为 `None`，显式 `lab_id` 是唯一目标，须指向 `ACTIVE` 实验室。检查实际操作者在当地没有 `ACTIVE` 成员关系及 `PENDING` 加入申请后，仅创建 `PENDING` 申请。其他实验室的记录、当地 `ENDED` 成员关系和终态申请均不参与查重。 |
+| `approve_lab_join_request(*, ctx: OperationContext, request_id: int) -> LabJoinRequest` | `LAB` 范围、`LEADER` 角色。先用 `require_lab_leader` 验证当前有效当地负责人及实验室，再按 `ctx.lab_id` 和主键重读申请。要求仍为 `PENDING`、无审批或结果痕迹，并核对实际申请人仍为启用的 `BUSINESS` 且尚无当地 `ACTIVE` 关系。按实际申请人和实验室新建 `ACTIVE` / `MEMBER` 关系（`active_marker=1`），再写 `APPROVED`、实际审批人、审批时间及 `created_membership`。 |
+| `reject_lab_join_request(*, ctx: OperationContext, request_id: int, review_reason: str) -> LabJoinRequest` | 同批准的范围、负责人、待审及无审批痕迹校验。原因原始长度至多 500 字符，去首尾空白后须非空。写 `REJECTED`、实际审批人、审批时间及原因。 |
+
+- 提交使用业务账号的基础身份，未加入者可主动申请，且只有批准创建的新成员关系才提供当地成员身份。审批从实际申请取得申请人和实验室。`request_id` 指申请主键，`ctx.request_id` 指请求关联号。提交、入会及审批时间均用锁后 `ctx.now`。重新加入使用新成员关系主键，保留历史成员关系及申请。
+- 调用方进入 `business_transaction`。审批可在公共锁内按已确定的实验室范围先普通读取 `applicant_id` 以确定锁集合。按主键升序一次锁齐必要 User（提交含操作者，审批含审批人和实际申请人，联动时含本次所需的通知接收人），再锁当前 Session、实验室、审批申请及其他必要业务记录，并重验申请绑定。锁齐后采样时间，重验 Session、实际账号和业务范围并构造 `OperationContext`。服务接受可信内部调用并重读账号、范围及申请。上下文构造只检查元数据，Session 重验和行锁顺序由调用方保证。
+- 事务外及普通 `atomic()` 调用抛出 `TransactionManagementError`。上下文类型、目标 ID（正的有符号 BIGINT）或文本无效抛出 `InvalidInput`。上下文范围或功能角色不符、提交者账号无效、当地有效成员缺少审批角色抛出 `AccessDenied`。实验室缺失或归档、审批人在该范围内无有效成员关系，以及申请缺失或跨实验室均按 `ResourceNotFound` 处理。只有通过范围授权后才在该范围内查询申请。重复待审、已有当地 `ACTIVE` 关系、终态、带审批或结果痕迹的待审申请及批准时申请人资格失效均抛出 `StateConflict`。数据库异常原样传播。成员关系创建和批准更新位于同一 `business_savepoint()`。最终提交结果以外层回执为准，结果未知时按公共事务契约处理。
+- 禁用申请人无法获批，业务拒绝保留 `PENDING`。沿用 A6.1 的候选口径，当地有权负责人可正式驳回仍为 `PENDING` 的禁用申请人的申请。禁用时是否批量转为 `INVALIDATED` 及账号恢复后尚待审申请的最终处理待全组确认。
+
+#### A7.2 加入申请联动
+
+- NOTICE 使用实际实验室 `LAB` 范围及 `LAB_JOIN_REQUEST` 目标、实际申请 ID 和 `data={}`。提交工作流由同一个已锁定的实验室派生事件上下文，在锁内确定当前当地有效负责人集合。批准和驳回通知实际申请人。稳定键为 `lab_join_request:{id}:1:submitted`、`lab_join_request:{id}:2:approved`、`lab_join_request:{id}:2:rejected`，均符合 A4 键格式。通知导航访问时重新授权。
+- 采用 PR #16 的 AUDIT 动作 `LAB_JOIN_SUBMITTED`、`LAB_JOIN_APPROVED`、`LAB_JOIN_REJECTED` 及 `LAB_JOIN_REQUEST` 目标白名单。成功记录使用实际 `LAB` 范围和申请 ID，业务字段仅允许创建后的 `PENDING`、`PENDING` 到批准或驳回的状态变化，批准时追加 `created_membership_id`。使用已核验的标准审计元数据，排除驳回自由文本、请求正文及凭证。正式驳回记 `SUCCESS`，已证实的操作拒绝和基础设施失败按 `DENIED` / `FAILED` 及稳定原因码独立尽力记录。
+- 加入申请三个 workflow 已接入 AUTH、AUDIT 及 NOTICE。真实模块组合及回滚专项已通过，UC-04 加入页面由 A8 接入。
+
+追踪范围为 UC-04 的加入申请与审批、BR-ORG-01～04/08/10/11、BR-AUTH-03～05 及 SEC-REQ-04/05/06/10/12/15/17/20/21/24 的相关部分。退出、移除、实际占用及旧资格、预约、请假的流程由对应后续任务验收。
 
 ## 5 equipment / qualification（B）
 
@@ -275,7 +383,7 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 
 - A6.2/A7.2 在公共 `business_transaction` 中完成会话重验和授权，用实际申请的主键作 `target_id`，在同一业务保存点内调用 `record_event(..., result=Result.SUCCESS)`。创建成功审计的 `lab_id=None`。加入提交可使用 `BUSINESS_USER`，调用方在校验目标实验室后用实际申请的 `lab_id` 构造审计用 `OperationContext`。审批角色和申请对象均由调用方在锁内核实。正式驳回成功也使用 `SUCCESS`，审计异常须传播，以便回滚对应业务变更。
 - 快照使用 `{"status": "<状态>"}`。批准时可在 `after_data` 中加入对应的实际结果 ID，要求为正的有符号 BIGINT 范围整数。六类事件均禁止写入名称、描述、驳回自由文本、请求正文或凭据。
-- 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
+- 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
 
 ## 9 workflows 与实现顺序
 
