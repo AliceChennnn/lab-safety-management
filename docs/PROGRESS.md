@@ -118,7 +118,7 @@
 | A / ORG、common | A0～A3、P01、P02 MERGED，A6.1、A6.2、A7.1、A7.2 TESTED，A6/A7 汇总 IN_PROGRESS | 协调层专项 11/11，workflow 联合专项 15/15，分支全量集成 450/450 通过。汇总等待 A8 页面验收，PR #19 待合并。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
 | B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A 侧 ORG 真实 Session 调用、锁内重验及续期已通过分支专项验收，正式 workflow 多连接动态撤权待 A9 验收，C 侧真实调用按其任务单独跟踪；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
-| B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL 本地进度待 B 同步 | PR #10 原意见经 A 复核关闭；后续交付类别独立查询、必要状态写及资格校验；模型/查询存在不等于真实写 workflow/页面完成。 |
+| B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL B09/P06 经 A/C 评审后随 PR #17 合并，EQUIP 首报受限写随 PR #18 合并，C08 组合验收待完成 | QUAL 模型、迁移及查询接口已交付并补齐评审建议测试；C 在预约提交、人工批准、正常开始及继续使用中的实际接入待验收，资格写流程和页面另行推进。 |
 | C / RES、USAGE、FAULT | C01–C03、P08 查询批 TESTED（PR #15 待评审合并）；C04–C06 IN_PROGRESS，首批内部服务仅本地验收 | 继续补齐状态转换，分批交接取消、异常与首报写能力；真实 workflow 和全组集成待验收。 |
 
 任务 ID、细分交付、依赖、主责、验收条件及预计时间统一见 [PLAN 第 3 节](PLAN.md#3-m2-详细任务)。当前推进 A6.2/A7.2 的评审和 B/C 公共能力联调。模型/查询和独立内部能力可按确认契约并行，不等待完整页面链。
@@ -170,6 +170,8 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 修复后的早期工程检查另有记录。普通测试命令跑完 73 项（2.633 秒）。`python manage.py test --noinput --verbosity 2` 在当时的临时独立 MySQL 8.0.46 实例上退出码为 0，测试库及临时实例随后已清理。
 
 ## 8. 当前遗留事项索引
+
+- B09/P06 在 `feature/qualification-foundation` 为 TESTED，PR #17 已获 A/C Approve，待合并及 C 实际 workflow 接入验收。原 HEAD `04da877` 的 QUAL/EQUIP MySQL 回归 25/25（3.593 秒）和离线 20/20 为历史证据。本轮同步 `main@a8a067c` 后的 QUAL 定向回归与新增边界见下方记录。
 
 - 需求设计正式评审与 v1.3 是否冻结仍待全组确认。
 - P02 已验收合并，P03 公共接口 MERGED（PR #8）。A 侧 ORG 协调层和正式 workflow 的 MySQL 专项分别通过 11/11、15/15。A9 仍需验收多连接动态撤权，C 侧真实调用及其业务联动按自身任务跟踪。
@@ -836,3 +838,17 @@ A6.1、A6.2、A7.1、A7.2 均为 `TESTED`。按 PR #19 独立评审 ORG-R03 修�
 - 两项新增 MySQL 测试均实际执行通过，验证业务回滚后仅保留一条独立失败日志，以及嵌套事务无回执时跳过业务调用和审计。此前 15/15 专项及 450/450 全量结果均属整改前版本，本轮未执行全量回归。
 - B 确认的首页分流、页面前置拒绝、通知标已读及共享入口会话失效约定见 `interfaces.md` §4。A8 仍为 TODO。P03 已合并，A 侧真实 Session 分支专项通过，C 侧按自身任务跟踪。
 - A9 保留正式 ORG workflow 与注销的多连接撤权验收，覆盖注销先完成时旧会话被拒绝，以及业务先持锁时注销等待并在完成后撤权。后续结合安全需求覆盖审计细化测试计划。
+
+## PR #17 评审建议收尾（2026-12-13）
+
+B09/P06 状态为 TESTED，原 HEAD `04da877` 已获 [A 的 Approve](https://github.com/AliceChennnn/lab-safety-management/pull/17#pullrequestreview-6313854330) 和 [C 的 Approve](https://github.com/AliceChennnn/lab-safety-management/pull/17#pullrequestreview-6317035561)。本轮在 `feature/qualification-foundation` 合入 `main@a8a067c`，文档自动合并成功。模型、选择器和初始迁移沿用评审版本。
+
+补测覆盖设备换类别后完整区间校验拒绝，单独验证原资格仍有效且新旧类别培训版本相同的场景。本人历史摘要逐一断言完整八字段及其值。重新加入后旧成员资格只保留本人历史，新成员需重新授予后才可通过当前资格和完整区间校验，当前列表仅列新成员资格。
+
+本轮定向回归使用 Windows、Python 3.13.2、Django 5.2.20、mysqlclient 2.3.2 和独立 MySQL 8.0.46/InnoDB。命令为 `python manage.py test qualification.test_mysql --noinput --verbosity 2`，15/15 通过（2.739 秒），0 失败、0 错误、0 跳过。临时实例端口 64943，测试库 `authm2testc4b0b7ae6316e47c`，空库迁移全部通过；测试库、临时实例及数据目录随后清理。开发库未执行迁移。`python manage.py check` 无问题，`python manage.py makemigrations --check --dry-run` 无差异。
+
+PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使用及继续使用接入，以及与审计和通知的组合验收仍待开展。
+
+## M2.P05 EQUIP 故障首报受限写
+
+`feature/equipment-fault-intake` 的 `equipment.services.mark_equipment_suspected_fault` 本地 TESTED。对应 BR-FAULT-01/02/03/08/09、UC-18、SEC-REQ-21。独立 MySQL 8.0.46/InnoDB 运行 `manage.py test equipment.test_fault_intake_mysql equipment.test_equipment_mysql --noinput --verbosity 2`，18/18 通过（2.054 秒），含双连接验证未提交状态不可见及失败回滚。离线运行 `manage.py test equipment.tests org.tests -v 1`，20/20 通过。`makemigrations --check --dry-run` 无差异。C08 接入后验证首次报告、设备状态、使用异常、成功审计和必要通知的整体事务。
