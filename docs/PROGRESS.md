@@ -1056,9 +1056,29 @@ EQUIP B06 仍为 IN_PROGRESS，普通信息编辑子批本地 TESTED。设备接
 - 隔离运行器执行 `python manage.py test --noinput --verbosity 2`，MySQL 8.0.46/InnoDB，端口 65369，临时库 `authm2testf4ab62da9941e4ef`。空库应用含 equipment.0002 的迁移成功。648/648 通过，113.611 秒，0 失败、错误或跳过，含 EQUIP 55 项，其中本批新增 20 项。测试库及临时实例已清理。开发库未迁移。
 - 待 B07 验证 Session 锁后重验、真实对象绑定和审计通知原子性。账号禁用、免职等流程需要在同事务接入失效接口，恢复后无法仅凭当前角色推断历史撤权。页面留 B08。
 
+### 2026-12-14 B07 / P04 EQUIP（IN_PROGRESS，等待 NOTICE 正式联调）
+
+B06 的 PR #26（95a5f66）已邀请 A、C 评审。其上另开 feature/equipment-workflows。对应 UC-08、UC-24、BR-EQUIP-01～15 新增与普通编辑部分、BR-AUDIT-01～06、SEC-REQ-03/07/17/21/24。实现 6 个前台写入口、8 个审计动作、锁后 Session 与当地角色重验、真实对象和结果核对、保存点内续期及成功审计、必要通知和独立失败审计。
+
+隔离 MySQL 8.0.46/InnoDB 上首轮 `python manage.py test workflows.test_equipment_mysql audit equipment --noinput --verbosity 2` 96/96，34.234 秒。追加错误对象反例首次失败，补充落库字段与申请快照校验后最终 `python manage.py test --noinput --verbosity 2` 668/668，183.688 秒，含新增 20 项，0 失败、错误、跳过。端口 63854，临时库 authm2test283953cf81c1612f 已清理，未迁移开发库。离线 check、makemigrations --check --dry-run 通过。
+
+未改 NOTICE。直接新增和编辑走真实模块。特殊审批使用测试内候选事件与真实通知写服务预验证；缺失模板、通知落库后异常及返回不完整均验证整笔回滚。A 注册四项事件及接收人规则后需移除候选模板并重跑正式集成。批量撤权失效由相应流程另验。
+
+2026-12-14 收到 A 的 EQUIP NOTICE 补丁后，在独立快照将 notice/events.py、notice/services.py 和 notice/test_equipment_notifications_mysql.py 与 B07 工作区组合。测试快照中的 B07 候选事件表替换为空上下文，实际使用补丁中的事件和绑定校验。隔离 MySQL 8.0.46/InnoDB 执行 workflows.test_equipment_mysql、notice.test_equipment_notifications_mysql、notice.test_notifications_mysql、equipment.test_creation_mysql，68/68 通过，33.628 秒，无跳过。测试库和实例已清理，开发库未迁移。补丁尚未合入 B07 分支，待 #24、#26 合并及 A 的 NOTICE PR 交付后再次在正式基线上验收。
+
+2026-12-14 B07 已同步 #24、#26 合并后的 main 7864b77，原有工作区改动已恢复。独立 MySQL 8.0.46/InnoDB 定向执行 workflows.test_equipment_mysql、notice.test_notification_pages_mysql、workflows.test_notice_mysql，39/39 通过，58.173 秒，0 失败、错误或跳过。测试库和实例已清理，开发库未迁移。系统检查、迁移一致性和 Git 空白检查通过。EQUIP NOTICE 正式 PR 尚未交付，B07 四事件仍待正式基线联调。
+
+2026-12-14 基于包含 #24、#26 的 main 7864b77，在独立快照应用 A 提供的 NOTICE 补丁并加载未提交的 B07 代码。B07 测试不替换候选事件表，使用补丁实际事件及接收人校验。独立 MySQL 8.0.46/InnoDB 运行 workflows.test_equipment_mysql、notice.test_equipment_notifications_mysql、notice.test_notifications_mysql、equipment.test_creation_mysql、notice.test_notification_pages_mysql、workflows.test_notice_mysql，87/87 通过，62.587 秒，0 失败、错误或跳过。测试库和实例已清理，未迁移开发库。补丁非正式 PR，正式代码合入后仍需核对并复验。
+
+2026-12-14 基于 main 7864b77 的独立快照，载入 PR #27 HEAD e5718c4 的 NOTICE 实际代码和 B07 工作区改动。B07 测试使用正式事件表，不再替换候选模板。独立 MySQL 8.0.46/InnoDB 定向回归 88/88 通过，77.779 秒，无失败、错误或跳过，含 B07、NOTICE 四事件及历史回归、设备创建审批、通知页面及模板契约。测试库及实例已清理，未对开发库迁移。PR #27 尚未合并，合并后仍需正式基线复验。
+
 ## 2026-12-14 M2.P07 EQUIP 通知增量（TESTED，待集成）
 
 - BR-EQUIP-13/14、BR-NOTICE-11/24/26/27、UC-08、SEC-REQ-03/07/21/24。仅新增四个设备策略事件，约定见接口 §6。B07 的完整接收人、锁、Session、业务/审计/通知原子性及 B08 页面另验。
 - A 的真实 MySQL 专项（原组合基线）：main fc05de5，#24 b810ed0 与 #26 95a5f66 核对时均 open。独立分支基于 #26，临时目录导出 #24 并加载 #26 equipment 和本增量，未合并。隔离 MySQL 8.0.46/InnoDB 下运行 `python manage.py test notice.test_equipment_notifications_mysql notice.test_notifications_mysql notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data -v 1`，6+22+1 共 29 项通过，9.796 秒，无跳过。未跑全量，未验 B07 workflow。
 - B 的联合预验证（据 B 反馈）：#24、#26 已合入 main `7864b77`。B 在该版本加载 A 的实际 NOTICE 补丁及 B07 改动，87/87 通过，62.587 秒，0 失败、错误或跳过。此结果独立于 A 的 29 项专项，未计入 NOTICE 分支单独回归。
 - 最终定向回归（据 A 反馈）：NOTICE checkpoint `ef99e1e` 所在分支同步 main `7864b77` 后，测试 HEAD 为 `3506125546016b9c9faf9547b1844d7ec83d7ee3`。29/29 通过，7.742 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。三份证据按各自版本独立记录，不累加。增量待人工评审及合入。B07 的正式 workflow 验收由 B 跟进。
+
+2026-12-14 B07 合入 main 44e98e2（含 PR #27）后，独立 MySQL 8.0.46/InnoDB 执行 workflows.test_equipment_mysql、notice.test_equipment_notifications_mysql、notice.test_notifications_mysql、equipment.test_creation_mysql、notice.test_notification_pages_mysql、workflows.test_notice_mysql 与 notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data，88/88 通过，110.016 秒，0 失败、错误或跳过。测试库 authm2test174c2a504122b771 与实例已清理；开发库未迁移。
+
+2026-12-14 PR #28 评审整改：补充真实双连接 EQUIP workflow 等待账号锁期间会话版本撤销测试，验证锁后拒绝、无业务及通知副作用、Session 不续期且旧会话不可恢复；补充 INVALIDATED 实际通知目标、接收人及稳定键断言；移除无作用 preview_events。独立 MySQL 8.0.46/InnoDB 执行 python manage.py test workflows.test_equipment_mysql --noinput --verbosity 2，21/21 通过，56.397 秒，0 失败、错误或跳过。临时库 authm2test6e01ad7164c8f2a7 和实例已清理，开发库未迁移。生产代码未修改。
