@@ -1049,3 +1049,12 @@ B06 的 PR #26（95a5f66）已邀请 A、C 评审。其上另开 feature/equipme
 2026-12-14 基于包含 #24、#26 的 main 7864b77，在独立快照应用 A 提供的 NOTICE 补丁并加载未提交的 B07 代码。B07 测试不替换候选事件表，使用补丁实际事件及接收人校验。独立 MySQL 8.0.46/InnoDB 运行 workflows.test_equipment_mysql、notice.test_equipment_notifications_mysql、notice.test_notifications_mysql、equipment.test_creation_mysql、notice.test_notification_pages_mysql、workflows.test_notice_mysql，87/87 通过，62.587 秒，0 失败、错误或跳过。测试库和实例已清理，未迁移开发库。补丁非正式 PR，正式代码合入后仍需核对并复验。
 
 2026-12-14 基于 main 7864b77 的独立快照，载入 PR #27 HEAD e5718c4 的 NOTICE 实际代码和 B07 工作区改动。B07 测试使用正式事件表，不再替换候选模板。独立 MySQL 8.0.46/InnoDB 定向回归 88/88 通过，77.779 秒，无失败、错误或跳过，含 B07、NOTICE 四事件及历史回归、设备创建审批、通知页面及模板契约。测试库及实例已清理，未对开发库迁移。PR #27 尚未合并，合并后仍需正式基线复验。
+
+## 2026-12-14 M2.P07 EQUIP 通知增量（TESTED，待集成）
+
+- BR-EQUIP-13/14、BR-NOTICE-11/24/26/27、UC-08、SEC-REQ-03/07/21/24。仅新增四个设备策略事件，约定见接口 §6。B07 的完整接收人、锁、Session、业务/审计/通知原子性及 B08 页面另验。
+- A 的真实 MySQL 专项（原组合基线）：main fc05de5，#24 b810ed0 与 #26 95a5f66 核对时均 open。独立分支基于 #26，临时目录导出 #24 并加载 #26 equipment 和本增量，未合并。隔离 MySQL 8.0.46/InnoDB 下运行 `python manage.py test notice.test_equipment_notifications_mysql notice.test_notifications_mysql notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data -v 1`，6+22+1 共 29 项通过，9.796 秒，无跳过。未跑全量，未验 B07 workflow。
+- B 的联合预验证（据 B 反馈）：#24、#26 已合入 main `7864b77`。B 在该版本加载 A 的实际 NOTICE 补丁及 B07 改动，87/87 通过，62.587 秒，0 失败、错误或跳过。此结果独立于 A 的 29 项专项，未计入 NOTICE 分支单独回归。
+- 最终定向回归（据 A 反馈）：NOTICE checkpoint `ef99e1e` 所在分支同步 main `7864b77` 后，测试 HEAD 为 `3506125546016b9c9faf9547b1844d7ec83d7ee3`。29/29 通过，7.742 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。三份证据按各自版本独立记录，不累加。增量待人工评审及合入。B07 的正式 workflow 验收由 B 跟进。
+
+2026-12-14 B07 合入 main 44e98e2（含 PR #27）后，独立 MySQL 8.0.46/InnoDB 执行 workflows.test_equipment_mysql、notice.test_equipment_notifications_mysql、notice.test_notifications_mysql、equipment.test_creation_mysql、notice.test_notification_pages_mysql、workflows.test_notice_mysql 与 notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data，88/88 通过，110.016 秒，0 失败、错误或跳过。测试库 authm2test174c2a504122b771 与实例已清理；开发库未迁移。

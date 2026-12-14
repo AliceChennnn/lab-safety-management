@@ -9,6 +9,7 @@ from common.context import OperationContext
 from common.enums import Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound
 from common.transactions import business_savepoint
+from equipment.models import EquipmentPolicyRequest
 from org.models import Lab, LabCreationRequest, LabJoinRequest
 from org.permissions import require_lab_leader, require_lab_member
 
@@ -91,6 +92,11 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         raise NotificationContractError("Invalid scope for notification event.")
     if not isinstance(target_type, str) or target_type != event.target_type or not _is_id(target_id):
         raise NotificationContractError("Invalid target for notification event.")
+    if target_type == "EQUIPMENT_POLICY_REQUEST":
+        action = event_type.removeprefix("EQUIPMENT_POLICY_").lower()
+        version = 1 if action == "submitted" else 2
+        if event_key != f"equipment_policy_request:{target_id}:{version}:{action}":
+            raise NotificationContractError("Equipment policy key does not match event and request.")
     if not (0 < len(event.title) <= 100 and 0 < len(event.content) <= 2000):
         raise NotificationContractError("Notification template exceeds field limits.")
     return event, {
@@ -123,7 +129,16 @@ def _validate_new_recipients(ids, event, fields):
     lab_id = fields["lab_id"]
     if lab_id is not None and not Lab.objects.filter(pk=lab_id).exists():
         raise NotificationContractError("Notification laboratory does not exist.")
-    applicant_id = _validate_org_target(event, lab_id, fields["target_id"])
+    if event.target_type == "EQUIPMENT_POLICY_REQUEST":
+        applicant_id = EquipmentPolicyRequest.objects.filter(
+            pk=fields["target_id"], lab_id=lab_id, status=event.request_status,
+        ).values_list("requested_by_id", flat=True).first()
+        if applicant_id is None:
+            raise NotificationContractError("Equipment policy request does not match scope or state.")
+        if event.recipient_kind is RecipientKind.LAB_LEADER and applicant_id in ids:
+            raise NotificationContractError("The applicant cannot receive a review request.")
+    else:
+        applicant_id = _validate_org_target(event, lab_id, fields["target_id"])
     users = User.objects.in_bulk(ids)
     if len(users) != len(ids):
         raise NotificationContractError("Notification recipient does not exist.")

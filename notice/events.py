@@ -3,6 +3,7 @@ from enum import Enum, auto
 from types import MappingProxyType
 
 from common.enums import Scope
+from equipment.models import EquipmentPolicyRequest
 from org.models import LabRequestStatus
 
 
@@ -20,7 +21,7 @@ class Event:
     title: str
     content: str
     scope: Scope = Scope.LAB
-    request_status: LabRequestStatus | None = None
+    request_status: LabRequestStatus | EquipmentPolicyRequest.Status | None = None
 
 
 # All A4 templates have an empty data allowlist and require the listed target ID.
@@ -54,6 +55,26 @@ EVENTS = MappingProxyType({
         RecipientKind.SUBJECT, "LAB_JOIN_REQUEST",
         "实验室加入申请已拒绝", "你的实验室加入申请未获批准。",
         request_status=LabRequestStatus.REJECTED,
+    ),
+    "EQUIPMENT_POLICY_SUBMITTED": Event(
+        RecipientKind.LAB_LEADER, "EQUIPMENT_POLICY_REQUEST",
+        "设备策略申请待审", "有一项设备策略申请等待审核。",
+        request_status=EquipmentPolicyRequest.Status.PENDING,
+    ),
+    "EQUIPMENT_POLICY_APPROVED": Event(
+        RecipientKind.SUBJECT, "EQUIPMENT_POLICY_REQUEST",
+        "设备策略申请已批准", "你的设备策略申请已批准。",
+        request_status=EquipmentPolicyRequest.Status.APPROVED,
+    ),
+    "EQUIPMENT_POLICY_REJECTED": Event(
+        RecipientKind.SUBJECT, "EQUIPMENT_POLICY_REQUEST",
+        "设备策略申请已拒绝", "你的设备策略申请未获批准。",
+        request_status=EquipmentPolicyRequest.Status.REJECTED,
+    ),
+    "EQUIPMENT_POLICY_INVALIDATED": Event(
+        RecipientKind.SUBJECT, "EQUIPMENT_POLICY_REQUEST",
+        "设备策略申请已失效", "你的设备策略申请已失效。",
+        request_status=EquipmentPolicyRequest.Status.INVALIDATED,
     ),
     "QUALIFICATION_SUBMITTED": Event(
         RecipientKind.LAB_LEADER, "QUALIFICATION_REQUEST",
