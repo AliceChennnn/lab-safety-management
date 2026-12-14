@@ -269,7 +269,24 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 
 `equipment.services.edit_equipment_details(*, ctx, equipment_id, name, location, description)` 返回 Equipment。`edit_category_details(*, ctx, category_id, name, description)` 返回 EquipmentCategory。调用方先在公共业务事务内按序锁定必要账号、Session 和业务对象，锁后重验身份并传入当地 LEADER 上下文。服务重验当前当地负责人及目标归属，只更新签名中的普通展示字段。名称须为非空文本，所有文本按模型长度校验。设备归档后拒绝编辑。类别、型号、资产编号、资格要求、培训要求、审核方式、状态、开放标记和版本字段由各自专门入口控制。
 
-数据库异常向调用方传播，外层失败时一起回滚。业务审计、必要通知及真实表单入口由 B07/B08 的 workflow 接入验收。类别/设备新增和特殊审批属于 B06 的后续子批。
+数据库异常向调用方传播，外层失败时一起回滚。业务审计、必要通知及真实表单入口由 B07/B08 的 workflow 接入验收。
+
+### EQUIP 类别、设备新增与特殊审批（B06）
+
+以下内部服务位于 `equipment.services`。B07 调用方按公共锁序在业务事务内锁定实际相关账号、Session 及业务对象，重验会话和权限，传入当地 LEADER 的 `OperationContext`。服务使用公共保存点，不独立提交。审批对象、申请人及动作由服务从同实验室申请确定。
+
+| 接口（仅关键字参数） | 返回和约束 |
+|---|---|
+| `create_category(*, ctx, name, requires_qualification, reason, approval_mode="AUTO", description="", training_requirement="")` | 资格要求须为布尔值，审核模式仅 AUTO/MANUAL。直接创建返回 EquipmentCategory，待审返回 EquipmentPolicyRequest。 |
+| `add_equipment(*, ctx, category_id, name, asset_code, reason, model="", location="", description="")` | 同实验室类别。直接创建返回 Equipment，待审返回 EquipmentPolicyRequest。编号不能为空或含首尾空白，按精确值查重，包含已归档设备。 |
+| `approve_creation_request(*, ctx, request_id)` | 返回处理后的申请。APPROVED 时 target_id 指向同一保存点内新建的目标。 |
+| `reject_creation_request(*, ctx, request_id, reason)` | 返回处理后的申请。REJECTED 要求非空驳回理由，不建目标。 |
+| `invalidate_creation_requests(*, lab_id, requester_user_id)` | 仅供受信任的撤权流程在权限变更后、同事务内逐实验室调用。重查已失权才失效该申请人的待审记录，返回更新行数。 |
+
+- 新增理由非空，最多 500 字。要求资格时直接创建。免资格时仅正式且有效负责人均为一人且为本人可直接执行，其他场景仅写 PENDING。直接执行不造审批单，由 B07 携带理由、审批方式及安全属性写审计。
+- 待审记录保存明确字段白名单，新设备的类别 ID 在 proposed_changes.category_id，原类别策略版本在 expected_category_version。待审不占用编号。人工处理始终要求另一有效当地负责人，即便之后只剩一位负责人也不可自批。批准前重验字段及编号，重号抛 StateConflict，不自动驳回。
+- 审批发现申请人失权、类别不再属于本实验室、资格要求变化或策略版本不匹配时返回 INVALIDATED，无人工审批结果。调用方须按实际状态处理，不能当作批准或驳回成功，也不能通过抛错撤销失效。恢复权限不复活旧单。审批时的检查无法感知已经恢复的历史失权，撤权入口必须同步接入失效服务。
+- B07 负责绑定实际对象、Session 重验、成功审计和必要通知的原子性，B08 接入页面。此批不开放存量设备或类别安全策略变更。
 
 ### QUAL 首次取得内部服务（B10）
 
