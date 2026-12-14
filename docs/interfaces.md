@@ -265,6 +265,27 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 
 开始使用必须校验完整预约区间及当前资格；实际继续使用的动态检查按当前要求和真实时间，已经终止不恢复。策略申请须校验申请人与审批人的当前权限及所有相关版本，不因重新获得权限复活。重新授予允许缩短，锁内重新评估未执行预约和当前使用。
 
+### EQUIP 普通信息编辑内部服务（B06 子批）
+
+`equipment.services.edit_equipment_details(*, ctx, equipment_id, name, location, description)` 返回 Equipment。`edit_category_details(*, ctx, category_id, name, description)` 返回 EquipmentCategory。调用方先在公共业务事务内按序锁定必要账号、Session 和业务对象，锁后重验身份并传入当地 LEADER 上下文。服务重验当前当地负责人及目标归属，只更新签名中的普通展示字段。名称须为非空文本，所有文本按模型长度校验。设备归档后拒绝编辑。类别、型号、资产编号、资格要求、培训要求、审核方式、状态、开放标记和版本字段由各自专门入口控制。
+
+数据库异常向调用方传播，外层失败时一起回滚。业务审计、必要通知及真实表单入口由 B07/B08 的 workflow 接入验收。类别/设备新增和特殊审批属于 B06 的后续子批。
+
+### QUAL 首次取得内部服务（B10）
+
+以下接口位于 `qualification.services`，要求调用方已在公共业务事务内按序锁定必要 User、Session 和业务记录，锁后采样时间并重验会话，再构造当地 `OperationContext`。内部服务重验当前成员、真实角色和类别归属，并使用公共业务保存点。AUDIT 与 NOTICE 由 B11 的 workflow 在同一保存点协调，调用方须以外层事务结果判断提交。
+
+| 接口 | 参数要点 | 返回 |
+| --- | --- | --- |
+| `submit_qualification_request` | `ctx, category_id, trainer, training_date, training_evidence, requested_expires_at=None` | 本人待审 QualificationRequest |
+| `approve_qualification_request` | `ctx, request_id` | 绑定新授予结果的 QualificationRequest |
+| `reject_qualification_request` | `ctx, request_id, review_reason` | 已驳回的 QualificationRequest |
+| `grant_qualification` | `ctx, beneficiary_membership_id, category_id, trainer, training_date, training_evidence, expires_at=None` | 首次 Qualification |
+
+参数均为关键字参数。申请仅由当前有效成员为本人提交。审批要求当地有效负责人，受益成员和类别从实际申请读取，始终调用交叉审批接口，旧待审申请不得改走唯一负责人自批。直接授予他人按人工授权处理，自授只在正式和有效负责人数均为 1 时适用例外。
+
+培训确认须为非空文本，培训日期为已完成培训的日期，永久资格截止为空，临时截止晚于锁后当前时间。批准重验存储的培训确认、当前培训版本、受益成员关系和期限。首次取得入口遇到同一成员关系及类别的既有资格历史时抛出 `StateConflict`，重新授予及其预约/使用联动由 M3.B03 实施。新增资格的生效时间和授予时间均来自 `ctx.now`，名称快照从当前实际实验室和类别读取。状态或授权拒绝时保留原申请和资格。
+
 ## 6 leave / notice（A）
 
 | 函数候选 | 返回 | 约束 |

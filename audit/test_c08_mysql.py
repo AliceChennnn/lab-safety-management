@@ -52,6 +52,7 @@ class C08AuditMySQLTests(BusinessMySQLTestCase):
             anomaly = record_event(**self.anomaly)
         for log, event in ((fault, self.fault), (anomaly, self.anomaly)):
             log.refresh_from_db()
+            self.assertEqual(log.action, event["action"])
             self.assertEqual(log.actor_id, self.reporter.pk)
             self.assertEqual(log.actor_role, ActorRole.MEMBER)
             self.assertEqual((log.scope, log.lab_id), (Scope.LAB, self.lab.pk))
