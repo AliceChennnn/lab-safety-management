@@ -1023,3 +1023,13 @@ EQUIP B06 仍为 IN_PROGRESS，普通信息编辑子批本地 TESTED。设备接
 两次回归均为 0 失败、0 错误、0 跳过，C08 9 项为两次均执行，不累计成新增用例。QUAL 使用端口 61573、测试库 `authm2testc1c37e36d3343f9f`，EQUIP 使用端口 53873、测试库 `authm2test89b8eec51434f41c`。复用既有隔离运行器强制验证实例 datadir、端口及新测试库。PR #22 的唯一 P3 已在同批补充实际落库 `log.action` 断言。
 
 内部服务由调用方持有公共业务事务、必要 User/Session/业务记录锁，并在锁后重验身份。真实 Session、业务审计、通知与状态变化的原子性由后续 B07/B11 workflow 验收。本批代码及接口尚待评审。
+
+### 2026-12-14 B06 类别、设备新增及特殊审批（本地 TESTED，待评审）
+
+基于 PR #23 合并后的 main `fc05de5`，分支 `feature/equipment-creation-approvals`。UC-08、BR-EQUIP-01～15 中的新增及特殊审批范围，关联 SEC-REQ-03/07/21/24。普通编辑及 B10 首次取得已随 #23 合并。
+
+新增 EquipmentPolicyRequest、迁移 0002 及创建、审批、驳回、撤权失效内部服务。复用 ORG 的唯一负责人例外与交叉审批。新增测试覆盖同实验室范围、精确资产编号及归档保留、失权、版本变化、字段白名单、禁止自批、终态、保存点及外层回滚。
+
+- `python manage.py makemigrations equipment` 离线生成迁移。系统 Black 启动失败，未自动格式化。离线 `python manage.py check` 与 `python manage.py makemigrations --check --dry-run` 通过。
+- 隔离运行器执行 `python manage.py test --noinput --verbosity 2`，MySQL 8.0.46/InnoDB，端口 65369，临时库 `authm2testf4ab62da9941e4ef`。空库应用含 equipment.0002 的迁移成功。648/648 通过，113.611 秒，0 失败、错误或跳过，含 EQUIP 55 项，其中本批新增 20 项。测试库及临时实例已清理。开发库未迁移。
+- 待 B07 验证 Session 锁后重验、真实对象绑定和审计通知原子性。账号禁用、免职等流程需要在同事务接入失效接口，恢复后无法仅凭当前角色推断历史撤权。页面留 B08。
