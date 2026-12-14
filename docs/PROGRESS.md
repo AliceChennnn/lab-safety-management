@@ -117,7 +117,7 @@
 | --- | --- | --- |
 | A / ORG、common | A0～A3、P01、P02 MERGED，A6.1、A6.2、A7.1、A7.2 TESTED，A6/A7 汇总 IN_PROGRESS，A8 TESTED | PR #19 全量 476/476 通过，按 A 交接已完成最终独立复核，已合并。A8 前三批 ORG 页面 TESTED，L3 全量 538/538 通过，PR #21 R01～R03 整改专项验收通过，已通过最终独立代码复核并封版。第四批 NOTICE 查询及标已读 TESTED，L1 50/50、真实 MySQL 54/54 通过，局部复核无阻断项；第五批功能 TESTED（普通 103/103，A 反馈真实 MySQL 49/49，浏览器 12 通过、2 跳过）。第六批普通定向 171/171，A 样式复看 3/3。真实 MySQL 集中验收 53/54，修正测试观察器后单项复验 1/1。PR #21 已合并，合并提交生成前的集成工作区全量 678/678 通过，`5874cb2` 固化结果，`b810ed0` 仅更新文档。PR #24 独立评审 APPROVE，待合并。页面 MySQL 25/25 通过，人工检查 24+7 项已完成。角标显示问题已修复并用本地 Edge 验证，原浏览器环境待复看。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
-| B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A 侧 ORG 真实 Session 调用、锁内重验及续期已通过分支专项验收，正式 workflow 多连接动态撤权待 A9 验收，C 侧真实调用按其任务单独跟踪；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
+| B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A 侧 ORG 真实 Session 调用、锁内重验及续期已通过分支专项验收，正式 workflow 多连接动态撤权已通过 A9 本地候选验收，C 侧真实调用按其任务单独跟踪；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
 | B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL B09/P06 经 A/C 评审后随 PR #17 合并，EQUIP 首报受限写随 PR #18 合并，C08 组合验收待完成 | QUAL 模型、迁移及查询接口已交付并补齐评审建议测试；C 在预约提交、人工批准、正常开始及继续使用中的实际接入待验收，资格写流程和页面另行推进。 |
 | C / RES、USAGE、FAULT | C01–C03、P08 查询批 TESTED（PR #15 待评审合并）；C04–C06 IN_PROGRESS，首批内部服务仅本地验收 | 继续补齐状态转换，分批交接取消、异常与首报写能力；真实 workflow 和全组集成待验收。 |
 
@@ -174,7 +174,7 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 - B09/P06 在 `feature/qualification-foundation` 为 TESTED，PR #17 已获 A/C Approve，待合并及 C 实际 workflow 接入验收。原 HEAD `04da877` 的 QUAL/EQUIP MySQL 回归 25/25（3.593 秒）和离线 20/20 为历史证据。本轮同步 `main@a8a067c` 后的 QUAL 定向回归与新增边界见下方记录。
 
 - 需求设计正式评审与 v1.3 是否冻结仍待全组确认。
-- P02 已验收合并，P03 公共接口 MERGED（PR #8）。A 侧 ORG 协调层和正式 workflow 的 MySQL 专项分别通过 11/11、15/15。A9 仍需验收多连接动态撤权，C 侧真实调用及其业务联动按自身任务跟踪。
+- P02 已验收合并，P03 公共接口 MERGED（PR #8）。A 侧 ORG 协调层和正式 workflow 的 MySQL 专项分别通过 11/11、15/15。A9 本地候选已通过多连接动态撤权验收，C 侧真实调用及其业务联动按自身任务跟踪。
 - A6.2/A7.2 已通过专项，最小真实业务链及复杂安全联动未完成；真实网络级 COMMIT 回执丢失实验仍待完成。
 - 全量集成、安全测试、跨平台回归、ZAP/静态分析整改及部署按实际实施记录，不预记通过。
 
@@ -1051,3 +1051,16 @@ Windows，Python 3.13.1、Django 5.2.20、mysqlclient 2.3.2，独立临时 MySQL
 - 临时目录首次 Bandit 扫描无响应，已中止。仅对复跑进程设置 LOCALAPPDATA 为 TEMP 后，在 A9 执行 `python -B -m bandit workflows/test_org_mysql.py workflows/test_org_context_mysql.py workflows/test_org_revocation_mysql.py workflows/test_org_atomicity_mysql.py`，1022 行，H0/M0/L0，0 跳过文件。
 - 待固定干净候选提交，记录 SHA、依赖、MySQL 版本、InnoDB 和实际隔离级别。执行 `python -B manage.py check --database default`、`python -B manage.py makemigrations --check --dry-run`、一次 `python -B manage.py test --noinput -v 2` 及项目 Bandit 扫描。复用全量输出核对 A8 授权、CSRF、GET 只读、历史通知与目标重授权、会话及异常响应和 A9 专项，记录实测数量、失败、错误、跳过和耗时。
 - 本地候选结果单列。#24 正式合入后核对实际主线差异及证据适用范围，完成独立复验后交 C 统筹 P09。真实网络 COMMIT 回执丢失仍单独验收，M3 完整撤权联动不在本轮范围。
+
+### M2.A9.3 本地集成候选技术验收（2026-12-14）
+
+A 反馈本地技术验收通过。核对 `feature/org-security-tests` 的候选 HEAD 为 `d7f47761eb535761687590021bad2e612b6bc2b1`，父提交为 A9 checkpoint `13e80bd` 和 PR #24 HEAD `b810ed0`。相对 #24 仅变更四个 ORG workflow 测试文件及 PLAN、PROGRESS。以下结果由 A 提供，本次仅核对版本和更新记录。
+
+| 证据 | 结果 |
+| --- | --- |
+| 候选全量回归 | 689/689 通过，281.308 秒，0 失败、0 错误、0 跳过。测试数据库正常创建及销毁。 |
+| Django 系统及迁移一致性检查 | 系统检查通过，迁移检查返回 `No changes detected`。 |
+| 全项目 Bandit | 在生成候选提交前的合并待提交工作区执行，扫描 16302 行，H0/M0/L11，0 跳过文件，0 行 nosec 抑制。 |
+| Low 人工研判 | 9 项 AUTH 测试示例密码、1 项 AUDIT 测试数据、1 项 `AUTH_CHANGE_PASSWORD` 枚举误报。 |
+
+此前 A9.1/A9.2 联合专项 78/78（67.431 秒）及 #24 的 678/678 均为独立历史证据，不与 689 项累加。A9 本地技术验收通过，整体 IN_PROGRESS。#24 尚未正式合入 main，待核对合并后主线差异、完成 A9 独立评审及正式交付。C 统筹的 P09 保持 TODO。真实网络 COMMIT 回执丢失仍需独立验证，M3 完整撤权联动未纳入本次验收。
