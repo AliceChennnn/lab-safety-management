@@ -1,0 +1,20 @@
+{% extends "workspace.html" %}
+{% block title %}通知详情{% endblock %}
+{% block content %}
+<h1>通知详情</h1>
+<article class="card">
+    <h2>{{ item.title }}</h2>
+    <p class="form-help">{{ item.created_at|date:"Y-m-d H:i" }} · {% if item.read_at %}已读 {{ item.read_at|date:"Y-m-d H:i" }}{% else %}未读{% endif %}</p>
+    <p>{{ item.content|linebreaksbr }}</p>
+    {% if target_url %}<p><a href="{{ target_url }}">查看关联申请</a></p>{% endif %}
+    <div class="form-actions">
+        {% if not item.read_at %}
+        <form method="post" action="{% url 'notice:mark_read' item.id %}">
+            {% csrf_token %}
+            <button class="button" type="submit">标为已读</button>
+        </form>
+        {% endif %}
+        <a class="button button--secondary" href="{% url 'notice:inbox' %}">返回我的通知</a>
+    </div>
+</article>
+{% endblock %}

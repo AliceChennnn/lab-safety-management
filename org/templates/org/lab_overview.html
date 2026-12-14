@@ -1,0 +1,20 @@
+{% extends "workspace.html" %}
+{% block title %}{{ lab.name }} · 实验室简介{% endblock %}
+{% block content %}
+    <h1>{{ lab.name }}</h1>
+    <section class="card">
+        <h2>实验室简介</h2>
+        <p>{{ lab.description|default:"暂无简介"|linebreaksbr }}</p>
+        {% if lab.is_member %}
+            <a class="button" href="{% url 'org:lab_home' lab.id %}">进入实验室</a>
+        {% elif pending_join_id %}
+            <p>加入申请待审批</p>
+            <a class="button" href="{% url 'org:my_join_request_detail' pending_join_id %}">查看加入申请</a>
+        {% else %}
+            <form method="post" action="{% url 'org:join_request_create' lab.id %}">
+                {% csrf_token %}
+                <button class="button" type="submit">申请加入实验室</button>
+            </form>
+        {% endif %}
+    </section>
+{% endblock %}

@@ -1,6 +1,6 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-12。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-13。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
@@ -115,7 +115,7 @@
 
 | 主责 / 模块 | 已有证据支持的阶段 | 当前工作与边界 |
 | --- | --- | --- |
-| A / ORG、common | A0～A3、P01、P02 MERGED，A6.1、A6.2、A7.1、A7.2 TESTED，A6/A7 汇总 IN_PROGRESS | 同步 main 后分支全量 476/476 通过。PR #19 的 R01～R03 整改完成，待独立增量复核及合并。汇总等待 A8 页面验收。 |
+| A / ORG、common | A0～A3、P01、P02 MERGED，A6.1、A6.2、A7.1、A7.2 TESTED，A6/A7 汇总 IN_PROGRESS，A8 TESTED | PR #19 全量 476/476 通过，按 A 交接已完成最终独立复核，已合并。A8 前三批 ORG 页面 TESTED，L3 全量 538/538 通过，PR #21 R01～R03 整改专项验收通过，已通过最终独立代码复核并封版。第四批 NOTICE 查询及标已读 TESTED，L1 50/50、真实 MySQL 54/54 通过，局部复核无阻断项；第五批功能 TESTED（普通 103/103，A 反馈真实 MySQL 49/49，浏览器 12 通过、2 跳过）。第六批普通定向 171/171，A 样式复看 3/3。真实 MySQL 集中验收 53/54，修正测试观察器后单项复验 1/1。PR #21 已合并，合并提交生成前的集成工作区全量 678/678 通过，`5874cb2` 固化结果，`b810ed0` 仅更新文档。PR #24 独立评审 APPROVE，待合并。页面 MySQL 25/25 通过，人工检查 24+7 项已完成。角标显示问题已修复并用本地 Edge 验证，原浏览器环境待复看。 |
 | A / NOTICE、LEAVE | A4/A5 MERGED，PR #9 B/C 批准，当时 main 基线 203/203 | 真实业务调用、通知页面/已读、完整请假及复杂联动待办；请假终态时间字段仍须写流程确认。 |
 | B / AUTH、AUDIT | PR #8 的 B01 模型迁移、B02/B03 认证基础及 P03 接口 MERGED | A 侧 ORG 真实 Session 调用、锁内重验及续期已通过分支专项验收，正式 workflow 多连接动态撤权待 A9 验收，C 侧真实调用按其任务单独跟踪；B04/P04 的 AUTH 批已合并，整体 IN_PROGRESS，ORG 六个审计动作及实际写能力已通过 PR #16 合并。审计范围查询与后续功能另计。 |
 | B / EQUIP、QUAL | EQUIP PR #10 基础 MERGED；QUAL B09/P06 经 A/C 评审后随 PR #17 合并，EQUIP 首报受限写随 PR #18 合并，C08 组合验收待完成 | QUAL 模型、迁移及查询接口已交付并补齐评审建议测试；C 在预约提交、人工批准、正常开始及继续使用中的实际接入待验收，资格写流程和页面另行推进。 |
@@ -179,6 +179,129 @@ B 发现 P2 问题，`on_commit` 回调里的普通 `atomic()` 错误允许开�
 - 全量集成、安全测试、跨平台回归、ZAP/静态分析整改及部署按实际实施记录，不预记通过。
 
 负责人、阻塞原因及解除条件见 [PLAN 第 8 节](PLAN.md#8-当前需要全组确认的事项)。详细历史验收保留如下。
+
+## M2.A8 第一批授权实验室查询（2026-12-13）
+
+在 `feature/org-pages` 基于 PR #19 的 `1c322b3` 实施。第一批自动化验收通过，人工视觉验收部分完成，A8 整体 IN_PROGRESS。关联 UC-07 当前查询、BR-AUTH-02、BR-ORG-01/02/08/10、SEC-REQ-04/05/06/13/14/15。复用账号主页、AUTH 和 AUDIT，新增本人实验室、发现、公开简介与成员首页。前台 GET 按 User → Session 锁序重验账号，查询授权通过后调用一次 `refresh_locked_session`。HEAD、可识别的后台请求和拒绝不续期。普通缺失与已确认越权均返回 404，仅后者记录平台范围权限拒绝。
+
+- Windows / Python 3.13.1，离线临时环境。运行 `python manage.py test org.test_page_urls org.test_permissions accounts.test_authentication.AuthenticationEndpointTests`，34/34 通过，含新增 13 项。未重跑 476 项。
+- `python manage.py check` 无问题。`python manage.py makemigrations --check --dry-run` 无模型差异，离线占位连接报 10061，改用进程内 dummy 后端复核无差异。该次离线检查未验证真实数据库迁移历史。
+- Bandit 进程内关闭插件磁盘缓存，定向扫描 common/page_responses.py、config/urls.py 和 org 下 selectors、views、urls、test_page_urls、test_lab_pages_mysql 共 7 个 Python 文件，498 行，H0/M0/L0，跳过文件 0。
+- 据 A 本地验收反馈，真实 MySQL 执行 `python manage.py test org.test_lab_pages_mysql org.test_permissions_mysql --noinput --verbosity 2`，22/22 通过（新增 8 项、既有 14 项），19.760 秒，0 失败、0 错误、0 跳过。系统检查通过，测试库正常创建、迁移及销毁。覆盖真实登录、授权投影、只读快照、拒绝审计、Session 及双连接撤权。
+- 本地开发库已完成迁移。通过正常流程创建业务测试账号和平台管理员账号，两种账号均成功登录。人工检查账号主页、我的实验室、实验室发现均正常。创建申请及审批页面尚未接入，公开概览和实验室工作台的人工视觉验收延至第二批。
+- 本轮仅局部复核代码并补录证据，未重跑测试。公共页面适配、锁内授权、Session 续期及拒绝审计未发现阻断问题。后台请求须带可识别标记。
+
+## M2.A8 第二批创建申请及平台审批（2026-12-13）
+
+第二批自动化验收通过，人工验收部分完成，A8 整体 IN_PROGRESS。关联 UC-03、BR-ORG-03/13、SEC-REQ-04/06/13/14/17/20/21/24。按 A 本轮确认，BUSINESS 仅查本人申请，ADMIN 可查平台申请及终态，展示用户名和必要申请字段。退出、归档后的长期历史范围留 M3。新增五个页面和两个独立 POST 动作，提交、批准和驳回复用 A6.2，页面不重复续期和审计。
+
+- `python manage.py test org.test_page_forms org.test_page_urls org.test_permissions accounts.test_authentication.AuthenticationEndpointTests workflows.test_org` 通过 58/58（新增 12 项），0.318 秒。未运行全量。
+- `python manage.py check` 无问题。`python manage.py makemigrations --check --dry-run` 无差异，离线占位连接报 10061，进程内 dummy 后端复核无差异。真实库迁移历史未核验。
+- Bandit 定向检查 common/page_responses.py 及 org 下 forms、selectors、urls、views、test_page_forms、test_creation_pages_mysql，611 行，H0/M0/L0，跳过文件 0。
+- 据 A 本地反馈，真实 MySQL 执行 `python manage.py test org.test_creation_pages_mysql org.test_lab_pages_mysql --noinput --verbosity 2`，14/14 通过（创建申请页面 6 项、第一批页面回归 8 项），37.769 秒，0 失败、0 错误、0 跳过。系统检查通过，测试库正常创建、迁移及销毁。
+- 人工确认通过正常网页流程提交创建申请、平台管理员批准、申请状态更新、申请人成为实验室负责人并成功进入 `test1` 实验室工作台。公开概览、工作台完整视觉检查及驳回流程未收到人工验收结论。
+- 本轮仅局部复核代码并补录证据，未重跑测试。本人查询按申请人过滤，平台入口校验 ADMIN，终态不展示审批操作。表单按白名单传参，POST 由 A6.2 锁后重验并续期，页面不重复记录 workflow 拒绝。提交结果未知和提交后异常分别返回 503，提示查询状态或避免重复提交，均不重放。复核范围内未发现阻断项。A6 汇总保持 IN_PROGRESS。
+
+## M2.A8 第三批加入申请及当地审批（2026-12-13）
+
+第三批 IMPLEMENTED，A7 汇总及 A8 整体 IN_PROGRESS。关联 UC-04 加入部分、BR-ORG-01/02/04/08/10/11、SEC-REQ-04/05/06/13/14/15/17/21/24。本人查询限定申请人，审批入口校验当前当地负责人，按实验室和申请 ID 共同过滤。复用驳回表单、审批组件和 A7.2。页面前置拒绝独立处理，正式写入、续期、业务审计和通知仍由 workflow 协调。
+
+- `python manage.py test org.test_page_forms org.test_page_urls org.test_permissions accounts.test_authentication.AuthenticationEndpointTests workflows.test_org org.test_join_pages org.test_lab_join_services` 最终 75/75 通过，0.358 秒，新增 11 项，未执行全量。
+- `python manage.py check` 无问题。`python manage.py makemigrations --check --dry-run` 无模型差异，离线占位连接报 10061，进程内 dummy 后端复核无差异，真实迁移历史未验证。Bandit 定向扫描 common/page_responses.py 和 org 下 selectors、views、urls、test_page_urls、test_join_pages、test_join_pages_mysql，854 行，H0/M0/L0，跳过文件 0。
+- 当前终端未配置独立 MySQL 测试库。Django 发现 `org.test_join_pages_mysql` 新增 9 项，含重复操作、跨实验室、角色隔离、重新加入及通知失败回滚。前三批页面合并命令 `python manage.py test org.test_join_pages_mysql org.test_creation_pages_mysql org.test_lab_pages_mysql --noinput --verbosity 2` 共 23 项，本轮未执行。
+- 公开概览、工作台、创建与加入审批等人工检查及页面 MySQL 结果见下方统一验收记录，独立评审待开展。
+
+### A8 统一验收前补充（2026-12-13）
+
+UC-03/04 待审批角标按 PENDING 实时查询，ADMIN 统计创建申请，当前负责人仅统计当地加入申请。主页和侧栏共用一次计数，零值隐藏，与 NOTICE 无关。A8 保持 IN_PROGRESS。
+
+- `python manage.py test org.test_page_urls org.test_page_forms org.test_join_pages accounts.test_authentication.AuthenticationEndpointTests` 通过 50/50，系统检查无问题。Bandit 定向扫描 1372 行，H0/M0/L0。
+- 新增创建与加入角标 MySQL 测试各 1 项，覆盖批准、驳回后减少及多实验室隔离，纳入下方 25 项统一验收。
+
+### A8 前三批页面统一验收与角标修复（2026-12-13）
+
+- 据 A 反馈，真实 MySQL 页面回归 25/25 通过，70.894 秒，0 失败、0 错误、0 跳过。系统检查及迁移一致性检查通过，测试库正常创建、迁移及销毁。原 24 项人工验收和补充 7 项检查均已完成，发现待审批数字紧贴文字、无红底。
+- 修正公共角标样式，给组件样式表 URL 添加版本标记。Django findstatic 确认样式表路径唯一。无头 Edge 加载本地渲染的平台主页和实验室工作台验证红底白字、字号、尺寸、间距、对齐及零值隐藏。原浏览器环境未复验。
+- 本轮执行 `python manage.py test org.test_page_urls org.test_page_forms org.test_join_pages`，37/37 通过。Django DiscoverRunner 发现 538 个唯一用例，加载错误 0。未重跑 MySQL 或全量测试，A8 保持 IN_PROGRESS。
+
+### A8 前三批 ORG 页面最终 L3 全量集成验收（2026-12-13）
+
+据 A 提供的本地执行结果，`feature/org-pages` 前三批 ORG 页面（UC-03、UC-04 加入部分、UC-07 当前实验室查询）标记为 **TESTED**，待独立评审。A8 整体保持 **IN_PROGRESS**，NOTICE 第四至六批尚未实施。
+
+| 实际执行命令 | 验收结果 |
+| --- | --- |
+| `python manage.py check --database default` | 0 issues |
+| `python manage.py makemigrations --check --dry-run` | No changes detected |
+| `python manage.py test --noinput --verbosity 1` | 538/538 通过，229.503 秒，0 失败、0 错误、0 跳过。测试库正常创建和销毁。 |
+
+普通测试 299 项，真实 MySQL 测试 239 项。相较 PR #19（`1c322b3`，476 项）增加 62 项。上方 25 项页面 MySQL 专项已包含在全量测试中，31 项人工检查及角标视觉修复单独留证。本次仅补录验收结果，未重新执行测试。
+
+### PR #21 独立评审整改（2026-12-13）
+
+分支 `feature/org-pages`，PR 增量基准 `1c322b3`，原评审 HEAD `f992b5556719556a655f1744a43b1a38eb827517`。上方 538/538 为整改前 L3 历史证据。A8 整体 IN_PROGRESS，R01～R03 整改专项验收通过，待原评审会话独立增量复核。
+
+- R01（P2，UC-03/04）：创建和加入审批的无效驳回表单按已授权申请状态处理。PENDING 返回 400 并显示字段错误，终态返回 409，说明本次驳回未执行并链接对应审批列表。无效表单不调用正式 workflow。覆盖 PENDING、APPROVED、REJECTED。
+- R02（P3）：四类列表的普通页面测试使用给定数据验证 21 条记录的 20+1 分页、前后页及详情链接。新增 MySQL 用例验证相同创建时间按主键倒序，再调整最小主键记录的创建时间验证时间优先及跨页移动。四项新增数据库分页及稳定排序测试均已在真实 MySQL 上执行通过。
+- R03（P3）：加入审批异常逐场景断言 workflow 仅调用一次，补充事务管理异常的 500 安全响应、查询入口及无重复续期和审计检查。
+- R04（P3）：同名实验室的区分提示列为非阻塞后续易用性增强事项，本轮未实施，不增加名称唯一约束。
+- 新增普通测试 4 项、MySQL 测试 4 项，共 8 项。运行 `python manage.py test org.test_page_forms org.test_join_pages org.test_page_urls`，41/41 通过，0.378 秒。`python manage.py check` 无问题。Bandit 定向扫描 6 个 Python 文件，919 行，H0/M0/L0，跳过文件 0。
+- 据 A 本地验收反馈，实际执行 `python manage.py test org.test_creation_pages_mysql org.test_join_pages_mysql --noinput --verbosity 2`，真实 MySQL 21/21 通过（创建申请页面 9 项、加入申请页面 12 项），69.318 秒，0 失败、0 错误、0 跳过。系统检查通过，测试库正常创建、迁移及销毁。
+- 整改后累计预计 546 项（原 538 项加新增 8 项），尚未执行整改后全量测试。
+
+### M2.A8 第四批 NOTICE 查询与标已读（2026-12-13）
+
+按 A 交接，PR #21 已通过最终独立代码复核并封版。第四批在 `feature/notice-pages` 基于 `c35393c` 开发，状态 TESTED，A8 整体 IN_PROGRESS。关联 UC-21、BR-NOTICE-12～16/21～24/30、SEC-REQ-04/05/15/20/24。
+
+- 本人列表按创建时间和主键倒序，可仅查未读。详情仅增加正文。有效账号查询历史通知无需当前实验室成员身份，复用未读计数。未接入 URL、页面、角标或目标解析。
+- 单条及全部标已读按公共写锁 → User → Session → 本人通知记录加锁，锁后采时和重验，续期与更新同事务。仅修改未读记录，保留首次已读时间。普通成功免审计。会话拒绝在确认回滚后独立记录匿名 PROTECTED_ACCESS；本人范围内未命中统一按缺失处理，不探查其他接收人。提交未知及提交后异常直接传播。
+- 运行 `python manage.py test workflows.test_notice notice.tests workflows.test_org workflows.test_org_context`，50/50 通过（新增 12 项），0.099 秒。系统检查无问题，进程内 dummy 后端离线检查模型与迁移无差异。Bandit 定向扫描 6 个 Python 文件，729 行，H0/M0/L0，跳过文件 0。Git 空白检查无告警。
+- 据 A 本地验收反馈，实际执行 `python manage.py test notice.test_inbox_selectors_mysql workflows.test_notice_mysql notice.test_notifications_mysql workflows.test_org_mysql --noinput --verbosity 2`，54/54 通过，42.850 秒，0 失败、0 错误、0 跳过。新增通知查询 4/4、新增标已读 workflow 11/11、原有通知创建 22/22、ORG workflow 回归 17/17。系统检查及测试库创建、迁移、销毁正常。
+- 局部复核未发现阻断问题。查询及更新限定本人，重复标记保留首次 read_at，批量更新核对锁定数。锁后重验通过且目标在本人范围内才续期，续期与更新同事务回滚。拒绝审计仅在确认回滚后独立尽力记录。提交结果未知及提交后异常原样传播，不自动重放。相关提交异常采用故障注入验证。
+- 累计预计 573 项（此前预计 546 项，加本批普通 12 项、真实 MySQL 15 项）。本次收尾未重跑测试，未执行 573 项全量验收。第四批收尾时第五、六批尚未实施。
+
+### M2.A8 第五批 NOTICE 页面与导航（2026-12-13）
+
+基于同一分支和第四批工作区，状态 IMPLEMENTED，A8 整体 IN_PROGRESS。关联 UC-21、UC-03/04/07、BR-NOTICE-12～16/21～24/30、BR-ORG-10、SEC-REQ-04/05/15/20/24。
+
+- 接入本人通知列表、仅未读筛选（`?unread=1`）、每页 20 条、详情及两个已读 POST。两类账号共享入口，未认证沿用默认登录。首页与工作区显示独立未读角标。详情按本人范围读取目标绑定，六类 ORG 事件重新校验账号、申请或当地负责人权限。未授权或未接入的目标不显示链接。
+- 公共页面适配及模板接入，ORG 仅补普通测试的未读统计替身。已读委托第四批 workflow，提交异常仅提供查询链接。未改 AUTH、ORG 业务、模型、迁移及依赖。
+- 初次 check 缺少环境变量，后用进程内临时离线配置。新增 HTTP 测试初跑遇到 mock 默认值错误，修正后 `python manage.py check` 无问题，`python manage.py test org.test_page_urls org.test_page_forms org.test_join_pages workflows.test_notice notice.tests workflows.test_org workflows.test_org_context notice.test_page_urls` 103/103 通过（0.649 秒，失败、错误、跳过均 0），含新增 12 项。
+- Bandit 首次等待无输出后终止，进程内将 LOCALAPPDATA 指向 TEMP，`python -m bandit common/page_responses.py config/urls.py notice/targets.py notice/views.py notice/urls.py notice/test_page_urls.py notice/test_notification_pages_mysql.py org/test_page_forms.py org/test_join_pages.py org/test_page_urls.py` 扫描 1054 行，H0/M0/L0，跳过文件 0。Git 空白检查通过。
+- 新增真实 MySQL 页面测试已离线导入并发现 5 项，未执行。待 A 使用专用测试库运行 `python manage.py test notice.test_notification_pages_mysql notice.test_inbox_selectors_mysql workflows.test_notice_mysql org.test_lab_pages_mysql org.test_creation_pages_mysql org.test_join_pages_mysql --noinput --verbosity 2`，并验收浏览器导航、历史链接与读写。累计预计 590 项，未跑全量。当时第六批等待 A 验收。
+
+### M2.A8 最终集成回归（2026-12-14）
+
+- A8 状态 TESTED。分支 `feature/notice-pages` 的本地检查点为 `2e91bb5`，与 main `fc05de5` 的集成结果由 `5874cb2` 固化，`b810ed0` 仅更新工程记录。按 A 反馈，PR #24 独立评审 APPROVE，待合入 main。
+- 据 A 反馈，在生成合并提交 `5874cb2` 前的集成工作区执行全量回归，678/678 通过，349.771 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，`makemigrations --check --dry-run` 返回 `No changes detected`，测试数据库正常创建及销毁。本轮只更新记录并核对增量，未重复测试。
+- `git diff fc05de5...5874cb2` 涉及 26 个文件，新增 50 个测试方法。范围为 NOTICE 查询、已读 workflow、页面及目标重授权、公共导航与样式、相关测试和工程记录。ORG 仅涉及测试，无模型、迁移、依赖变更。
+- 第六批历史集中验收 53/54 与测试观察器整改后的单项复验 1/1 单独保留。浏览器功能验收 12 项通过、2 项跳过，样式复看 3/3。创建批准、加入批准通知跳转已有自动化覆盖，仍未人工验证。
+
+### M2.A8 单项复验与集成交付准备（2026-12-14）
+
+- 据 A 反馈，第六批真实 MySQL 集中验收原结果为 53/54，109.422 秒，1 失败、0 错误、0 跳过。唯一失败项为 `test_session_version_changes_while_read_post_waits`，工作线程遗漏 `execute_wrapper` 注册。整改只涉及测试同步与诊断，未改生产代码。整改后普通定向 25/25。
+- A 按下方单项命令在真实 MySQL 上复验 1/1 通过，2.261 秒，测试库正常创建及销毁。集中验收与整改后单项复验分列，未在整改后重新执行整组。本轮仅核查交付内容，未重复执行测试。
+- `git fetch --no-tags origin main` 核实 #20、#21、#23 均已合并，origin/main 为 `fc05de5`。A 另报 #23 真实 MySQL 独立验收 64/64，不计入 A8。`git merge-base --is-ancestor c35393c origin/main` 返回 0。第四至六批与上游仅 PLAN、PROGRESS 两个路径重叠，修改段落分离。
+- A8 IN_PROGRESS。待 A 保存本地检查点、同步 main、核对同步后增量与受影响范围并交独立复核。样式复看 3/3，创建批准、加入批准通知跳转仍仅自动化覆盖，人工未测。历史预计用例总数不代表同步后的实测结果。
+
+### M2.A8 第六批 NOTICE 会话版本并发用例整改（2026-12-13）
+
+- A 反馈集中 MySQL 53/54 通过，109.422 秒，1 失败、0 错误、0 跳过。真实数据库系统检查通过，迁移一致性检查 No changes detected。样式复看 3/3 通过，创建批准、加入批准通知跳转仍仅自动化覆盖，人工未测。
+- 唯一失败为 `test_session_version_changes_while_read_post_waits`。原工作线程未注册 SQL 观察器，无法发出账号锁同步信号。仅在工作线程连接上为 POST 注册观察器，提前结束时取回异常或报告响应状态。保留 10 秒同步等待、真实双连接、版本变更、拒绝写入、不续期、Cookie 及拒绝审计断言。未修改生产代码。
+- 离线用模拟 SQL 验证工作线程观察器注册、过滤和清理，不验证实际锁等待。`python manage.py test notice.test_page_urls workflows.test_notice` 25/25 通过（0.200 秒），系统检查无问题。`python -m bandit notice/test_notification_pages_mysql.py` 0 告警、0 跳过文件。当时待 A 真实 MySQL 单项复验，结果见上方 2026-12-14 记录。
+- 复验命令 `python manage.py test notice.test_notification_pages_mysql.NotificationPagesMySQLTests.test_session_version_changes_while_read_post_waits --noinput --verbosity 2`。
+
+### M2.A8 第五批收尾与第六批 HTTP 回归（2026-12-13）
+
+A8 IN_PROGRESS，A9 TODO。沿用 UC-03/04/07/21、BR-ORG-10、BR-AUTH-02～05/08/10～12、BR-NOTICE-12～16/21～24/30、SEC-REQ-04/05/13～15/20/24。
+
+- 第五批样式调整前，普通 103/103。按 A 验收反馈，真实 MySQL 专项 49/49，浏览器 14 项中 12 项通过，创建批准、加入批准通知跳转 2 项人工跳过。两条路径已有第五批自动化覆盖，未计入人工通过。第四批的 54 项为另一组历史专项。
+- 仅调整 NOTICE 两个模板、公共组件 CSS 及缓存版本。收件箱采用卡片分隔、未读强调、筛选选项卡、右侧批量按钮和窄屏分行时间，详情复用表单操作区。未改业务、授权、目标映射或请求方式。
+- 复用原双账号、创建/加入六类通知、成员及对象隔离、审批终态、分页、GET/HEAD、续期、通知写失败回滚、读写归属和幂等测试。新增普通 1 项检查已读及空筛选的写入口与标题转义。扩充现有用例验证错误 CSRF、跨实验室目标错配及失权后直接访问。
+- 新增 MySQL HTTP 5 项，覆盖 NOTICE POST 等待账号锁时会话版本变化、锁后到期边界、提交后回调失败，以及 ORG 成功审计失败回滚、提交确认丢失。异常采用故障注入。正式 ORG workflow 与注销的双向多连接撤权仍留 A9。
+- 本轮用进程内离线配置执行 `python manage.py test org.test_page_urls org.test_page_forms org.test_join_pages workflows.test_notice notice.tests workflows.test_org workflows.test_org_context notice.test_page_urls common.tests`，171/171 通过（0.759 秒，无失败、错误、跳过）。`python manage.py check` 无问题。仅进程内改用 dummy 后端调用 `makemigrations --check --dry-run` 无差异，未验证数据库迁移历史。临时将 LOCALAPPDATA 指向 TEMP 后执行 `python -m bandit notice/test_notification_pages_mysql.py notice/test_page_urls.py org/test_creation_pages_mysql.py`，581 行，H0/M0/L0，无跳过文件。Git 空白检查通过。
+- 无头 Edge 用本地模板、CSS 和长标题样例检查列表、空列表、详情在 320/375/768/1280 px 下的布局，12 组均无横向溢出，前三档时间在标题下方。未代替登录后人工视觉验收。待 A 复看颜色、筛选、工具栏、详情、分页和缓存更新，可补验两条批准通知。
+- 当前进程未配置 MySQL，仅离线发现 54 项。待 A 在专用测试环境执行 `python manage.py test notice.test_notification_pages_mysql notice.test_inbox_selectors_mysql workflows.test_notice_mysql org.test_lab_pages_mysql org.test_creation_pages_mysql org.test_join_pages_mysql --noinput --verbosity 2`。此前预计 590 项，本分支新增 6 项后预计 596 项，未跑全量，未计其他分支变动。
+- GitHub 查询时 PR #19 已合并，PR #21 仍开放，头提交与本分支基准均为 `c35393c`。远端 main 为 `c3518fc`，本地 main 与缓存 origin/main 为 `d9fa639`。待 #21 合入后按实际合并方式在最新 main 上核对第四至六批增量，复验受同步影响的范围并交独立评审。未执行 Git 同步或提交。
 
 ## M2.A1 ORG 模型与初始迁移
 
@@ -881,6 +1004,25 @@ PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使�
 离线执行 `python manage.py test audit.tests audit.test_org accounts.tests accounts.test_inputs accounts.test_authentication accounts.test_transaction_outcome -v 1`，72/72 通过（1.578 秒）。迁移一致性检查无差异。
 
 本批两个动作仅接受已确认的 SUCCESS 契约。真实 FaultReport/UsageRecord 绑定由 C08 负责，本轮审计测试使用调用方传入的多态目标 ID。C 的真实业务对象、各自 created 门控、重复报告跳过整组联动，以及首报/开放标记/停约/使用异常/审计/通知同保存点的组合验收仍待 C 接入。负责人代结束路径还需按 C 的约定在 ended_at 写入和 ActiveUsage 释放前处理使用期间故障异常。
+
+## EQUIP 普通编辑及 QUAL 首次取得内部服务
+
+本批分支 `feature/equipment-qualification-services` 基于已合并 PR #22 的 `main@c3518fc`。QUAL B10 内部服务本地 TESTED，包含本人首次申请、另一有效负责人批准或驳回、向他人直接授予，以及唯一正式且有效负责人直接自授。审批从存储申请取得真实受益人、培训确认、版本和期限。重新加入后的旧成员申请拒绝批准。既有资格历史由重新授予流程处理，待审申请一律保持人工交叉审批路径。培训日期按已完成培训校验，临时资格期限须晚于锁后当前时间。
+
+EQUIP B06 仍为 IN_PROGRESS，普通信息编辑子批本地 TESTED。设备接口仅接受名称、位置、描述，类别接口仅接受名称、描述。重验当前当地负责人及同实验室目标，设备归档后拒绝编辑。类别/设备新增、特殊审批、B07/B11 真实 workflow、页面和剩余审计动作继续按 PLAN 交付。
+
+独立临时 MySQL 8.0.46/InnoDB 使用两次定向回归。本轮未对开发库执行 migrate。测试库和临时实例均已清理。
+
+| 命令 | 结果 |
+| --- | --- |
+| `python manage.py test qualification.test_services_mysql qualification.test_mysql audit.test_c08_mysql --noinput --verbosity 2` | 40/40 通过，7.531 秒；含新增资格服务 16 项、资格基础 15 项、C08 审计 9 项。 |
+| `python manage.py test equipment.test_details_mysql equipment.test_equipment_mysql equipment.test_fault_intake_mysql audit.test_c08_mysql --noinput --verbosity 2` | 33/33 通过，3.897 秒；含普通编辑 6 项、设备基础 12 项、首报受限写 6 项、C08 审计 9 项。 |
+| `python manage.py check` | 系统检查无问题。 |
+| `python manage.py makemigrations --check --dry-run` | 无模型迁移差异。 |
+
+两次回归均为 0 失败、0 错误、0 跳过，C08 9 项为两次均执行，不累计成新增用例。QUAL 使用端口 61573、测试库 `authm2testc1c37e36d3343f9f`，EQUIP 使用端口 53873、测试库 `authm2test89b8eec51434f41c`。复用既有隔离运行器强制验证实例 datadir、端口及新测试库。PR #22 的唯一 P3 已在同批补充实际落库 `log.action` 断言。
+
+内部服务由调用方持有公共业务事务、必要 User/Session/业务记录锁，并在锁后重验身份。真实 Session、业务审计、通知与状态变化的原子性由后续 B07/B11 workflow 验收。本批代码及接口尚待评审。
 
 ### M2.A9 非页面专项提前开发（2026-12-14）
 

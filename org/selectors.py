@@ -1,19 +1,142 @@
-from django.db.models import QuerySet
+from django.db.models import Exists, OuterRef, QuerySet
 
 from accounts.models import User
-from org.models import Lab, LabMembership
+from common.exceptions import ResourceNotFound
+from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
+
+
+def pending_creation_count() -> int:
+    """仅供已验证 ADMIN 的页面使用。"""
+    return LabCreationRequest.objects.filter(status=LabCreationRequest.Status.PENDING).count()
+
+
+def pending_join_count(*, lab_id: int) -> int:
+    """仅供已验证目标实验室当前负责人身份的页面使用。"""
+    return LabJoinRequest.objects.filter(lab_id=lab_id, status=LabJoinRequest.Status.PENDING).count()
+
+
+def pending_join_id(*, user_id: int, lab_id: int) -> int | None:
+    return (
+        LabJoinRequest.objects.filter(applicant_id=user_id, lab_id=lab_id, status=LabJoinRequest.Status.PENDING)
+        .order_by("-pk").values_list("pk", flat=True).first()
+    )
+
+
+def _join_rows(**scope):
+    return (
+        LabJoinRequest.objects.filter(**scope).order_by("-created_at", "-pk")
+        .values("id", "lab__name", "applicant__username", "created_at", "status")
+    )
+
+
+def list_my_join_requests(*, user_id: int) -> QuerySet:
+    return _join_rows(applicant_id=user_id)
+
+
+def list_join_reviews(*, lab_id: int) -> QuerySet:
+    """仅供已校验目标实验室当前负责人身份的页面调用。"""
+    return _join_rows(lab_id=lab_id)
+
+
+def _join_detail(rows, request_id):
+    if not 0 < request_id < 2**63:
+        raise ResourceNotFound()
+    try:
+        return rows.values(
+            "id", "lab__name", "applicant__username", "created_at", "status", "reviewed_at", "review_reason",
+        ).get(pk=request_id)
+    except LabJoinRequest.DoesNotExist:
+        raise ResourceNotFound() from None
+
+
+def get_my_join_request(*, user_id: int, request_id: int) -> dict:
+    return _join_detail(list_my_join_requests(user_id=user_id), request_id)
+
+
+def get_join_review(*, lab_id: int, request_id: int) -> dict:
+    return _join_detail(list_join_reviews(lab_id=lab_id), request_id)
+
+
+def list_my_creation_requests(*, user_id: int) -> QuerySet:
+    return (
+        LabCreationRequest.objects.filter(applicant_id=user_id)
+        .order_by("-created_at", "-pk")
+        .values("id", "proposed_name", "status", "created_at")
+    )
+
+
+def list_creation_reviews() -> QuerySet:
+    """仅供通过 require_platform_admin 的入口使用，含终态记录。"""
+    return (
+        LabCreationRequest.objects.order_by("-created_at", "-pk")
+        .values("id", "proposed_name", "status", "created_at", "applicant__username")
+    )
+
+
+def _creation_detail(rows, request_id):
+    if not 0 < request_id < 2**63:
+        raise ResourceNotFound()
+    try:
+        return rows.values(
+            "id", "proposed_name", "proposed_description", "applicant__username",
+            "status", "created_at", "reviewed_at", "review_reason",
+        ).get(pk=request_id)
+    except LabCreationRequest.DoesNotExist:
+        raise ResourceNotFound() from None
+
+
+def get_my_creation_request(*, user_id: int, request_id: int) -> dict:
+    return _creation_detail(list_my_creation_requests(user_id=user_id), request_id)
+
+
+def get_creation_review(*, request_id: int) -> dict:
+    return _creation_detail(list_creation_reviews(), request_id)
 
 
 def _active_lab_memberships(lab_id: int) -> QuerySet[LabMembership]:
     return LabMembership.objects.filter(lab_id=lab_id, status=LabMembership.Status.ACTIVE)
 
 
-def _effective_lab_memberships(lab_id: int) -> QuerySet[LabMembership]:
-    return _active_lab_memberships(lab_id).filter(
+def _effective_memberships() -> QuerySet[LabMembership]:
+    return LabMembership.objects.filter(
+        status=LabMembership.Status.ACTIVE,
         lab__status=Lab.Status.ACTIVE,
         user__account_type=User.AccountType.BUSINESS,
         user__is_active=True,
     )
+
+
+def _effective_lab_memberships(lab_id: int) -> QuerySet[LabMembership]:
+    return _effective_memberships().filter(lab_id=lab_id)
+
+
+def list_my_labs(*, user_id: int) -> QuerySet:
+    """仅供已验证的 BUSINESS 页面查询本人当前关系。"""
+    return (
+        _effective_memberships().filter(user_id=user_id)
+        .order_by("lab__name", "lab_id")
+        .values("lab_id", "lab__name", "role", "joined_at")
+    )
+
+
+def list_discoverable_labs(*, user_id: int) -> QuerySet:
+    """调用方先验证 BUSINESS。仅投影公开字段和本人入口标志。"""
+    mine = _effective_memberships().filter(user_id=user_id, lab_id=OuterRef("pk"))
+    return (
+        Lab.objects.filter(status=Lab.Status.ACTIVE)
+        .annotate(is_member=Exists(mine))
+        .order_by("name", "pk")
+        .values("id", "name", "description", "is_member")
+    )
+
+
+def get_lab_overview(*, user_id: int, lab_id: int) -> dict:
+    if not 0 < lab_id < 2**63:
+        raise ResourceNotFound()
+    try:
+        return list_discoverable_labs(user_id=user_id).get(pk=lab_id)
+    except Lab.DoesNotExist:
+        raise ResourceNotFound() from None
 
 
 def _effective_lab_leaders(lab_id: int) -> QuerySet[LabMembership]:
