@@ -1058,3 +1058,5 @@ B06 的 PR #26（95a5f66）已邀请 A、C 评审。其上另开 feature/equipme
 - 最终定向回归（据 A 反馈）：NOTICE checkpoint `ef99e1e` 所在分支同步 main `7864b77` 后，测试 HEAD 为 `3506125546016b9c9faf9547b1844d7ec83d7ee3`。29/29 通过，7.742 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。三份证据按各自版本独立记录，不累加。增量待人工评审及合入。B07 的正式 workflow 验收由 B 跟进。
 
 2026-12-14 B07 合入 main 44e98e2（含 PR #27）后，独立 MySQL 8.0.46/InnoDB 执行 workflows.test_equipment_mysql、notice.test_equipment_notifications_mysql、notice.test_notifications_mysql、equipment.test_creation_mysql、notice.test_notification_pages_mysql、workflows.test_notice_mysql 与 notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data，88/88 通过，110.016 秒，0 失败、错误或跳过。测试库 authm2test174c2a504122b771 与实例已清理；开发库未迁移。
+
+2026-12-14 PR #28 评审整改：补充真实双连接 EQUIP workflow 等待账号锁期间会话版本撤销测试，验证锁后拒绝、无业务及通知副作用、Session 不续期且旧会话不可恢复；补充 INVALIDATED 实际通知目标、接收人及稳定键断言；移除无作用 preview_events。独立 MySQL 8.0.46/InnoDB 执行 python manage.py test workflows.test_equipment_mysql --noinput --verbosity 2，21/21 通过，56.397 秒，0 失败、错误或跳过。临时库 authm2test6e01ad7164c8f2a7 和实例已清理，开发库未迁移。生产代码未修改。

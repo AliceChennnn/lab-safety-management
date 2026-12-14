@@ -1,5 +1,6 @@
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -8,6 +9,7 @@ from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 
 from accounts.models import User
+from accounts.permissions import require_authenticated
 from accounts.services import LoginRequest, authenticate_login
 from audit import services as audit
 from audit.models import AuditLog
@@ -23,10 +25,6 @@ from org.models import Lab, LabMembership
 from tests.mysql import BusinessMySQLTestCase
 
 from . import equipment as workflow
-
-
-def preview_events():
-    return nullcontext()
 
 
 class EquipmentWorkflowTests(BusinessMySQLTestCase):
@@ -100,6 +98,60 @@ class EquipmentWorkflowTests(BusinessMySQLTestCase):
         log = self.log(self.ctx)
         self.assertEqual((log.actor_id, log.lab_id, log.result), (None, None, "DENIED"))
 
+    def test_session_version_revoked_while_equipment_waits_for_user_lock(self):
+        self.second()
+        waiting = Event()
+        session_before = Session.objects.values("session_data", "expire_date").get(pk=self.ctx.session_key)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT CONNECTION_ID()")
+            owner_connection_id = cursor.fetchone()[0]
+
+        def observe_lock(execute, sql, params, many, context):
+            if "FOR UPDATE" in sql.upper() and User._meta.db_table in sql:
+                waiting.set()
+            return execute(sql, params, many, context)
+
+        def submit():
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT CONNECTION_ID()")
+                    worker_connection_id = cursor.fetchone()[0]
+                with connection.execute_wrapper(observe_lock):
+                    try:
+                        self.create()
+                    except Exception as error:
+                        return worker_connection_id, error
+                return worker_connection_id, None
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with transaction.atomic():
+                actor = User.objects.select_for_update().get(pk=self.actor.pk)
+                pending = pool.submit(submit)
+                reached_lock = waiting.wait(10)
+                if pending.done():
+                    self.fail(f"Workflow exited before the account lock: {pending.result()!r}")
+                self.assertTrue(reached_lock, "Workflow did not reach the account lock")
+                actor.session_version += 1
+                actor.save(update_fields=["session_version"])
+            worker_connection_id, error = pending.result(timeout=20)
+
+        self.assertNotEqual(worker_connection_id, owner_connection_id)
+        self.assertIsInstance(error, AuthRequired)
+        with self.assertRaises(AuthRequired):
+            require_authenticated(self.ctx)
+        self.assertEqual(Session.objects.values("session_data", "expire_date").get(pk=self.ctx.session_key),
+                         session_before)
+        self.assertFalse(EquipmentCategory.objects.exists())
+        self.assertFalse(Equipment.objects.exists())
+        self.assertFalse(EquipmentPolicyRequest.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+        logs = list(AuditLog.objects.filter(request_id=self.ctx.request_id))
+        self.assertEqual(len(logs), 1)
+        self.assertEqual((logs[0].actor_id, logs[0].result, logs[0].reason_code),
+                         (None, "DENIED", "AUTH_REQUIRED"))
+
     def test_demoted_leader_cannot_create(self):
         self.member.role = "MEMBER"
         self.member.save()
@@ -128,11 +180,10 @@ class EquipmentWorkflowTests(BusinessMySQLTestCase):
 
     def test_approval_notifications_exclude_self_and_use_actual_request(self):
         other = self.second()
-        with preview_events():
-            req = self.create()
-            self.assertEqual(Notification.objects.get().recipient_id, other.actor_id)
-            self.assertEqual(self.log(self.ctx).action, "EQUIPMENT_POLICY_SUBMITTED")
-            result = workflow.approve_creation_request(request_ctx=other, lab_id=self.lab.pk, request_id=req.pk)
+        req = self.create()
+        self.assertEqual(Notification.objects.get().recipient_id, other.actor_id)
+        self.assertEqual(self.log(self.ctx).action, "EQUIPMENT_POLICY_SUBMITTED")
+        result = workflow.approve_creation_request(request_ctx=other, lab_id=self.lab.pk, request_id=req.pk)
         self.assertEqual(result.status, "APPROVED")
         log = self.log(other)
         self.assertEqual((log.target_id, log.after_data["target_id"]), (req.pk, result.target_id))
@@ -141,12 +192,11 @@ class EquipmentWorkflowTests(BusinessMySQLTestCase):
 
     def test_reject_and_self_review_denial(self):
         other = self.second()
-        with preview_events():
-            req = self.create()
-            with self.assertRaises(AccessDenied):
-                workflow.approve_creation_request(request_ctx=self.ctx, lab_id=self.lab.pk, request_id=req.pk)
-            result = workflow.reject_creation_request(request_ctx=other, lab_id=self.lab.pk,
-                                                      request_id=req.pk, reason="No")
+        req = self.create()
+        with self.assertRaises(AccessDenied):
+            workflow.approve_creation_request(request_ctx=self.ctx, lab_id=self.lab.pk, request_id=req.pk)
+        result = workflow.reject_creation_request(request_ctx=other, lab_id=self.lab.pk,
+                                                  request_id=req.pk, reason="No")
         self.assertEqual(result.status, "REJECTED")
         self.assertEqual(self.log(other).action, "EQUIPMENT_POLICY_REJECTED")
         self.assertFalse(EquipmentCategory.objects.exists())
@@ -154,20 +204,22 @@ class EquipmentWorkflowTests(BusinessMySQLTestCase):
     def test_stale_equipment_request_invalidated_not_approved(self):
         other = self.second()
         category = EquipmentCategory.objects.create(lab=self.lab, name="C", requires_qualification=False)
-        with preview_events():
-            req = workflow.add_equipment(request_ctx=self.ctx, lab_id=self.lab.pk, category_id=category.pk,
-                                         name="test", asset_code="A", reason="New")
-            category.policy_version += 1
-            category.save()
-            result = workflow.approve_creation_request(request_ctx=other, lab_id=self.lab.pk, request_id=req.pk)
+        req = workflow.add_equipment(request_ctx=self.ctx, lab_id=self.lab.pk, category_id=category.pk,
+                                     name="test", asset_code="A", reason="New")
+        category.policy_version += 1
+        category.save()
+        result = workflow.approve_creation_request(request_ctx=other, lab_id=self.lab.pk, request_id=req.pk)
         self.assertEqual(result.status, "INVALIDATED")
         self.assertEqual(self.log(other).action, "EQUIPMENT_POLICY_INVALIDATED")
         self.assertFalse(Equipment.objects.exists())
+        notification = Notification.objects.get(recipient_id=self.actor.pk, event_type="EQUIPMENT_POLICY_INVALIDATED")
+        self.assertEqual((notification.lab_id, notification.target_type, notification.target_id, notification.event_key),
+                         (self.lab.pk, "EQUIPMENT_POLICY_REQUEST", req.pk,
+                          f"equipment_policy_request:{req.pk}:2:invalidated"))
 
     def test_notification_failure_rolls_back_approval_and_target(self):
         other = self.second()
-        with preview_events():
-            req = self.create()
+        req = self.create()
         with patch("notice.services.create_notifications", return_value=[]), self.assertRaises(NotificationContractError):
             workflow.approve_creation_request(request_ctx=other, lab_id=self.lab.pk, request_id=req.pk)
         req.refresh_from_db()
@@ -247,12 +299,11 @@ class EquipmentWorkflowTests(BusinessMySQLTestCase):
         third = User.objects.create_user(username="third")
         LabMembership.objects.create(user=third, lab=self.lab, role="LEADER")
         category = EquipmentCategory.objects.create(lab=self.lab, name="C", requires_qualification=False)
-        with preview_events():
-            req = workflow.add_equipment(request_ctx=self.ctx, lab_id=self.lab.pk, category_id=category.pk,
-                                         name="test", asset_code="A", reason="New")
-            self.assertEqual(set(Notification.objects.values_list("recipient_id", flat=True)),
-                             {third.pk, other.actor_id})
-            result = workflow.approve_creation_request(request_ctx=other, lab_id=self.lab.pk, request_id=req.pk)
+        req = workflow.add_equipment(request_ctx=self.ctx, lab_id=self.lab.pk, category_id=category.pk,
+                                     name="test", asset_code="A", reason="New")
+        self.assertEqual(set(Notification.objects.values_list("recipient_id", flat=True)),
+                         {third.pk, other.actor_id})
+        result = workflow.approve_creation_request(request_ctx=other, lab_id=self.lab.pk, request_id=req.pk)
         item = Equipment.objects.get()
         self.assertEqual((result.target_id, item.category_id), (item.pk, category.pk))
         self.assertEqual(self.log(other).after_data, {"status": "APPROVED", "target_id": item.pk})
@@ -272,7 +323,7 @@ class EquipmentWorkflowTests(BusinessMySQLTestCase):
             create_notifications(**kwargs)
             raise NotificationContractError("injected")
 
-        with (preview_events(), patch("notice.services.create_notifications", side_effect=fail_after_write),
+        with (patch("notice.services.create_notifications", side_effect=fail_after_write),
               self.assertRaises(NotificationContractError)):
             self.create()
         self.assertFalse(Notification.objects.exists())
