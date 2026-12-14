@@ -14,10 +14,13 @@ from audit.services import Action, Result, record_denial
 from common.context import DeniedAuditContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AuthRequired, BusinessError, InvalidInput, ServiceUnavailable, StateConflict
+from common.page_responses import read_session
+from org.selectors import pending_creation_count
 
 from .forms import BusinessRegistrationForm
 from .middleware import request_context, request_metadata
 from .models import User
+from .permissions import require_authenticated
 from .services import authenticate_login, change_password, logout_current, refresh_session, register_business
 
 
@@ -125,14 +128,17 @@ def login_view(request, *, expected_type=User.AccountType.BUSINESS):
 def home(request):
     try:
         ctx = request_context(request)
-        user = refresh_session(ctx) if request.method == "GET" else request.user
+        with read_session(request, ctx, require_authenticated) as user:
+            data = {"account": user}
+            if user.account_type == User.AccountType.ADMIN:
+                data["pending_count"] = pending_creation_count()
     except AuthRequired:
         if request_metadata(request).previous_session_key is not None:
             return _require_login(request)
         return redirect("accounts:login")
     except (BusinessError, Error) as error:
         return _unavailable(request, error)
-    return render(request, "accounts/home.html", {"account": user})
+    return render(request, "accounts/home.html", data)
 
 
 @never_cache

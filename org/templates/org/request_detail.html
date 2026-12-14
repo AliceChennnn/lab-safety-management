@@ -1,0 +1,26 @@
+{% extends "workspace.html" %}
+{% block title %}{% if joining %}加入申请{% else %}创建申请{% endif %} #{{ item.id }}{% endblock %}
+{% block content %}
+    <h1>{% if joining %}{{ item.lab__name }}{% else %}{{ item.proposed_name }}{% endif %}</h1>
+    <article class="card">
+        <h2>{% if joining %}加入申请{% else %}创建申请{% endif %} #{{ item.id }} {% include "org/request_status.html" %}</h2>
+        <p>申请人：{{ item.applicant__username }}</p>
+        <p>提交时间：{{ item.created_at|date:"Y-m-d H:i" }}</p>
+        {% if not joining %}
+            <h3>实验室简介</h3>
+            <p>{{ item.proposed_description|default:"暂无简介"|linebreaksbr }}</p>
+        {% endif %}
+        {% if item.reviewed_at %}<p>审批时间：{{ item.reviewed_at|date:"Y-m-d H:i" }}</p>{% endif %}
+        {% if item.status == "REJECTED" %}
+            <h3>驳回原因</h3>
+            <p>{{ item.review_reason|linebreaksbr }}</p>
+        {% elif item.status == "APPROVED" and not platform and not review_lab %}
+            <a class="button" href="{% url 'org:my_labs' %}">查看我的实验室</a>
+        {% endif %}
+    </article>
+    {% if item.status == "PENDING" %}
+        {% if platform or review_lab %}
+            {% include "org/components/review_actions.html" %}
+        {% endif %}
+    {% endif %}
+{% endblock %}

@@ -1,0 +1,15 @@
+{% extends "workspace.html" %}
+{% block title %}实验室发现{% endblock %}
+{% block content %}
+    <h1>实验室发现</h1>
+    {% for lab in page_obj %}
+        <article class="card">
+            <h2><a href="{% url 'org:lab_overview' lab.id %}">{{ lab.name }}</a></h2>
+            <p>{{ lab.description|default:"暂无简介"|truncatechars:150 }}</p>
+            {% if lab.is_member %}<a class="button" href="{% url 'org:lab_home' lab.id %}">进入实验室</a>{% endif %}
+        </article>
+    {% empty %}
+        <p>暂无可浏览的实验室。</p>
+    {% endfor %}
+    {% include "components/pagination.html" %}
+{% endblock %}

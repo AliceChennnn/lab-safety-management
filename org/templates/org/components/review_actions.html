@@ -1,0 +1,22 @@
+<section class="card">
+    <h2>审批操作</h2>
+    {% if review_lab %}
+        {% url 'org:join_review_approve' review_lab.id item.id as approve %}
+        {% url 'org:join_review_reject' review_lab.id item.id as reject %}
+        <p>批准后，申请人将成为本实验室的普通成员。</p>
+    {% else %}
+        {% url 'org:creation_review_approve' item.id as approve %}
+        {% url 'org:creation_review_reject' item.id as reject %}
+        <p>批准后将创建实验室，并将申请人设为首位负责人。</p>
+    {% endif %}
+    <form method="post" action="{{ approve }}">
+        {% csrf_token %}
+        <button class="button" type="submit">{% if joining %}批准加入{% else %}批准创建{% endif %}</button>
+    </form>
+    <hr>
+    <form method="post" action="{{ reject }}">
+        {% csrf_token %}
+        {% include "components/form_fields.html" %}
+        <button class="button button--danger" type="submit">驳回申请</button>
+    </form>
+</section>

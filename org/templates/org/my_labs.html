@@ -1,0 +1,16 @@
+{% extends "workspace.html" %}
+{% block title %}我的实验室{% endblock %}
+{% block content %}
+    <h1>我的实验室</h1>
+    {% for item in page_obj %}
+        <article class="card">
+            <h2>{{ item.lab__name }}</h2>
+            <p>{% include "org/role.html" with role=item.role only %} · 加入时间 {{ item.joined_at|date:"Y-m-d H:i" }}</p>
+            <a class="button" href="{% url 'org:lab_home' item.lab_id %}">进入实验室</a>
+        </article>
+    {% empty %}
+        <p>你还没有加入实验室。</p>
+        <a class="button" href="{% url 'org:lab_discovery' %}">浏览实验室</a>
+    {% endfor %}
+    {% include "components/pagination.html" %}
+{% endblock %}
