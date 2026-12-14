@@ -881,3 +881,22 @@ PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使�
 离线执行 `python manage.py test audit.tests audit.test_org accounts.tests accounts.test_inputs accounts.test_authentication accounts.test_transaction_outcome -v 1`，72/72 通过（1.578 秒）。迁移一致性检查无差异。
 
 本批两个动作仅接受已确认的 SUCCESS 契约。真实 FaultReport/UsageRecord 绑定由 C08 负责，本轮审计测试使用调用方传入的多态目标 ID。C 的真实业务对象、各自 created 门控、重复报告跳过整组联动，以及首报/开放标记/停约/使用异常/审计/通知同保存点的组合验收仍待 C 接入。负责人代结束路径还需按 C 的约定在 ended_at 写入和 ActiveUsage 释放前处理使用期间故障异常。
+
+## EQUIP 普通编辑及 QUAL 首次取得内部服务
+
+本批分支 `feature/equipment-qualification-services` 基于已合并 PR #22 的 `main@c3518fc`。QUAL B10 内部服务本地 TESTED，包含本人首次申请、另一有效负责人批准或驳回、向他人直接授予，以及唯一正式且有效负责人直接自授。审批从存储申请取得真实受益人、培训确认、版本和期限。重新加入后的旧成员申请拒绝批准。既有资格历史由重新授予流程处理，待审申请一律保持人工交叉审批路径。培训日期按已完成培训校验，临时资格期限须晚于锁后当前时间。
+
+EQUIP B06 仍为 IN_PROGRESS，普通信息编辑子批本地 TESTED。设备接口仅接受名称、位置、描述，类别接口仅接受名称、描述。重验当前当地负责人及同实验室目标，设备归档后拒绝编辑。类别/设备新增、特殊审批、B07/B11 真实 workflow、页面和剩余审计动作继续按 PLAN 交付。
+
+独立临时 MySQL 8.0.46/InnoDB 使用两次定向回归。本轮未对开发库执行 migrate。测试库和临时实例均已清理。
+
+| 命令 | 结果 |
+| --- | --- |
+| `python manage.py test qualification.test_services_mysql qualification.test_mysql audit.test_c08_mysql --noinput --verbosity 2` | 40/40 通过，7.531 秒；含新增资格服务 16 项、资格基础 15 项、C08 审计 9 项。 |
+| `python manage.py test equipment.test_details_mysql equipment.test_equipment_mysql equipment.test_fault_intake_mysql audit.test_c08_mysql --noinput --verbosity 2` | 33/33 通过，3.897 秒；含普通编辑 6 项、设备基础 12 项、首报受限写 6 项、C08 审计 9 项。 |
+| `python manage.py check` | 系统检查无问题。 |
+| `python manage.py makemigrations --check --dry-run` | 无模型迁移差异。 |
+
+两次回归均为 0 失败、0 错误、0 跳过，C08 9 项为两次均执行，不累计成新增用例。QUAL 使用端口 61573、测试库 `authm2testc1c37e36d3343f9f`，EQUIP 使用端口 53873、测试库 `authm2test89b8eec51434f41c`。复用既有隔离运行器强制验证实例 datadir、端口及新测试库。PR #22 的唯一 P3 已在同批补充实际落库 `log.action` 断言。
+
+内部服务由调用方持有公共业务事务、必要 User/Session/业务记录锁，并在锁后重验身份。真实 Session、业务审计、通知与状态变化的原子性由后续 B07/B11 workflow 验收。本批代码及接口尚待评审。
