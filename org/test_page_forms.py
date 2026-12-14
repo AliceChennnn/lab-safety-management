@@ -47,6 +47,7 @@ class CreationFormTests(SimpleTestCase):
 
 class CreationPageTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("notice.selectors.get_unread_count", return_value=0))
         self.ctx = RequestContext(7, uuid4().hex, uuid4().hex, None)
         self.context = self.mock("request_context")
         self.context.return_value = self.ctx

@@ -1,0 +1,3 @@
+<li>
+    <a class="nav-link" href="{% url 'notice:inbox' %}"{% if request.resolver_match.view_name == 'notice:inbox' %} aria-current="page"{% endif %}>我的通知{% if request.unread_count %} <span class="unread-badge" title="未读通知">{{ request.unread_count }}</span>{% endif %}</a>
+</li>

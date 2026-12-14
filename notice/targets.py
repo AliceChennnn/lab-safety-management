@@ -1,0 +1,47 @@
+"""仅在本人通知详情内生成导航，目标页面仍独立授权。"""
+
+from django.urls import reverse
+
+from accounts.models import User
+from common.exceptions import AccessDenied, ResourceNotFound
+from org import selectors
+from org.permissions import require_lab_leader
+
+from .events import EVENTS
+from .selectors import _inbox
+
+
+def resolve_notification_target(*, account, notification_id):
+    binding = _inbox(account.pk).filter(pk=notification_id).values(
+        "event_type", "target_type", "target_id", "lab_id",
+    ).first()
+    if not binding:
+        return None
+    event = binding["event_type"]
+    target = binding["target_id"]
+    lab_id = binding["lab_id"]
+    if (event not in EVENTS or EVENTS[event].target_type != binding["target_type"]
+            or not target or not 0 < target < 2**63):
+        return None
+
+    try:
+        if account.account_type == User.AccountType.ADMIN:
+            if event != "LAB_CREATION_SUBMITTED":
+                return None
+            selectors.get_creation_review(request_id=target)
+            return reverse("org:creation_review_detail", args=[target])
+        if account.account_type != User.AccountType.BUSINESS:
+            return None
+        if event in ("LAB_CREATION_APPROVED", "LAB_CREATION_REJECTED"):
+            selectors.get_my_creation_request(user_id=account.pk, request_id=target)
+            return reverse("org:my_creation_request_detail", args=[target])
+        if event in ("LAB_JOIN_APPROVED", "LAB_JOIN_REJECTED"):
+            selectors.get_my_join_request(user_id=account.pk, request_id=target)
+            return reverse("org:my_join_request_detail", args=[target])
+        if event == "LAB_JOIN_SUBMITTED" and lab_id:
+            require_lab_leader(account.pk, lab_id)
+            selectors.get_join_review(lab_id=lab_id, request_id=target)
+            return reverse("org:join_review_detail", args=[lab_id, target])
+    except (ResourceNotFound, AccessDenied):
+        return None
+    return None

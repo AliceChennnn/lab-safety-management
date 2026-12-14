@@ -1,0 +1,29 @@
+{% extends "workspace.html" %}
+{% block title %}我的通知{% endblock %}
+{% block content %}
+<h1>我的通知</h1>
+<div class="notice-toolbar">
+    <nav class="notice-tabs" aria-label="通知筛选">
+        <a href="{% url 'notice:inbox' %}"{% if not unread_only %} aria-current="page"{% endif %}>全部</a>
+        <a href="{% url 'notice:inbox' %}?unread=1"{% if unread_only %} aria-current="page"{% endif %}>仅未读</a>
+    </nav>
+    {% if request.unread_count %}
+    <form method="post" action="{% url 'notice:mark_all_read' %}">
+        {% csrf_token %}
+        <button class="button button--secondary" type="submit">全部标为已读</button>
+    </form>
+    {% endif %}
+</div>
+<ul class="card notice-list">
+    {% for row in page_obj %}
+    <li class="notice-row{% if not row.read_at %} notice-row--unread{% endif %}">
+        <span class="notice-state">{% if row.read_at %}已读{% else %}未读{% endif %}</span>
+        <a href="{% url 'notice:notification_detail' row.id %}">{{ row.title }}</a>
+        <time datetime="{{ row.created_at|date:'c' }}">{{ row.created_at|date:"Y-m-d H:i" }}</time>
+    </li>
+    {% empty %}
+    <li class="notice-empty">{% if unread_only %}暂无未读通知{% else %}暂无通知{% endif %}</li>
+    {% endfor %}
+</ul>
+{% include "components/pagination.html" %}
+{% endblock %}
