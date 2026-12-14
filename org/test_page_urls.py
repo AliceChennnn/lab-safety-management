@@ -21,6 +21,7 @@ from org.models import LabMembership
 
 class LabPageTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("notice.selectors.get_unread_count", return_value=0))
         self.ctx = RequestContext(8, uuid4().hex, uuid4().hex, None)
         self.actor = User(pk=8)
         self.context = self.mock_page("request_context", self.ctx)

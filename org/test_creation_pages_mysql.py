@@ -3,13 +3,14 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.sessions.models import Session
+from django.db import DEFAULT_DB_ALIAS, OperationalError, connections
 from django.test import Client
 from django.utils import timezone
 
 from accounts.models import User
 from audit.models import AuditLog, Result
 from audit.services import Action
-from common.exceptions import ServiceUnavailable
+from common.exceptions import CommitOutcomeUnknown, ServiceUnavailable
 from notice.models import Notification
 from org.models import Lab, LabCreationRequest, LabMembership
 from org.page_test_helpers import assert_database_order
@@ -188,3 +189,38 @@ class CreationPageMySQLTests(BusinessMySQLTestCase):
         self.assertFalse(LabMembership.objects.exists())
         self.assertEqual(Notification.objects.count(), 1)
         self.assertEqual(AuditLog.objects.get(action=Action.LAB_CREATION_APPROVED).result, Result.FAILED)
+
+    def test_success_audit_failure_rolls_back_submission_and_refresh(self):
+        before = self.session(self.reader)
+        with patch("workflows.org.audit.record_event", side_effect=ServiceUnavailable()) as audit:
+            response = self.post(self.reader, NEW, proposed_name="Private submission")
+        audit.assert_called_once()
+        self.assertNotContains(response, "Private submission", status_code=503)
+        self.assertEqual(self.session(self.reader), before)
+        self.assertFalse(LabCreationRequest.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+        self.assertEqual(AuditLog.objects.get(action=Action.LAB_CREATION_SUBMITTED).result, Result.FAILED)
+
+    def test_lost_commit_acknowledgement_offers_safe_lookup(self):
+        db = connections[DEFAULT_DB_ALIAS]
+        commit = db.commit
+
+        def lose_ack():
+            commit()
+            raise OperationalError("injected acknowledgement loss")
+
+        with (
+            patch.object(db, "commit", side_effect=lose_ack) as commits,
+            self.assertLogs("common.transactions", "ERROR") as logs,
+        ):
+            response = self.post(self.reader, NEW, proposed_name="Private submission")
+        commits.assert_called_once()
+        self.assertContains(response, CommitOutcomeUnknown().safe_message, status_code=503)
+        self.assertContains(response, f'href="{MINE}"', status_code=503)
+        self.assertNotContains(response, "<form", status_code=503)
+        self.assertNotContains(response, "Private submission", status_code=503)
+        self.assertNotIn("Private submission", str(logs.output))
+        self.assertNotIn(settings.SESSION_COOKIE_NAME, response.cookies)
+        self.assertEqual(AuditLog.objects.get(action=Action.LAB_CREATION_SUBMITTED).result, Result.SUCCESS)
+        self.assertEqual(Notification.objects.count(), 1)
+        self.assertContains(self.reader.get(MINE), "Private submission", count=1)

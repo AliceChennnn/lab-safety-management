@@ -1,10 +1,13 @@
 import re
 from collections.abc import Iterable
+from datetime import datetime
+
+from django.utils import timezone
 
 from accounts.models import User
 from common.context import OperationContext
 from common.enums import Scope
-from common.exceptions import AccessDenied, ResourceNotFound
+from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound
 from common.transactions import business_savepoint
 from equipment.models import EquipmentPolicyRequest
 from org.models import Lab, LabCreationRequest, LabJoinRequest
@@ -27,6 +30,31 @@ _EVENT_KEY = re.compile(r"[a-z][a-z0-9_]*:[1-9][0-9]*:[1-9][0-9]*:[a-z][a-z0-9_]
 
 def _is_id(value) -> bool:
     return type(value) is int and 0 < value < 2**63
+
+
+def _read_rows(recipient_id: int, now: datetime):
+    if not _is_id(recipient_id) or not isinstance(now, datetime) or timezone.is_naive(now):
+        raise InvalidInput()
+    return Notification.objects.filter(recipient_id=recipient_id)
+
+
+def mark_notification_read(*, recipient_id: int, notification_id: int, now: datetime) -> bool:
+    """仅供已锁定本人通知并重验会话的 workflow 调用。"""
+    with business_savepoint():
+        if not _is_id(notification_id):
+            raise ResourceNotFound()
+        rows = _read_rows(recipient_id, now).filter(pk=notification_id)
+        if rows.filter(read_at__isnull=True).update(read_at=now):
+            return True
+        if not rows.exists():
+            raise ResourceNotFound()
+        return False
+
+
+def mark_all_notifications_read(*, recipient_id: int, now: datetime) -> int:
+    """调用方持有公共写锁和本人未读记录锁，时间取自锁后重验。"""
+    with business_savepoint():
+        return _read_rows(recipient_id, now).filter(read_at__isnull=True).update(read_at=now)
 
 
 def _recipient_ids(values: Iterable[int]) -> list[int]:
