@@ -885,11 +885,18 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 | `python manage.py check --database default` | 系统检查无问题。 |
 | `python manage.py makemigrations --check --dry-run` | 模型与迁移一致。 |
 | `python manage.py migrate --noinput` | 独立空库应用全部 26 项迁移，包含 `fault.0002_initial`。建成 25 张 InnoDB 表。 |
-| `python manage.py test --noinput --verbosity 2` | 255/255 通过，0 失败、0 错误、0 跳过，耗时 9.424 秒。新增 29 项，其中 23 项使用真实 MySQL。独立测试库 `test_labsafetyc` 正常创建及销毁，测试后查询确认已清理。 |
+| `python manage.py test --noinput --verbosity 2` | 255/255 通过，0 失败、0 错误、0 跳过，耗时 9.424 秒。新增 29 项，其中 7 项普通测试、22 项真实 MySQL 测试。独立测试库 `test_labsafetyc` 正常创建及销毁，测试后查询确认已清理。 |
 
 验收范围包括时段约束、实际占用、请假冲突查询及开放故障唯一性。当前及本人历史记录的访问授权、真实 Session 重验和写流程仍待联调与验收。
 
-C 线后续状态。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
+2026-12-12 的分支记录。PR #15 已转为 Ready for review，HEAD 保持 `4db3d89`。本地 `feature/res-usage-fault-services` 已完成时段分配与释放、使用异常状态记录、故障首报及去重三项内部能力，代码尚无独立提交。macOS arm64、Python 3.13.12、独立 MySQL 8.0.46 上运行 `python manage.py test --noinput --verbosity 2`，全量 276/276 通过，0 跳过，新增 21 项真实 MySQL 测试。
+
+### PR #15 评审整改
+
+2026-12-13，PR #15 源分支同步 `origin/main`（`4a8739e`）。半开区间用例的两笔预约均与实际写入的 30 分钟时段一致。新增 `ActiveUsage` 单设备双连接测试，使用不同使用记录验证未提交时锁等待，同一竞争连接在持锁方提交后重试得到 1062，持锁方回滚后重试成功。两种结果均核对最终唯一占用归属。
+
+- 在 macOS arm64、Python 3.13.12、Django 5.2.20 和独立 MySQL 8.0.46/InnoDB 上，`python manage.py check --database default` 和 `python manage.py makemigrations --check --dry-run` 通过。空库应用 28/28 条迁移，建立 28 张 InnoDB 表。
+- `python manage.py test --noinput --verbosity 2 reservation usage fault tests.test_c_foundation_mysql` 专项 **30/30** 通过，其中 7 项普通测试和 23 项真实 MySQL 测试，耗时 4.741 秒。全量 `python manage.py test --noinput --verbosity 2` **506/506** 通过，耗时 25.437 秒。两次均无失败、错误或跳过，测试库已销毁。
 
 ## M2.A6.2 / A7.2 共享事务协调基础
 
@@ -980,3 +987,32 @@ PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使�
 ## M2.P05 EQUIP 故障首报受限写
 
 `feature/equipment-fault-intake` 的 `equipment.services.mark_equipment_suspected_fault` 本地 TESTED。对应 BR-FAULT-01/02/03/08/09、UC-18、SEC-REQ-21。独立 MySQL 8.0.46/InnoDB 运行 `manage.py test equipment.test_fault_intake_mysql equipment.test_equipment_mysql --noinput --verbosity 2`，18/18 通过（2.054 秒），含双连接验证未提交状态不可见及失败回滚。离线运行 `manage.py test equipment.tests org.tests -v 1`，20/20 通过。`makemigrations --check --dry-run` 无差异。C08 接入后验证首次报告、设备状态、使用异常、成功审计和必要通知的整体事务。
+
+## B04/P04 C08 首报和设备故障异常审计
+
+任务分支 `feature/audit-fault-usage` 基于 `main@d9fa639`，本地 TESTED。按 C 在本会话确认的接口，实现 `FAULT_REPORTED` 与 `USAGE_ANOMALY_MARKED` 两个 SUCCESS 动作，目标分别为实际故障报告和受影响使用记录。操作者为已重验的首报账号，范围为实际实验室和当地 MEMBER/LEADER。快照严格按接口第 8 节白名单校验，插入异常向调用方传播。关联 UC-18、BR-FAULT-08/10、BR-USAGE-31、BR-AUDIT-04/06/18、SEC-REQ-17/21。
+
+独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test audit.test_c08_mysql audit.test_org_mysql --noinput --verbosity 2`，14/14 通过（0.862 秒），包括 9 项新增 C08 审计测试及 5 项 ORG 回归。覆盖角色范围、目标类型/ID、精确快照、公共事务前置、审计外键插入失败以及设备变更与审计共同回滚。使用临时实例端口 51838、测试库 `authm2test7216cab1baaf5da5`，测试库及实例数据目录已清理。开发库未执行 migrate。
+
+离线执行 `python manage.py test audit.tests audit.test_org accounts.tests accounts.test_inputs accounts.test_authentication accounts.test_transaction_outcome -v 1`，72/72 通过（1.578 秒）。迁移一致性检查无差异。
+
+本批两个动作仅接受已确认的 SUCCESS 契约。真实 FaultReport/UsageRecord 绑定由 C08 负责，本轮审计测试使用调用方传入的多态目标 ID。C 的真实业务对象、各自 created 门控、重复报告跳过整组联动，以及首报/开放标记/停约/使用异常/审计/通知同保存点的组合验收仍待 C 接入。负责人代结束路径还需按 C 的约定在 ended_at 写入和 ActiveUsage 释放前处理使用期间故障异常。
+
+## EQUIP 普通编辑及 QUAL 首次取得内部服务
+
+本批分支 `feature/equipment-qualification-services` 基于已合并 PR #22 的 `main@c3518fc`。QUAL B10 内部服务本地 TESTED，包含本人首次申请、另一有效负责人批准或驳回、向他人直接授予，以及唯一正式且有效负责人直接自授。审批从存储申请取得真实受益人、培训确认、版本和期限。重新加入后的旧成员申请拒绝批准。既有资格历史由重新授予流程处理，待审申请一律保持人工交叉审批路径。培训日期按已完成培训校验，临时资格期限须晚于锁后当前时间。
+
+EQUIP B06 仍为 IN_PROGRESS，普通信息编辑子批本地 TESTED。设备接口仅接受名称、位置、描述，类别接口仅接受名称、描述。重验当前当地负责人及同实验室目标，设备归档后拒绝编辑。类别/设备新增、特殊审批、B07/B11 真实 workflow、页面和剩余审计动作继续按 PLAN 交付。
+
+独立临时 MySQL 8.0.46/InnoDB 使用两次定向回归。本轮未对开发库执行 migrate。测试库和临时实例均已清理。
+
+| 命令 | 结果 |
+| --- | --- |
+| `python manage.py test qualification.test_services_mysql qualification.test_mysql audit.test_c08_mysql --noinput --verbosity 2` | 40/40 通过，7.531 秒；含新增资格服务 16 项、资格基础 15 项、C08 审计 9 项。 |
+| `python manage.py test equipment.test_details_mysql equipment.test_equipment_mysql equipment.test_fault_intake_mysql audit.test_c08_mysql --noinput --verbosity 2` | 33/33 通过，3.897 秒；含普通编辑 6 项、设备基础 12 项、首报受限写 6 项、C08 审计 9 项。 |
+| `python manage.py check` | 系统检查无问题。 |
+| `python manage.py makemigrations --check --dry-run` | 无模型迁移差异。 |
+
+两次回归均为 0 失败、0 错误、0 跳过，C08 9 项为两次均执行，不累计成新增用例。QUAL 使用端口 61573、测试库 `authm2testc1c37e36d3343f9f`，EQUIP 使用端口 53873、测试库 `authm2test89b8eec51434f41c`。复用既有隔离运行器强制验证实例 datadir、端口及新测试库。PR #22 的唯一 P3 已在同批补充实际落库 `log.action` 断言。
+
+内部服务由调用方持有公共业务事务、必要 User/Session/业务记录锁，并在锁后重验身份。真实 Session、业务审计、通知与状态变化的原子性由后续 B07/B11 workflow 验收。本批代码及接口尚待评审。

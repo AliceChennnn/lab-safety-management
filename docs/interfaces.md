@@ -265,6 +265,27 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 
 开始使用必须校验完整预约区间及当前资格；实际继续使用的动态检查按当前要求和真实时间，已经终止不恢复。策略申请须校验申请人与审批人的当前权限及所有相关版本，不因重新获得权限复活。重新授予允许缩短，锁内重新评估未执行预约和当前使用。
 
+### EQUIP 普通信息编辑内部服务（B06 子批）
+
+`equipment.services.edit_equipment_details(*, ctx, equipment_id, name, location, description)` 返回 Equipment。`edit_category_details(*, ctx, category_id, name, description)` 返回 EquipmentCategory。调用方先在公共业务事务内按序锁定必要账号、Session 和业务对象，锁后重验身份并传入当地 LEADER 上下文。服务重验当前当地负责人及目标归属，只更新签名中的普通展示字段。名称须为非空文本，所有文本按模型长度校验。设备归档后拒绝编辑。类别、型号、资产编号、资格要求、培训要求、审核方式、状态、开放标记和版本字段由各自专门入口控制。
+
+数据库异常向调用方传播，外层失败时一起回滚。业务审计、必要通知及真实表单入口由 B07/B08 的 workflow 接入验收。类别/设备新增和特殊审批属于 B06 的后续子批。
+
+### QUAL 首次取得内部服务（B10）
+
+以下接口位于 `qualification.services`，要求调用方已在公共业务事务内按序锁定必要 User、Session 和业务记录，锁后采样时间并重验会话，再构造当地 `OperationContext`。内部服务重验当前成员、真实角色和类别归属，并使用公共业务保存点。AUDIT 与 NOTICE 由 B11 的 workflow 在同一保存点协调，调用方须以外层事务结果判断提交。
+
+| 接口 | 参数要点 | 返回 |
+| --- | --- | --- |
+| `submit_qualification_request` | `ctx, category_id, trainer, training_date, training_evidence, requested_expires_at=None` | 本人待审 QualificationRequest |
+| `approve_qualification_request` | `ctx, request_id` | 绑定新授予结果的 QualificationRequest |
+| `reject_qualification_request` | `ctx, request_id, review_reason` | 已驳回的 QualificationRequest |
+| `grant_qualification` | `ctx, beneficiary_membership_id, category_id, trainer, training_date, training_evidence, expires_at=None` | 首次 Qualification |
+
+参数均为关键字参数。申请仅由当前有效成员为本人提交。审批要求当地有效负责人，受益成员和类别从实际申请读取，始终调用交叉审批接口，旧待审申请不得改走唯一负责人自批。直接授予他人按人工授权处理，自授只在正式和有效负责人数均为 1 时适用例外。
+
+培训确认须为非空文本，培训日期为已完成培训的日期，永久资格截止为空，临时截止晚于锁后当前时间。批准重验存储的培训确认、当前培训版本、受益成员关系和期限。首次取得入口遇到同一成员关系及类别的既有资格历史时抛出 `StateConflict`，重新授予及其预约/使用联动由 M3.B03 实施。新增资格的生效时间和授予时间均来自 `ctx.now`，名称快照从当前实际实验室和类别读取。状态或授权拒绝时保留原申请和资格。
+
 ## 6 leave / notice（A）
 
 | 函数候选 | 返回 | 约束 |
@@ -384,6 +405,19 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 - A6.2/A7.2 在公共 `business_transaction` 中完成会话重验和授权，用实际申请的主键作 `target_id`，在同一业务保存点内调用 `record_event(..., result=Result.SUCCESS)`。创建成功审计的 `lab_id=None`。加入提交可使用 `BUSINESS_USER`，调用方在校验目标实验室后用实际申请的 `lab_id` 构造审计用 `OperationContext`。审批角色和申请对象均由调用方在锁内核实。正式驳回成功也使用 `SUCCESS`，审计异常须传播，以便回滚对应业务变更。
 - 快照使用 `{"status": "<状态>"}`。批准时可在 `after_data` 中加入对应的实际结果 ID，要求为正的有符号 BIGINT 范围整数。六类事件均禁止写入名称、描述、驳回自由文本、请求正文或凭据。
 - 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
+
+### C08 首报及设备故障异常审计
+
+C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `record_event`。调用方在持有公共业务事务和业务保存点时传入已锁内核验的 `OperationContext`，操作者取实际首报账号及其当地 `MEMBER/LEADER` 角色，范围为实际实验室 `LAB`。普通报告、开始登记发现故障及负责人代结束发现故障共用此口径。
+
+| 动作 | 目标 | 快照及写入条件 |
+| --- | --- | --- |
+| `FAULT_REPORTED` | `FAULT_REPORT`，实际 `report.pk` | `before_data=None`，`after_data` 仅含 `status=REPORTED` 和实际 `occurrence_stage`（BEFORE/DURING/AFTER/OTHER）；仅在首报 `created=True` 时调用 |
+| `USAGE_ANOMALY_MARKED` | `USAGE_RECORD`，实际 `anomaly.usage_id` | `before_data=None`，`after_data={"anomaly_type": "EQUIPMENT_FAULT"}`；仅在使用异常服务本次 `created=True` 时调用 |
+
+快照排除故障描述、自由文本及额外对象标识。首报操作者与受影响使用者不同时，异常审计仍以首报操作者归因，受影响使用由目标记录体现。审计服务验证动作、角色范围、目标类型/ID及字段白名单，真实对象绑定与 `created` 门控由 C08 在同一锁内完成。重复报告跳过整组首报联动，首次报告遇到已有异常时只写首报审计。
+
+这两个动作本批只接受 `SUCCESS`。未认证及功能权限的页面前置拒绝沿用既有 PROTECTED_ACCESS 契约；其他业务拒绝和失败审计动作按后续明确的白名单接入。成功审计插入异常向外传播，调用方将首报及开放标记、设备停约、适用异常、成功审计和必要通知放在同一业务保存点内。代结束需要记录使用期间异常时，由 C 在写入 `ended_at` 和释放 ActiveUsage 前完成。当前 C06 可选 usage_id 的本人使用限制及 C09 代结束目标绑定分别由 C 维护。
 
 ## 9 workflows 与实现顺序
 

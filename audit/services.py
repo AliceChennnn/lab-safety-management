@@ -28,6 +28,14 @@ class Action(StrEnum):
     LAB_JOIN_SUBMITTED = "LAB_JOIN_SUBMITTED"
     LAB_JOIN_APPROVED = "LAB_JOIN_APPROVED"
     LAB_JOIN_REJECTED = "LAB_JOIN_REJECTED"
+    FAULT_REPORTED = "FAULT_REPORTED"
+    USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
+
+
+_C08_TARGETS = {
+    Action.FAULT_REPORTED: "FAULT_REPORT",
+    Action.USAGE_ANOMALY_MARKED: "USAGE_RECORD",
+}
 
 
 @dataclass(frozen=True)
@@ -122,7 +130,14 @@ def _validate_auth_fields(ctx, action, result, reason_code, target_id):
 
 def _fields(ctx, action, result, reason_code, target_type, target_id):
     org_rule = _ORG_ACTIONS.get(action)
-    if org_rule is None:
+    if action in _C08_TARGETS:
+        if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
+                or ctx.scope is not Scope.LAB
+                or ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER)
+                or reason_code not in (None, "")):
+            raise ValueError("C08 actions require a verified local reporter and SUCCESS.")
+        allowed_target = _C08_TARGETS[action]
+    elif org_rule is None:
         _validate_auth_fields(ctx, action, result, reason_code, target_id)
         allowed_target = "USER"
     else:
@@ -164,6 +179,11 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     anonymous_login = action is Action.LOGIN and result != Result.SUCCESS
     if isinstance(ctx, AnonymousAuditContext) != anonymous_login:
         raise ValueError("Anonymous audit context is required only for unsuccessful login attempts.")
+    if action in _C08_TARGETS:
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_c08_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     org_rule = _ORG_ACTIONS.get(action)
     if org_rule is not None:
         if result != Result.SUCCESS:
@@ -182,6 +202,19 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
             raise ValueError("Success audit requires the caller's transaction.")
         return AuditLog.objects.create(**fields)
     return _write_independent(fields)
+
+
+def _validate_c08_payload(action, before_data, after_data):
+    if before_data is not None or type(after_data) is not dict:
+        raise ValueError("C08 requires an absent before snapshot and a structured after snapshot.")
+    if action is Action.FAULT_REPORTED:
+        if (after_data.keys() != {"status", "occurrence_stage"}
+                or after_data["status"] != "REPORTED"
+                or not isinstance(after_data["occurrence_stage"], str)
+                or after_data["occurrence_stage"] not in ("BEFORE", "DURING", "AFTER", "OTHER")):
+            raise ValueError("Invalid first fault report snapshot.")
+    elif after_data != {"anomaly_type": "EQUIPMENT_FAULT"}:
+        raise ValueError("Only equipment fault anomalies are supported by this audit batch.")
 
 
 def record_denial(*, ctx, action, result, reason_code, target_type=None, target_id=None):
