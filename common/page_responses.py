@@ -10,12 +10,13 @@ from django.db.transaction import TransactionManagementError
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.functional import SimpleLazyObject
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from accounts.middleware import request_context, request_metadata
 from accounts.models import User
-from accounts.permissions import lock_session, require_business_account, require_platform_admin
+from accounts.permissions import lock_session, require_authenticated, require_business_account, require_platform_admin
 from accounts.services import refresh_locked_session
 from audit.services import Action, Result, record_denial
 from common.context import DeniedAuditContext
@@ -25,6 +26,7 @@ from common.exceptions import (
     InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict,
 )
 from common.transactions import observed_outer_transaction
+from notice import selectors as notifications
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +64,7 @@ def read_session(request, ctx, authorize):
     """前台 GET 锁内验证身份并读取页面数据，成功后续期一次。"""
     if not _foreground(request):
         yield authorize(ctx)
+        request.unread_count = notifications.get_unread_count(ctx.actor_id)
         return
 
     # 仅更新认证活动时间，按 AUTH 顺序锁定，等待后再判定身份和对象范围。
@@ -70,11 +73,12 @@ def read_session(request, ctx, authorize):
             raise AuthRequired()
         lock_session(ctx)
         yield authorize(ctx)
+        request.unread_count = notifications.get_unread_count(ctx.actor_id)
         refresh_locked_session(ctx, now=timezone.now())
 
 
 def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
-                   result_list=None, result_params=(), post_scope=None):
+                   result_list=None, result_params=(), post_scope=None, result_label="查询申请状态"):
     """GET 在授权查询后续期。POST 仅前置校验身份，写入及拒绝审计交给 workflow。"""
     login = "accounts:platform_login" if platform else "accounts:login"
 
@@ -88,7 +92,7 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
                 if result_list and status in (409, 500, 503) and delegated:
                     result_url = reverse(result_list, kwargs={key: kwargs[key] for key in result_params})
                 return render(request, "components/operation_result.html", {
-                    "message": message, "result_url": result_url,
+                    "message": message, "result_url": result_url, "result_label": result_label,
                 }, status=status)
 
             account = None
@@ -96,15 +100,22 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
             try:
                 ctx = request_context(request)
                 authorize = require_platform_admin if platform else require_business_account
+                # None 表示两类账号共享的个人页面。
+                if platform is None:
+                    authorize = require_authenticated
                 if request.method == "POST":
                     account = authorize(ctx)
+                    # 仅就地显示表单时查询，重定向和异常页不查询。
+                    request.unread_count = SimpleLazyObject(lambda: notifications.get_unread_count(account.pk))
                     if post_scope:
                         kwargs["scope"] = post_scope(user_id=account.pk, **kwargs)
                     delegated = True
                     return load(request, request_ctx=ctx, **kwargs)
                 with read_session(request, ctx, authorize) as account:
-                    data = load(request, user_id=account.pk, **kwargs)
-                return render(request, template, {**data, "platform": platform})
+                    identity = {"account": account} if platform is None else {"user_id": account.pk}
+                    data = load(request, **identity, **kwargs)
+                admin = account.account_type == User.AccountType.ADMIN if platform is None else platform
+                return render(request, template, {**data, "platform": admin})
             except AuthRequired as error:
                 if not delegated:
                     _deny(request, error)
@@ -112,7 +123,8 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
             except AccessDenied as error:
                 if not delegated:
                     # 类型检查拒绝时，AUTH 已验证当前账号属于另一类型。
-                    admin = platform if account is not None else not platform
+                    admin = (account.account_type == User.AccountType.ADMIN
+                             if account is not None else platform is False)
                     role = ActorRole.PLATFORM_ADMIN if admin else ActorRole.BUSINESS_USER
                     _deny(request, error, ctx.actor_id, role)
                 if isinstance(error, ObjectAccessDenied):

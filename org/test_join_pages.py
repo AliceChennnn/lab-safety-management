@@ -26,6 +26,7 @@ DETAIL = QUEUE + "9/"
 
 class JoinPageTests(SimpleTestCase):
     def setUp(self):
+        self.enterContext(patch("notice.selectors.get_unread_count", return_value=0))
         self.ctx = RequestContext(7, uuid4().hex, uuid4().hex, None)
         self.mock("request_context").return_value = self.ctx
         self.auth = self.mock("require_business_account")
