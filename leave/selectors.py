@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 from django.db.models import Q
 from django.utils.timezone import is_aware
 
+from accounts.permissions import require_business_account
+from common.context import RequestContext
 from common.exceptions import InvalidInput
 
 from .models import LeaveRequest
@@ -90,3 +92,16 @@ def has_leave_request_conflict(
     if exclude_request_id is not None:
         requests = requests.exclude(pk=exclude_request_id)
     return requests.exists()
+
+
+def list_my_leave_history(*, ctx: RequestContext) -> list[dict]:
+    """Own records across membership changes. Dates alone never imply approval."""
+    if not isinstance(ctx, RequestContext):
+        raise InvalidInput()
+    actor = require_business_account(ctx)
+    return list(
+        LeaveRequest.objects.filter(membership__user_id=actor.pk)
+        .order_by("-created_at", "-pk")
+        .values("id", "lab_name_snapshot", "start_at", "end_at", "effective_end_at",
+                "status", "reason", "reviewed_at", "review_reason")
+    )

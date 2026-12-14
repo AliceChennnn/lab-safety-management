@@ -1,8 +1,23 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-13。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-14。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
+
+## 2026-12-14 M3.A02 整改前记录 · 第一阶段（A，IN_PROGRESS）
+
+- 基于 `origin/main fc05de5`，分支 `feature/leave-services`。UC-22/23，BR-LEAVE-01～15、24～29、35～39，SEC-REQ-03～05/07/08/10/11/15/17/20/21/24 为关联范围，未完成整体安全验收。M2.P09 状态不变。
+- `leave/services.py` 复用 A3、A5、公共事务和 Session 重验，提供人工待审提交、驳回、撤回、提前结束与显式 ID 的 SYSTEM 到期。新申请暂要求开始严格晚于锁后时间且另有有效审批人，边界及无审批人处理待确认。单负责人免审、人工批准、HTTP、审计和通知未接入。
+- `leave/_candidates.py` 隔离本人取消、账号禁用取消待审、成员退出/移除及实验室解散终止候选。拟在触发方同事务写入禁用、结束关系或归档事实后调用，调用方负责完整锁集、身份和授权。生效前截止取原开始，实际处理时刻另记；生效后截止取实际处理时刻。原因码、字段及触发顺序待 A/B/C 评审。SYSTEM 到期由调用方在人工保存点外独立处理，业务拒绝与外层提交结果分开判断。
+- 使用共享虚拟环境和离线占位配置执行 `python manage.py test leave.tests leave.test_services -v 1`，19 项通过，未连接数据库。`leave/test_services_mysql.py` 新增 11 项，模块导入成功。A 在本工作树执行 `python manage.py test leave -v 2`，真实 MySQL 49/49 通过（7.783 秒，失败、错误、跳过均为 0）。原 A5 MySQL 19 项、原模型与输入 13 项、新服务规则 6 项、新 MySQL 服务 11 项。test_lab_safety_dev 创建、迁移、销毁正常，Django System Check 通过。第一阶段内部服务 TESTED，候选语义待确认，整体 IN_PROGRESS。全项目回归留待完整 A02 集成。
+
+## 2026-12-14 M3.A02 集中整改（IN_PROGRESS）
+
+- 上节为整改前 TESTED 证据，历史暂行口径以本节及 interfaces.md 为准。L01～L08 已落实。原 _candidates 整理为 leave.lifecycle。本人有限历史独立授权。被动写入前先处理自然到期，返回分开的 due_ids 与 changed_ids。原因码待 B 白名单，真实批准及免审未接入。
+- 共享虚拟环境、离线占位配置执行 `python manage.py test leave.test_services -v 1`，7/7，Django System Check 通过。整改后 14 项 MySQL 服务测试已导入发现，未运行。A 独占测试库时执行 `python manage.py test leave.test_services_mysql -v 2`。未执行全量、开发库迁移或外部业务接入。
+
+
+- A 已执行上述整改后真实 MySQL 定向验收，14/14，4.145 秒。测试库创建、迁移及销毁正常。核心服务整改后定向验收 TESTED，M3.A02 整体 IN_PROGRESS。覆盖请假服务、到期优先、被动撤权及本人历史。人工批准、免审和完整联动仍待 B/C 接口。
 
 ## 1. 里程碑（相对排期）
 

@@ -311,6 +311,27 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 - `LeaveRequest` 保留原始区间和实际有效截止。新建时由写服务将 `effective_end_at` 显式设为 `end_at`。数据库要求 `end_at > start_at` 和 `effective_end_at <= end_at`，并要求待审、批准记录的有效截止晚于原开始。数据库接受有效截止等于或早于原开始的终态历史记录。生效前取消和终止时 `effective_end_at` 与 `terminated_at` 的具体赋值仍待写流程评审。原区间保留、状态转换、文本校验及同成员有效申请不重叠由写服务负责，查重和写入须在同一公共锁事务内完成。
 - 后续 LEAVE workflow 先用 C 的实际使用检查，存在适用冲突时拒绝批准。批准、取消全部重叠的未执行预约、成功审计和必要通知须原子提交。实际占用保留至确认实际停止。B 的禁用 workflow 取消待审请假并保留已批准请假有效期。退出、移除、解散流程终止相关未完成请假。解除限制后，已取消的预约保持取消。
 
+### M3.A02 内部请假接口（2026-12-14，A 线实施口径）
+
+基于 UC-22/23、BR-LEAVE-01～39。L01～L08 覆盖上方 A5 中生效前截止的待评审口径。原 start_at/end_at 不变。新建 effective_end_at=end_at。批准前的日期不证明存在授权。生效前取消或终止取 start_at，生效后提前结束或终止取锁后 now，两者 terminated_at 均取实际处理时间。自然完成保留截止，terminated_at 为空。无终态恢复。
+
+所有写入要求调用者开启 common.business_transaction 持 SystemWriteLock。组合流程先一次锁齐相关 User（含接收人，ID 升序），再锁当前 Session、实际触发对象、成员及请假等业务记录，锁后采时并重验权限。无登录主体的 SYSTEM 不锁 Session。OperationContext 只能由已授权 workflow 构造，不能从表单构造。仅内部保存点，不提交。触发方在同一事务内按实际变化写必要审计、通知和跨模块联动，失败向外传播。未持公共锁抛 TransactionManagementError，非法参数 InvalidInput，身份失效 AuthRequired，权限不足 AccessDenied，范围不符 ResourceNotFound，状态冲突 StateConflict。未知提交结果不得自动重放。
+
+| 接口 | 调用及范围 | 结果与重放 |
+| --- | --- | --- |
+| `leave.services.submit_manual_leave(*, ctx, lab_id, membership_id, start_at, end_at, reason)` | LEAVE，RequestContext，本人有效关系，严格未来、有其他有效审批人、非单负责人例外 | LeaveRequest，重复重叠拒绝，不提供批准捷径 |
+| `leave.services.reject_leave(*, ctx, lab_id, leave_id, review_reason)` | LEAVE，RequestContext，其他当地有效负责人，未到开始的人工待审 | LeaveRequest，已处理拒绝 |
+| `leave.services.withdraw_leave(*, ctx, lab_id, leave_id)` | LEAVE，RequestContext，本人未过期待审 | LeaveRequest，重复拒绝 |
+| `leave.lifecycle.cancel_future_leave(*, ctx, lab_id, leave_id)` | LEAVE，RequestContext，本人已批准未开始 | LeaveRequest，OWNER_CANCELLED，重复拒绝 |
+| `leave.services.end_leave_early(*, ctx, lab_id, leave_id)` | LEAVE，RequestContext，本人已批准且 start_at ≤ now < effective_end_at | LeaveRequest，EARLY_END，重复拒绝 |
+| `leave.selectors.list_my_leave_history(*, ctx)` | 本人有效 BUSINESS RequestContext，不要求当前成员身份，不接受外传账号 | list[dict]，仅本人 ID、实验室名快照、原区间、有效截止、状态、原因、审批时间及结果文本。只读，不触发到期，不取得当前内部权限 |
+| `leave.services.synchronize_due_leaves(*, ctx, leave_ids)` | C03 或协调层，SYSTEM OperationContext，显式正整数 ID 集合；LAB 只取交集，PLATFORM 仅给定 ID | set[int]，待审到开始变 EXPIRED、批准到有效截止变 COMPLETED，未到期、范围外、缺失和终态跳过 |
+| `leave.lifecycle.cancel_disabled_user_pending(*, ctx, user_id)` | B01，PLATFORM / PLATFORM_ADMIN，在本事务禁用真实 BUSINESS 账号后调用，跨实验室仅该账号 | LeaveChanges，待审取消 ACCOUNT_DISABLED，未到期批准保留 |
+| `leave.lifecycle.terminate_membership_leaves(*, ctx, membership_id)` | A01，LAB，已结束的普通成员关系须与 ctx.now 同时。本人 MEMBER 对应 LEFT，其他当地 LEADER 对应 REMOVED | LeaveChanges，仅该关系未完成记录，MEMBER_EXIT 或 MEMBER_REMOVED |
+| `leave.lifecycle.terminate_lab_leaves(*, ctx, lab_id)` | A01，LAB / PLATFORM_ADMIN，同一授权实验室，本次已归档且 archived_at=ctx.now | LeaveChanges，仅该实验室未完成记录，LAB_DISSOLVED |
+
+后三个受限接口先按同一范围处理已发生到期，再处理剩余记录。LeaveChanges.due_ids 与 changed_ids 分别为 SYSTEM 到期和触发业务变更的 frozenset[int]。调用方按最终状态分别审计与通知。相同事实重复调用返回空集合；授权、作用域或触发事实不符拒绝。组合流程在可拒绝的用户操作保存点**之前**独立运行 synchronize_due_leaves 并写 SYSTEM 审计通知，之后才进入用户保存点，退出保存点后捕获预期拒绝。被动服务内的补处理无法跨越调用者的回滚。成员结束使用返回记录的 ended_at 作为该事实的时间。B 的原因白名单、C 的预约取消、正式批准与免审流程待接入。
+
 ### A4 NOTICE 实施细化（待人工确认）
 
 - 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 的 27 种固定纯文本模板只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。
