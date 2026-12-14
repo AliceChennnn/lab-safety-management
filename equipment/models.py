@@ -1,6 +1,8 @@
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxLengthValidator
 from django.db import models
+from django.utils import timezone
 
 # Compare identifiers and protocol values exactly, including case and trailing spaces.
 _EXACT_COLLATION = "utf8mb4_0900_bin"
@@ -77,3 +79,71 @@ class Equipment(models.Model):
             return  # The foreign key field reports the missing category during full_clean().
         if category_lab_id != self.lab_id:
             raise ValidationError({"category": "设备与设备类别必须属于同一实验室。"})
+
+
+class EquipmentPolicyRequest(models.Model):
+    """M2 supports creation only. A new target gets its ID at approval."""
+
+    class Kind(models.TextChoices):
+        CREATE_CATEGORY = "CREATE_NO_QUALIFICATION_CATEGORY", "Create exempt category"
+        ADD_EQUIPMENT = "ADD_EQUIPMENT_TO_EXEMPT_CATEGORY", "Add equipment to exempt category"
+
+    class Target(models.TextChoices):
+        CATEGORY = "CATEGORY", "Category"
+        EQUIPMENT = "EQUIPMENT", "Equipment"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        REJECTED = "REJECTED", "Rejected"
+        INVALIDATED = "INVALIDATED", "Invalidated"
+
+    lab = models.ForeignKey("org.Lab", on_delete=models.PROTECT, related_name="equipment_policy_requests")
+    request_type = models.CharField(max_length=40, choices=Kind, db_collation=_EXACT_COLLATION)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="equipment_policy_requests",
+    )
+    target_type = models.CharField(max_length=24, choices=Target, db_collation=_EXACT_COLLATION)
+    target_id = models.PositiveBigIntegerField(null=True, blank=True)
+    expected_policy_version = models.PositiveBigIntegerField(null=True, blank=True)
+    expected_category_version = models.PositiveBigIntegerField(null=True, blank=True)
+    expected_target_category_version = models.PositiveBigIntegerField(null=True, blank=True)
+    proposed_changes = models.JSONField()
+    reason = models.TextField(max_length=500, validators=[MaxLengthValidator(500)])
+    status = models.CharField(max_length=16, choices=Status, default=Status.PENDING, db_collation=_EXACT_COLLATION)
+    created_at = models.DateTimeField(default=timezone.now)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="reviewed_equipment_policy_requests",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_reason = models.TextField(max_length=500, blank=True, default="", validators=[MaxLengthValidator(500)])
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                name="equip_creation_type_version",
+                condition=models.Q(expected_policy_version__isnull=True, expected_target_category_version__isnull=True)
+                & (
+                    models.Q(request_type="CREATE_NO_QUALIFICATION_CATEGORY", target_type="CATEGORY",
+                             expected_category_version__isnull=True)
+                    | models.Q(request_type="ADD_EQUIPMENT_TO_EXEMPT_CATEGORY", target_type="EQUIPMENT",
+                               expected_category_version__isnull=False)
+                ),
+            ),
+            models.CheckConstraint(
+                name="equip_creation_review_state",
+                condition=(
+                    models.Q(status__in=["PENDING", "INVALIDATED"], target_id__isnull=True,
+                             reviewed_by__isnull=True, reviewed_at__isnull=True, review_reason="")
+                    | (
+                        models.Q(reviewed_by__isnull=False, reviewed_at__isnull=False)
+                        & ~models.Q(reviewed_by=models.F("requested_by"))
+                        & (
+                            models.Q(status="APPROVED", target_id__isnull=False)
+                            | (models.Q(status="REJECTED", target_id__isnull=True) & ~models.Q(review_reason=""))
+                        )
+                    )
+                ),
+            ),
+        ]

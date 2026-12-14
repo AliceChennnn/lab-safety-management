@@ -28,6 +28,10 @@ EXPECTED_EVENT_CONTRACTS = {
     "LAB_JOIN_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "LAB_JOIN_REQUEST"),
     "LAB_JOIN_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_JOIN_REQUEST"),
     "LAB_JOIN_REJECTED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_JOIN_REQUEST"),
+    "EQUIPMENT_POLICY_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "EQUIPMENT_POLICY_REQUEST"),
+    "EQUIPMENT_POLICY_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "EQUIPMENT_POLICY_REQUEST"),
+    "EQUIPMENT_POLICY_REJECTED": (RecipientKind.SUBJECT, Scope.LAB, "EQUIPMENT_POLICY_REQUEST"),
+    "EQUIPMENT_POLICY_INVALIDATED": (RecipientKind.SUBJECT, Scope.LAB, "EQUIPMENT_POLICY_REQUEST"),
     "QUALIFICATION_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "QUALIFICATION_REQUEST"),
     "QUALIFICATION_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION_REQUEST"),
     "QUALIFICATION_REJECTED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION_REQUEST"),
@@ -118,7 +122,7 @@ class NotificationContractTests(SimpleTestCase):
             return create_notifications(**(self.params | overrides))
 
     def test_all_templates_use_bounded_fixed_plain_text_and_no_data(self):
-        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 27)
+        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 31)
         self.assertEqual(EVENTS.keys(), EXPECTED_EVENT_CONTRACTS.keys())
         for event_type, (recipient_kind, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             with self.subTest(event_type=event_type):
@@ -137,7 +141,13 @@ class NotificationContractTests(SimpleTestCase):
                     now=self.ctx.now, scope=Scope.PLATFORM, event_key="platform_event"
                 )
                 self.assertEqual(self.call_without_database(
-                    event_type=event_type, ctx=ctx, target_type=target_type
+                    event_type=event_type, ctx=ctx, target_type=target_type,
+                    event_key={
+                        "EQUIPMENT_POLICY_SUBMITTED": "equipment_policy_request:3:1:submitted",
+                        "EQUIPMENT_POLICY_APPROVED": "equipment_policy_request:3:2:approved",
+                        "EQUIPMENT_POLICY_REJECTED": "equipment_policy_request:3:2:rejected",
+                        "EQUIPMENT_POLICY_INVALIDATED": "equipment_policy_request:3:2:invalidated",
+                    }.get(event_type, self.params["event_key"]),
                 ), [])
 
     def test_fault_cancellation_names_confirmed_fault_as_the_reason(self):
