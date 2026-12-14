@@ -4,26 +4,34 @@ from django.db import IntegrityError
 from django.utils.timezone import is_aware
 
 from common.context import OperationContext
-from common.enums import Scope
-from common.exceptions import InvalidInput, ResourceConflict, ResourceNotFound, ServiceUnavailable, StateConflict
+from common.enums import ActorRole, Scope
+from common.exceptions import (
+    AccessDenied, InvalidInput, ResourceConflict, ResourceNotFound, ServiceUnavailable, StateConflict,
+)
 from common.transactions import business_savepoint
 
 from .models import Reservation, ReservationSlot
-from .validation import SLOT_DURATION, validate_reservation_interval
+from .selectors import _UNSTARTED_STATUSES, _reservations_in_lab
+from .validation import (
+    SLOT_DURATION, START_GRACE_PERIOD, _normalize_time, _validate_id, validate_reservation_interval,
+)
+
+
+_CANCELLATION_ROLES = {
+    "LEAVE_APPROVED": ActorRole.LEADER,
+    "MEMBER_EXIT": ActorRole.MEMBER,
+    "MEMBER_REMOVED": ActorRole.LEADER,
+    "LAB_DISSOLVED": ActorRole.PLATFORM_ADMIN,
+    "FAULT_CONFIRMED": ActorRole.LEADER,
+}
 
 
 def _scoped_reservation(reservation_id: int, ctx: OperationContext) -> Reservation:
-    if type(reservation_id) is not int or not 0 < reservation_id < 2**63:
-        raise InvalidInput()
+    _validate_id(reservation_id)
     if not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB:
         raise InvalidInput()
     try:
-        return Reservation.objects.get(
-            pk=reservation_id,
-            membership__lab_id=ctx.lab_id,
-            equipment__lab_id=ctx.lab_id,
-            equipment__category__lab_id=ctx.lab_id,
-        )
+        return _reservations_in_lab(ctx.lab_id).get(pk=reservation_id)
     except Reservation.DoesNotExist:
         raise ResourceNotFound() from None
 
@@ -117,3 +125,77 @@ def release_reservation_slots(
             raise ServiceUnavailable()
         deleted, _ = slots.delete()
         return deleted
+
+
+def _require_lab_context(ctx: OperationContext) -> None:
+    if not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB:
+        raise InvalidInput()
+    _validate_id(ctx.lab_id)
+
+
+def _reservation_id_set(reservation_ids) -> set[int]:
+    if not isinstance(reservation_ids, (list, tuple, set, frozenset)):
+        raise InvalidInput()
+    return {_validate_id(reservation_id) for reservation_id in reservation_ids}
+
+
+def _lock_reservations(lab_id: int, reservation_ids: set[int]) -> list[Reservation]:
+    rows = _reservations_in_lab(lab_id).filter(pk__in=reservation_ids)
+    return list(rows.select_for_update(of=("self",)).order_by("pk"))
+
+
+def _is_due(reservation: Reservation, now: datetime) -> bool:
+    if reservation.status == Reservation.Status.PENDING:
+        return now >= reservation.start_at
+    return reservation.status == Reservation.Status.APPROVED and now - reservation.start_at >= START_GRACE_PERIOD
+
+
+def _store_unstarted_transition(reservation: Reservation, status, *, ctx: OperationContext, fields=()) -> None:
+    reservation.status = status
+    reservation.updated_at = ctx.now
+    reservation.save(update_fields=("status", "updated_at", *fields))
+    release_reservation_slots(reservation.pk, ctx=ctx)
+
+
+def cancel_unstarted_reservations(*, reservation_ids, reason_code: str, ctx: OperationContext) -> list[int]:
+    """Cancel authorized unstarted reservations after the caller synchronizes due facts."""
+    with business_savepoint():
+        _require_lab_context(ctx)
+        if not isinstance(reason_code, str) or reason_code not in _CANCELLATION_ROLES:
+            raise InvalidInput()
+        if ctx.actor_role is not _CANCELLATION_ROLES[reason_code]:
+            raise AccessDenied()
+        ids = _reservation_id_set(reservation_ids)
+        rows = _lock_reservations(ctx.lab_id, ids)
+        if len(rows) != len(ids):
+            raise ResourceNotFound()
+
+        now = _normalize_time(ctx.now)
+        unstarted = [row for row in rows if row.status in _UNSTARTED_STATUSES]
+        if any(_is_due(row, now) for row in unstarted):
+            raise StateConflict("请先同步已到期的预约。")
+        for row in unstarted:
+            row.cancelled_by_id = ctx.actor_id
+            row.cancelled_at = ctx.now
+            row.cancel_reason = reason_code
+            _store_unstarted_transition(
+                row, Reservation.Status.CANCELLED, ctx=ctx,
+                fields=("cancelled_by", "cancelled_at", "cancel_reason"),
+            )
+        return [row.pk for row in unstarted]
+
+
+def expire_reservations(*, now: datetime, reservation_ids, ctx: OperationContext) -> list[int]:
+    """Materialize due reservations from explicit IDs in one SYSTEM lab scope."""
+    with business_savepoint():
+        _require_lab_context(ctx)
+        if ctx.actor_role is not ActorRole.SYSTEM:
+            raise AccessDenied()
+        now = _normalize_time(now)
+        if now != _normalize_time(ctx.now):
+            raise InvalidInput()
+        ids = _reservation_id_set(reservation_ids)
+        due = [row for row in _lock_reservations(ctx.lab_id, ids) if _is_due(row, now)]
+        for row in due:
+            _store_unstarted_transition(row, Reservation.Status.EXPIRED, ctx=ctx)
+        return [row.pk for row in due]

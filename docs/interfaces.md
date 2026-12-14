@@ -355,8 +355,9 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 | `has_reservation_conflict(*, equipment_id, start_at, end_at)` | bool | 有效 slot 冲突；须先处理相关到期，读路径仅按有效事实判断，不以实际占用替代预约区间 |
 | `allocate_reservation_slots(reservation_id, *, ctx)` | list[ReservationSlot] | 已授权 APPROVED 状态，同 txn 全部占用创建，DB unique 防重叠 |
 | `release_reservation_slots(reservation_id, *, from_at=None, ctx)` | int | 未执行取消/过期全部释放；提前结束仅 ceil30 及之后、原 end 之前 |
-| `cancel_unstarted_reservations(*, reservation_ids, reason_code, ctx)` | list[int] | 仅锁内已验证范围 PENDING/APPROVED；先处理真实到期，原子转换、释放、通知和审计；终态幂等不变，IN_USE 不取消 |
-| `expire_reservations(*, now, reservation_ids, ctx)` | list[int] | SYSTEM；待审 start、已批准 start+15min；去重且释放 |
+| `list_unstarted_reservation_ids(*, lab_id, membership_id=None, equipment_id=None, start_at=None, end_at=None)` | list[int] | 已授权实验室内的 PENDING/APPROVED 候选，按主键升序，只读 |
+| `cancel_unstarted_reservations(*, reservation_ids, reason_code, ctx)` | list[int] | 先由调用方同步到期，取消仍未执行的记录并释放时段，返回实际取消 ID |
+| `expire_reservations(*, now, reservation_ids, ctx)` | list[int] | SYSTEM / LAB，仅显式 ID，原子过期并释放时段，返回实际过期 ID |
 | `get_active_usage(equipment_id)` | UsageRecord or None | 内部读取，不授权页面访问 |
 | `has_active_usage_in_lab(lab_id)` | bool | 判断实验室解散前置条件 |
 | `has_active_usage_for_member(membership_id)` | bool | 判断成员正常退出/移除前置条件 |
@@ -367,6 +368,14 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 | `report_fault(*, equipment_id, description, occurrence_stage, usage_id=None, ctx)` | FaultReportResult | 有效当地成员（或合法代结束流程），锁内校验有效实验室、设备同 lab 且非 ARCHIVED；不要求资格、有效预约、开始窗口、无请假冲突或空闲；可选 usage_id 必须由服务端核实关联及授权，不允许借此读他人记录；同设备开放事件唯一；重复提示、原报告不覆盖；C 创建 FaultReport 与 ActiveFault，返回 FaultReportResult(report, created) 供同事务的故障 workflow 完成联动 |
 | `close_fault_for_archiving(*, equipment_id, reason, ctx)` | None | 有权归档且无未结束实际使用；报废非修复 |
 | `close_fault_for_lab_dissolution(*, equipment_id, ctx)` | None | 已授权解散协调；关闭为 LAB_CLOSED，设备不开放 |
+
+### RES 未执行预约取消与到期
+
+- `reservation.selectors.list_unstarted_reservation_ids` 按预约成员关系、设备和设备类别共同核对实验室。可进一步绑定具体成员关系和设备。时间参数成对提供时使用带时区的原区间半开重叠，不要求查询时间对齐时段。查询包含仍存为 PENDING/APPROVED 的到期候选，供协调层先物化到期。按具体成员关系处理请假、退出和移除，按实验室处理解散，按设备处理故障确认。
+- 两个写入口位于 `reservation.services`，要求调用者持公共写事务。协调层先在锁内重验真实主体、触发对象、实验室和受影响范围，使用一个锁后时间快照并传入已授权的显式 ID。输入去重，返回实际变更的预约 ID，按主键升序。IN_USE、终态和实际使用占用不变。全量释放复用 `release_reservation_slots`，任一释放失败使整个批次回滚。
+- `expire_reservations` 仅接受 SYSTEM / LAB，`now` 与 `ctx.now` 须为同一时刻。PENDING 在 `start_at <= now` 时过期，APPROVED 在 `start_at + 15 分钟 <= now` 时过期。未到期、缺失、跨范围及不适用的状态跳过。过期不写取消人、取消时间或取消原因。
+- `cancel_unstarted_reservations` 对缺失或越界 ID 整批抛 `ResourceNotFound`，对尚未物化的已到期预约抛 `StateConflict`。确认本批原因与上下文角色的对应关系为 `LEAVE_APPROVED`、`MEMBER_REMOVED`、`FAULT_CONFIRMED` 对应 LEADER，`MEMBER_EXIT` 对应 MEMBER，`LAB_DISSOLVED` 对应 LAB 范围内的 PLATFORM_ADMIN。触发业务负责进一步核验实际对象与权限。取消记录保存实际取消人、时间及受限原因码。
+- 触发 workflow 是预约取消审计与通知的唯一生成层，按实际取消 ID 写入。同一入口中的独立到期协调逻辑仅按实际过期 ID 写 SYSTEM 审计和必要通知，并在用户操作保存点之前运行。正式故障确认用 `RESERVATION_CANCELLED_BY_FAULT`，其他被动取消用 `RESERVATION_CANCELLED`。原因文案白名单及 AUDIT 对应动作联调待完成。RES 内部服务只写预约及其时段。
 
 C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其内部 `report_fault_in_transaction` 与 C 服务 `report_fault` 接受相同的关键字参数，返回相同的 FaultReportResult，要求调用方持有已授权外层事务。普通报告使用自己的外层事务，开始/结束使用入口在原有已授权事务和保存点内复用同一协调逻辑。C 的 `report_fault` 返回 `FaultReportResult(report: FaultReport, created: bool)`，此结果仅供内部使用。created=True 时，协调者调用 B 的 `mark_equipment_suspected_fault`、C 的 `mark_usage_anomaly`（有实际使用时），并调用 A 的 NOTICE 与 B 的 AUDIT 各记录首次报告应有的消息与成功审计。使用异常为独立事件，按自身规则去重、通知及审计。created=False 时保留原报告并提示已有事件，跳过首次报告全部联动。故障确认时才批量取消未执行预约。
 
