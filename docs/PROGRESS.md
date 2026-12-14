@@ -1039,4 +1039,4 @@ EQUIP B06 仍为 IN_PROGRESS，普通信息编辑子批本地 TESTED。设备接
 - BR-EQUIP-13/14、BR-NOTICE-11/24/26/27、UC-08、SEC-REQ-03/07/21/24。仅新增四个设备策略事件，约定见接口 §6。B07 的完整接收人、锁、Session、业务/审计/通知原子性及 B08 页面另验。
 - A 的真实 MySQL 专项（原组合基线）：main fc05de5，#24 b810ed0 与 #26 95a5f66 核对时均 open。独立分支基于 #26，临时目录导出 #24 并加载 #26 equipment 和本增量，未合并。隔离 MySQL 8.0.46/InnoDB 下运行 `python manage.py test notice.test_equipment_notifications_mysql notice.test_notifications_mysql notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data -v 1`，6+22+1 共 29 项通过，9.796 秒，无跳过。未跑全量，未验 B07 workflow。
 - B 的联合预验证（据 B 反馈）：#24、#26 已合入 main `7864b77`。B 在该版本加载 A 的实际 NOTICE 补丁及 B07 改动，87/87 通过，62.587 秒，0 失败、错误或跳过。此结果独立于 A 的 29 项专项，未计入 NOTICE 分支单独回归。
-- NOTICE checkpoint `ef99e1e` 基于 #26，待同步 main、人工评审及合入。B07 的正式 workflow 验收由 B 跟进。
+- 最终定向回归（据 A 反馈）：NOTICE checkpoint `ef99e1e` 所在分支同步 main `7864b77` 后，测试 HEAD 为 `3506125546016b9c9faf9547b1844d7ec83d7ee3`。29/29 通过，7.742 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。三份证据按各自版本独立记录，不累加。增量待人工评审及合入。B07 的正式 workflow 验收由 B 跟进。
