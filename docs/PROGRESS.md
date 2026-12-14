@@ -978,3 +978,8 @@ EQUIP B06 仍为 IN_PROGRESS，普通信息编辑子批本地 TESTED。设备接
 - `python manage.py makemigrations equipment` 离线生成迁移。系统 Black 启动失败，未自动格式化。离线 `python manage.py check` 与 `python manage.py makemigrations --check --dry-run` 通过。
 - 隔离运行器执行 `python manage.py test --noinput --verbosity 2`，MySQL 8.0.46/InnoDB，端口 65369，临时库 `authm2testf4ab62da9941e4ef`。空库应用含 equipment.0002 的迁移成功。648/648 通过，113.611 秒，0 失败、错误或跳过，含 EQUIP 55 项，其中本批新增 20 项。测试库及临时实例已清理。开发库未迁移。
 - 待 B07 验证 Session 锁后重验、真实对象绑定和审计通知原子性。账号禁用、免职等流程需要在同事务接入失效接口，恢复后无法仅凭当前角色推断历史撤权。页面留 B08。
+
+## 2026-12-14 M2.P07 EQUIP 通知增量（TESTED，待集成）
+
+- BR-EQUIP-13/14、BR-NOTICE-11/24/26/27、UC-08、SEC-REQ-03/07/21/24。仅新增四个设备策略事件，约定见接口 §6。B07 的完整接收人、锁、Session、业务/审计/通知原子性及 B08 页面另验。
+- main fc05de5，#24 b810ed0 与 #26 95a5f66 核对时均 open。独立分支基于 #26，临时目录导出 #24 并加载 #26 equipment 和本增量，未合并。隔离 MySQL 8.0.46/InnoDB 下运行 `python manage.py test notice.test_equipment_notifications_mysql notice.test_notifications_mysql notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data -v 1`，6+22+1 共 29 项通过，9.796 秒，无跳过。未跑全量，未验 B07 workflow。
