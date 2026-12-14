@@ -881,3 +881,31 @@ PR #17 待合并，本轮更新待复核。C07/C09 的真实预约、开始使�
 离线执行 `python manage.py test audit.tests audit.test_org accounts.tests accounts.test_inputs accounts.test_authentication accounts.test_transaction_outcome -v 1`，72/72 通过（1.578 秒）。迁移一致性检查无差异。
 
 本批两个动作仅接受已确认的 SUCCESS 契约。真实 FaultReport/UsageRecord 绑定由 C08 负责，本轮审计测试使用调用方传入的多态目标 ID。C 的真实业务对象、各自 created 门控、重复报告跳过整组联动，以及首报/开放标记/停约/使用异常/审计/通知同保存点的组合验收仍待 C 接入。负责人代结束路径还需按 C 的约定在 ended_at 写入和 ActiveUsage 释放前处理使用期间故障异常。
+
+### M2.A9 非页面专项提前开发（2026-12-14）
+
+A 线 `feature/org-security-tests` 基于 `c3518fc2914149b8510ec50d37b43340ad26871c`，以下证据来自未提交工作区。M2.A9 为 IN_PROGRESS，P09 状态不变。
+
+- A9.1 C01～C06 共 7 项。真实登录、注销双向竞争、负责人降权及关系结束、申请行等锁跨空闲截止、改密与双负责人审批。分别验证连接 ID、持锁后提交屏障、竞争方锁请求及提交后重查。公共事务 1205 对照验证锁等待机制，未采集各场景的数据库等待图。C03 仅受控变更成员数据，C04 仅控制业务时钟。
+- A9.2 R01～R04 共 4 项新增测试。创建批准在真实通知写入后注入异常，加入提交第二次插入触发 MySQL 3819（notice_target_pair_valid），真实写入后裁剪回执，创建提交失败核查隐私。R04 的成功、拒绝和安全日志复用既有测试。S01～S04 加强业务快照、通知完整增量与模板、Session 存续及数据和过期时间、故障命中与独立审计检查。
+- 关联 UC-01/03/04、BR-AUTH-01/03、BR-ORG-02/03/04/05/08、BR-AUDIT-03～06/18～20、BR-NOTICE-24～26、SEC-REQ-03～06/15/17/19～21/24，覆盖 ST-02/03/11/12、CT-09/12/19 及 CT-14 失权边界。
+
+Windows，Python 3.13.1、Django 5.2.20、mysqlclient 2.3.2，独立临时 MySQL 8.0.46/InnoDB，项目连接配置 READ COMMITTED。各轮结果有重叠，不累加。
+
+| 命令 | 实际结果 |
+| --- | --- |
+| `python -B manage.py check` | 0 issues |
+| `python -B manage.py test workflows.test_org workflows.test_org_context --noinput -v 1` | 普通测试 23/23，0.065 秒 |
+| `python -B manage.py test --noinput -v 2 workflows.test_org_revocation_mysql` | 首轮 7/7，12.081 秒，随后加严审计增量检查 |
+| `python -B manage.py test --noinput -v 2 workflows common.test_transactions_mysql` | 首轮 78 项中 R04 错把创建提交期望写成加入提交，修正测试后复跑 78/78，67.431 秒，0 失败、0 错误、0 跳过 |
+
+未改生产代码。待 A8 集成后，在同一候选提交复验页面安全、模块及全量回归、静态分析、环境和独立人工复核，再向 C 交付 P09。真实网络提交回执丢失另验。
+
+### M2.A9.3 集成交付准备（2026-12-14）
+
+- 本次核对时，远端 main 为 `fc05de5b40cc695f21f83103a44238728b517354`，PR #24 HEAD 为 `b810ed008f7e0aa70f546e191ddd0696501857a6`，已包含该 main。按 A 反馈，#24 独立评审 APPROVE，尚未合入 main。A9 保持 IN_PROGRESS，P09 保持 TODO。
+- #24 P3 更正。A 反馈的 678/678（349.771 秒）在合并提交生成前的集成工作区执行。`5874cb2` 固化集成结果，`b810ed0` 仅修改 PLAN 和 PROGRESS。两个提交均不另计一次回归。
+- 在临时目录导出 #24，使用 Django DiscoverRunner.build_suite 离线发现 678 项。放入 A9 四个测试文件后发现 689 个不同测试 ID，含 A9.1 七项、A9.2 四项及已有 A8 页面用例。`python -B manage.py check` 无问题。仅核对发现与导入，未运行这 689 项，未重跑 78 项专项。
+- 临时目录首次 Bandit 扫描无响应，已中止。仅对复跑进程设置 LOCALAPPDATA 为 TEMP 后，在 A9 执行 `python -B -m bandit workflows/test_org_mysql.py workflows/test_org_context_mysql.py workflows/test_org_revocation_mysql.py workflows/test_org_atomicity_mysql.py`，1022 行，H0/M0/L0，0 跳过文件。
+- 待固定干净候选提交，记录 SHA、依赖、MySQL 版本、InnoDB 和实际隔离级别。执行 `python -B manage.py check --database default`、`python -B manage.py makemigrations --check --dry-run`、一次 `python -B manage.py test --noinput -v 2` 及项目 Bandit 扫描。复用全量输出核对 A8 授权、CSRF、GET 只读、历史通知与目标重授权、会话及异常响应和 A9 专项，记录实测数量、失败、错误、跳过和耗时。
+- 本地候选结果单列。#24 正式合入后核对实际主线差异及证据适用范围，完成独立复验后交 C 统筹 P09。真实网络 COMMIT 回执丢失仍单独验收，M3 完整撤权联动不在本轮范围。
