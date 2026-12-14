@@ -14,10 +14,17 @@
 ## 2026-12-14 M3.A02 集中整改（IN_PROGRESS）
 
 - 上节为整改前 TESTED 证据，历史暂行口径以本节及 interfaces.md 为准。L01～L08 已落实。原 _candidates 整理为 leave.lifecycle。本人有限历史独立授权。被动写入前先处理自然到期，返回分开的 due_ids 与 changed_ids。原因码待 B 白名单，真实批准及免审未接入。
-- 共享虚拟环境、离线占位配置执行 `python manage.py test leave.test_services -v 1`，7/7，Django System Check 通过。整改后 14 项 MySQL 服务测试已导入发现，未运行。A 独占测试库时执行 `python manage.py test leave.test_services_mysql -v 2`。未执行全量、开发库迁移或外部业务接入。
+- 共享虚拟环境、离线占位配置执行 `python manage.py test leave.test_services -v 1`，7/7，Django System Check 通过。当时仅完成 14 项 MySQL 服务测试的导入发现，未执行全量或开发库迁移。
+- A 随后执行 `python manage.py test leave.test_services_mysql -v 2`，整改后真实 MySQL 定向验收 14/14，4.145 秒。测试库创建、迁移及销毁正常。核心服务整改后定向验收 TESTED，M3.A02 整体 IN_PROGRESS。覆盖请假服务、到期优先、被动撤权及本人历史。人工批准、免审和完整联动仍待 B/C 接口。
 
+## 2026-12-14 M3.A02 · PR #25 独立评审整改（IN_PROGRESS）
 
-- A 已执行上述整改后真实 MySQL 定向验收，14/14，4.145 秒。测试库创建、迁移及销毁正常。核心服务整改后定向验收 TESTED，M3.A02 整体 IN_PROGRESS。覆盖请假服务、到期优先、被动撤权及本人历史。人工批准、免审和完整联动仍待 B/C 接口。
+- 上述 49/49 和 14/14 为评审整改前的独立验收证据。评审 HEAD 为 `20735d8fabfeaa7d07e57c981462b5ba2cd19145`，结论 REQUEST_CHANGES，P0/P1/P2/P3 为 0/0/1/2。
+- P2-01（UC-22/23、BR-LEAVE-09～13、SEC-REQ-04/05/07）：预读只规划账号锁，锁后先重验 Session、账号与当地功能权限，再判断对象及归属。保留交叉审批。新增拒绝一致性和无写入断言。
+- P3-01：新增同一外层事务内先处理 SYSTEM 到期、再在用户保存点实际撤回并因重复撤回回滚的 MySQL 用例，核对提交回执和重新读取的两条记录。
+- P3-02：在 interfaces.md 补充内部撤权 AccessDenied 专用约定，普通对象授权规则不变。
+- 本轮离线执行 `python manage.py test leave.test_services -v 1`，7/7 通过，`python manage.py check` 无问题。当时已导入发现 16 项 MySQL 服务测试，未执行全量回归。
+- A 随后执行 `python manage.py test leave.test_services_mysql -v 2`，PR #25 评审整改后真实 MySQL 定向验收 16/16 通过，5.551 秒，零失败、零错误、零跳过。测试数据库正常创建、迁移及销毁。新增的人工操作授权拒绝一致性和用户保存点回滚保留 SYSTEM 到期事实两项测试均通过。评审整改已验收，待增量复核。M3.A02 整体仍为 IN_PROGRESS。
 
 ## 1. 里程碑（相对排期）
 

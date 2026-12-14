@@ -330,7 +330,7 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 | `leave.lifecycle.terminate_membership_leaves(*, ctx, membership_id)` | A01，LAB，已结束的普通成员关系须与 ctx.now 同时。本人 MEMBER 对应 LEFT，其他当地 LEADER 对应 REMOVED | LeaveChanges，仅该关系未完成记录，MEMBER_EXIT 或 MEMBER_REMOVED |
 | `leave.lifecycle.terminate_lab_leaves(*, ctx, lab_id)` | A01，LAB / PLATFORM_ADMIN，同一授权实验室，本次已归档且 archived_at=ctx.now | LeaveChanges，仅该实验室未完成记录，LAB_DISSOLVED |
 
-后三个受限接口先按同一范围处理已发生到期，再处理剩余记录。LeaveChanges.due_ids 与 changed_ids 分别为 SYSTEM 到期和触发业务变更的 frozenset[int]。调用方按最终状态分别审计与通知。相同事实重复调用返回空集合；授权、作用域或触发事实不符拒绝。组合流程在可拒绝的用户操作保存点**之前**独立运行 synchronize_due_leaves 并写 SYSTEM 审计通知，之后才进入用户保存点，退出保存点后捕获预期拒绝。被动服务内的补处理无法跨越调用者的回滚。成员结束使用返回记录的 ended_at 作为该事实的时间。B 的原因白名单、C 的预约取消、正式批准与免审流程待接入。
+后三个受限接口先按同一范围处理已发生到期，再处理剩余记录。LeaveChanges.due_ids 与 changed_ids 分别为 SYSTEM 到期和触发业务变更的 frozenset[int]。调用方按最终状态分别审计与通知。相同事实重复调用返回空集合。仅对上述三个受限内部撤权服务，调用者权限、目标范围或可信触发事实不满足要求时，可以统一抛出 `AccessDenied`。普通对象访问仍遵循通用异常规则，功能权限不足用 `AccessDenied`，具体对象缺失或越界用 `ResourceNotFound`。组合流程在可拒绝的用户操作保存点**之前**独立运行 synchronize_due_leaves 并写 SYSTEM 审计通知，之后才进入用户保存点，退出保存点后捕获预期拒绝。被动服务内的补处理无法跨越调用者的回滚。成员结束使用返回记录的 ended_at 作为该事实的时间。B 的原因白名单、C 的预约取消、正式批准与免审流程待接入。
 
 ### A4 NOTICE 实施细化（待人工确认）
 

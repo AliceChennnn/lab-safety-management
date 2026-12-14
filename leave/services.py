@@ -18,7 +18,7 @@ from common.transactions import business_savepoint, lock_users
 from org.models import Lab, LabMembership
 from org.permissions import (
     ReviewAction, SoleLeaderAction, is_sole_leader_exception_applicable,
-    require_active_lab, require_cross_approval, require_lab_member,
+    require_active_lab, require_cross_approval, require_lab_leader, require_lab_member,
 )
 from org.selectors import get_effective_leader_user_ids
 
@@ -58,37 +58,39 @@ def _human(ctx, lab_id, *, leave_id=None, membership_id=None, review=False):
         raise InvalidInput()
     _id(lab_id)
     users = {_id(ctx.actor_id)}
-    # Discover the beneficiary under the global lock, then verify the locked row.
+    # Pre-read only to plan the single ordered User lock pass.
     if leave_id is not None:
         rows = LeaveRequest.objects.filter(pk=_id(leave_id), membership__lab_id=lab_id)
-        owner = rows.values_list("membership__user_id", flat=True).first()
-        if owner is None or (not review and owner != ctx.actor_id):
-            raise ResourceNotFound()
-        users.add(owner)
-    lock_users(user_ids=users)
+        users.update(rows.values_list("membership__user_id", flat=True))
+    else:
+        _id(membership_id)
+    locked = lock_users(user_ids=users)
     lock_session(ctx)
     row = None
     if leave_id is not None:
-        row = rows.select_for_update().filter(membership__user_id=owner).first()
-        if row is None:
-            raise ResourceNotFound()
-        membership_id = row.membership_id
+        row = rows.select_for_update().first()
+        membership_id = row.membership_id if row is not None else None
     member = LabMembership.objects.select_for_update().filter(
-        pk=_id(membership_id), lab_id=lab_id,
+        pk=membership_id, lab_id=lab_id,
     ).first()
     now = timezone.now()
     actor = revalidate_session(ctx, now=now)
     if actor.account_type != User.AccountType.BUSINESS:
         raise AccessDenied()
+    authorize = require_lab_leader if review else require_lab_member
+    actor_member = authorize(actor.pk, lab_id)
     if member is None:
         raise ResourceNotFound()
+    if not review and member.pk != actor_member.pk:
+        raise ResourceNotFound()
+    if member.user_id not in locked:
+        # Never acquire another User lock after Session or business locks.
+        raise StateConflict()
     if review:
         require_cross_approval(
             lab_id=lab_id, reviewer_user_id=actor.pk, action=ReviewAction.LEAVE,
             beneficiary_membership_id=member.pk,
         )
-    elif require_lab_member(actor.pk, lab_id).pk != member.pk:
-        raise ResourceNotFound()
     return member, row, now
 
 

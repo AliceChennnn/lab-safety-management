@@ -12,7 +12,7 @@ from accounts.models import User
 from common.context import OperationContext, RequestContext, system_context
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, AuthRequired, InvalidInput, ResourceNotFound, StateConflict
-from common.transactions import business_transaction, lock_users
+from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
 from org.models import Lab, LabMembership
 from tests.mysql import BusinessMySQLTestCase
 
@@ -173,6 +173,55 @@ class LeaveWrites(BusinessMySQLTestCase):
                                  (Status.COMPLETED, start, self.end, self.now, self.now, "EARLY_END"))
                 with self.assertRaises(StateConflict):
                     services.end_leave_early(**self.target(active))
+
+    def test_human_denials_do_not_disclose_leave_before_authorization(self):
+        own = self.row(Status.PENDING)
+        foreign = self.row(Status.PENDING, self.away)
+        peer = self.row(Status.PENDING, LabMembership.objects.get(user=self.leader, lab=self.lab))
+        missing = max(own.pk, foreign.pk, peer.pk) + 1
+        before = list(LeaveRequest.objects.order_by("pk").values())
+        admin = self.session(self.admin)
+        cases = (
+            (self.ctx, services.reject_leave, AccessDenied),
+            (admin, services.withdraw_leave, AccessDenied),
+            (admin, services.reject_leave, AccessDenied),
+        )
+        for phase in ("valid", "revoked"):
+            if phase == "revoked":
+                User.objects.filter(pk__in=[self.actor.pk, self.admin.pk]).update(session_version=99)
+                cases += ((self.ctx, services.withdraw_leave, AuthRequired),)
+            for ctx, operation, denial in cases:
+                reason = {"review_reason": "no"} if operation is services.reject_leave else {}
+                for pk in (own.pk, peer.pk, foreign.pk, missing):
+                    with self.subTest(phase=phase, actor=ctx.actor_id, operation=operation, pk=pk):
+                        expected = AuthRequired if phase == "revoked" else denial
+                        with business_transaction(), self.assertRaises(expected):
+                            operation(ctx=ctx, lab_id=self.lab.pk, leave_id=pk, **reason)
+        for pk in (foreign.pk, missing):
+            with business_transaction(), self.assertRaises(ResourceNotFound):
+                services.reject_leave(ctx=self.reviewer, lab_id=self.lab.pk, leave_id=pk, review_reason="no")
+        self.assertEqual(list(LeaveRequest.objects.order_by("pk").values()), before)
+
+    def test_user_savepoint_rolls_back_real_write_but_commits_prior_expiry(self):
+        due = self.row(Status.PENDING, start=self.now)
+        future = self.row(Status.PENDING)
+        with business_transaction() as receipt:
+            lock_users(user_ids=[self.actor.pk])
+            self.assertEqual(services.synchronize_due_leaves(ctx=self.system, leave_ids=[due.pk]), {due.pk})
+            written = False
+            with self.assertRaises(StateConflict), business_savepoint():
+                services.withdraw_leave(**self.target(future))
+                future.refresh_from_db()
+                self.assertEqual(future.status, Status.WITHDRAWN)
+                written = True
+                # A second withdrawal is a real expected business refusal.
+                services.withdraw_leave(**self.target(future))
+            self.assertTrue(written)
+        self.assertIs(receipt.outcome, TransactionOutcome.COMMITTED)
+        due.refresh_from_db()
+        future.refresh_from_db()
+        self.assertEqual(due.status, Status.EXPIRED)
+        self.assertEqual(future.status, Status.PENDING)
 
     def test_due_and_refusal_commit_separately(self):
         pending = self.row(Status.PENDING, start=self.now)
