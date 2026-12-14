@@ -288,6 +288,23 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 - 审批发现申请人失权、类别不再属于本实验室、资格要求变化或策略版本不匹配时返回 INVALIDATED，无人工审批结果。调用方须按实际状态处理，不能当作批准或驳回成功，也不能通过抛错撤销失效。恢复权限不复活旧单。审批时的检查无法感知已经恢复的历史失权，撤权入口必须同步接入失效服务。
 - B07 负责绑定实际对象、Session 重验、成功审计和必要通知的原子性，B08 接入页面。此批不开放存量设备或类别安全策略变更。
 
+### EQUIP 前台写流程（B07，NOTICE 四事件待 A 确认）
+
+`workflows.equipment` 对外提供 `create_category`、`add_equipment`、`edit_category_details`、`edit_equipment_details`、`approve_creation_request`、`reject_creation_request`。关键字参数与 B06 对应入口一致，将 `ctx` 替换为 `request_ctx: RequestContext` 和 `lab_id`。返回实际落库的类别、设备或申请。页面须区分 PENDING、APPROVED、REJECTED、INVALIDATED，禁止把失效当作批准成功。
+
+- 由公共业务事务获取全局锁，再锁必要账号、当前 Session、实验室、成员及相关申请、设备和类别。新增时包含正式负责人，审批时从同实验室真实申请确定申请人。锁后采样、重验会话与当地角色。Session 续期、业务、成功审计及必要通知共同提交或回滚。
+- 新增进入待审时只通知其他有效当地负责人，锁后重查，不能追加账号锁。没有可审批人时返回 StateConflict，不创建无人可审的待办。审批结果只通知实际申请人。直接新增和普通编辑无待审、结果通知。
+- 以下为拟接入 A4 的事件，均使用 LAB、`target_type=EQUIPMENT_POLICY_REQUEST`、实际申请主键、空 `data={}`。键中的 id 为申请主键，文案不包含理由、设备详情或其他用户信息。
+
+| event_type | 接收人 | event_key |
+|---|---|---|
+| EQUIPMENT_POLICY_SUBMITTED | LAB_LEADER，排除申请人 | `equipment_policy_request:{id}:1:submitted` |
+| EQUIPMENT_POLICY_APPROVED | SUBJECT，申请人 | `equipment_policy_request:{id}:2:approved` |
+| EQUIPMENT_POLICY_REJECTED | SUBJECT，申请人 | `equipment_policy_request:{id}:2:rejected` |
+| EQUIPMENT_POLICY_INVALIDATED | SUBJECT，申请人 | `equipment_policy_request:{id}:2:invalidated` |
+
+待 A 注册模板及确认接收人校验。新通知需绑定同实验室申请、实际状态及接收人；历史重放沿用 §6 约定。尚未注册时调用真实 NOTICE 抛 NotificationContractError，整笔回滚。测试中的候选事件表仅用于预验证，不构成正式联调。撤权触发的批量失效由对应撤权 workflow 单独协调。
+
 ### QUAL 首次取得内部服务（B10）
 
 以下接口位于 `qualification.services`，要求调用方已在公共业务事务内按序锁定必要 User、Session 和业务记录，锁后采样时间并重验会话，再构造当地 `OperationContext`。内部服务重验当前成员、真实角色和类别归属，并使用公共业务保存点。AUDIT 与 NOTICE 由 B11 的 workflow 在同一保存点协调，调用方须以外层事务结果判断提交。
@@ -422,6 +439,21 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 - A6.2/A7.2 在公共 `business_transaction` 中完成会话重验和授权，用实际申请的主键作 `target_id`，在同一业务保存点内调用 `record_event(..., result=Result.SUCCESS)`。创建成功审计的 `lab_id=None`。加入提交可使用 `BUSINESS_USER`，调用方在校验目标实验室后用实际申请的 `lab_id` 构造审计用 `OperationContext`。审批角色和申请对象均由调用方在锁内核实。正式驳回成功也使用 `SUCCESS`，审计异常须传播，以便回滚对应业务变更。
 - 快照使用 `{"status": "<状态>"}`。批准时可在 `after_data` 中加入对应的实际结果 ID，要求为正的有符号 BIGINT 范围整数。六类事件均禁止写入名称、描述、驳回自由文本、请求正文或凭据。
 - 业务事务退出后，使用 `record_denial` 记录 `DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）或已确认未提交的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。创建拒绝和失败使用 `PLATFORM`。加入拒绝和失败默认使用 `PLATFORM`，独立验证当地审计范围后才使用 `LAB`。匿名或未核实目标时省略目标；无法确认提交结果或已确认提交后的异常按第 2 节处理。
+
+### EQUIP 审计（B04/P04、B07）
+
+成功事件仅接受 LAB、实际 LEADER 和真实对象 ID，在公共业务保存点内使用 `record_event`。审批对象、操作者、申请人及接收人由 B07 锁内核定。除审批终态外 before_data 为 None。
+
+| 动作 | 目标 | after_data 白名单 |
+|---|---|---|
+| EQUIPMENT_CATEGORY_CREATED | EQUIPMENT_CATEGORY | requires_qualification、approval_mode、approval_path、reason |
+| EQUIPMENT_CREATED | EQUIPMENT | category_id、requires_qualification、status=AVAILABLE、booking_open=true、approval_path、reason |
+| EQUIPMENT_CATEGORY_EDITED / EQUIPMENT_EDITED | EQUIPMENT_CATEGORY / EQUIPMENT | changed_fields 仅含实际变化的普通字段名，按 name、location（仅设备）、description 排序 |
+| EQUIPMENT_POLICY_SUBMITTED | EQUIPMENT_POLICY_REQUEST | status=PENDING |
+| EQUIPMENT_POLICY_APPROVED | EQUIPMENT_POLICY_REQUEST | status=APPROVED、target_id 为实际创建目标 |
+| EQUIPMENT_POLICY_REJECTED / EQUIPMENT_POLICY_INVALIDATED | EQUIPMENT_POLICY_REQUEST | status=REJECTED / INVALIDATED |
+
+直接新增使用 DIRECT（要求资格）或 SOLE_LEADER（免资格唯一负责人），reason 只接收专门的业务理由，最多 500 字，禁止输入凭据或私人正文。人工处理的 before_data 为 `{"status":"PENDING"}`，业务理由、原策略版本、申请人及提议字段通过申请主键关联，日志不复制整单。拒绝/失败使用 PLATFORM 和已核实的基础身份，未认证时匿名，不携带客户端目标。沿用 ORG 原因码及独立写入边界，事务管理错误须有已确认回滚的回执。UNKNOWN 和 PostCommitError 不补写失败或重试。
 
 ### C08 首报及设备故障异常审计
 
