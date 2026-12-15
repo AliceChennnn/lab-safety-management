@@ -29,6 +29,7 @@ class Action(StrEnum):
     LOGOUT = "AUTH_LOGOUT"
     CHANGE_PASSWORD = "AUTH_CHANGE_PASSWORD"
     PROTECTED_ACCESS = "AUTH_PROTECTED_ACCESS"
+    AUDIT_QUERIED = "AUDIT_QUERIED"
     LAB_CREATION_SUBMITTED = "LAB_CREATION_SUBMITTED"
     LAB_CREATION_APPROVED = "LAB_CREATION_APPROVED"
     LAB_CREATION_REJECTED = "LAB_CREATION_REJECTED"
@@ -133,6 +134,7 @@ _REASONS = {
     (Action.CHANGE_PASSWORD, Result.DENIED): {"INVALID_INPUT"},
     (Action.PROTECTED_ACCESS, Result.DENIED): {"AUTH_REQUIRED", "PERMISSION_DENIED"},
 }
+_QUERY_ACTIONS = {Action.AUDIT_QUERIED}
 
 
 def _valid_id(value) -> bool:
@@ -189,6 +191,33 @@ def _validate_auth_fields(ctx, action, result, reason_code, target_id):
             raise ValueError("Reason is not allowed for this audit action and result.")
 
 
+def _validate_query_fields(ctx, action, result, reason_code):
+    if action not in _QUERY_ACTIONS or result != Result.SUCCESS or reason_code:
+        raise ValueError("Audit query access is a successful event without a failure reason.")
+    if not isinstance(ctx, OperationContext):
+        raise ValueError("Audit query access requires an operation context.")
+    if ctx.scope is Scope.PLATFORM:
+        if ctx.actor_role is not ActorRole.PLATFORM_ADMIN or ctx.lab_id is not None:
+            raise ValueError("Platform audit query requires a platform administrator.")
+    elif ctx.scope is Scope.LAB:
+        if ctx.actor_role is not ActorRole.LEADER or not _valid_id(ctx.lab_id):
+            raise ValueError("Lab audit query requires the current local leader scope.")
+    else:
+        raise ValueError("Invalid audit query scope.")
+
+
+def _validate_query_payload(action, before_data, after_data):
+    if action not in _QUERY_ACTIONS:
+        raise ValueError("Not an audit query action.")
+    if before_data is not None or not isinstance(after_data, dict):
+        raise ValueError("Invalid audit query payload.")
+    if set(after_data) != {"returned_count"}:
+        raise ValueError("Audit query payload may only contain returned_count.")
+    count = after_data["returned_count"]
+    if type(count) is not int or isinstance(count, bool) or not 0 <= count <= 100:
+        raise ValueError("Invalid audit query result count.")
+
+
 def _fields(ctx, action, result, reason_code, target_type, target_id):
     org_rule = _ORG_ACTIONS.get(action)
     if action in QUAL_ACTIONS:
@@ -232,6 +261,9 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
                     or ctx.actor_role not in (ActorRole.BUSINESS_USER, ActorRole.MEMBER, ActorRole.LEADER)
                     or target_id is not None or reason_code not in reasons):
                 raise ValueError("Invalid C08 denial metadata.")
+    elif action in _QUERY_ACTIONS:
+        _validate_query_fields(ctx, action, result, reason_code)
+        allowed_target = ""
     elif org_rule is None:
         _validate_auth_fields(ctx, action, result, reason_code, target_id)
         allowed_target = "USER"
@@ -242,7 +274,7 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     if target_type or target_id is not None:
         if action is Action.PROTECTED_ACCESS or target_type != allowed_target or not _valid_id(target_id):
             raise ValueError("Target is not allowed for this audit action.")
-    elif result == Result.SUCCESS:
+    elif result == Result.SUCCESS and action not in _QUERY_ACTIONS:
         raise ValueError("Success requires a target.")
 
     return dict(
@@ -274,6 +306,14 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     anonymous_login = action is Action.LOGIN and result != Result.SUCCESS
     if isinstance(ctx, AnonymousAuditContext) != anonymous_login:
         raise ValueError("Anonymous audit context is required only for unsuccessful login attempts.")
+    if action in _QUERY_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Audit query access must use a successful event.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_query_payload(action, before_data, after_data)
+        if not connection.in_atomic_block:
+            raise ValueError("Audit query access requires the caller's read transaction.")
+        return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in QUAL_ACTIONS:
         if result != Result.SUCCESS:
             raise ValueError("Unsuccessful qualification events must use record_denial.")

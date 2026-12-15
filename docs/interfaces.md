@@ -538,6 +538,25 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 
 B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, target_type=None, target_id=None) -> AuditLog | None` 只接受 DENIED/FAILED，目标必须经服务端解析且在该动作白名单内，否则留空。此类型不能传给业务写服务或成功审计。事务结束后独立尽力写入，写入失败时返回 None，保留原拒绝结果，不递归审计。禁止写入凭据、Session key、原始请求正文等敏感信息。未认证登录失败继续使用 AnonymousAuditContext。
 
+### 审计查询与访问留痕（M3.B04）
+
+查询 selector 位于 `audit.selectors`，页面入口位于 `audit.views`：
+
+- `normalize_filters(*, occurred_from, occurred_to, action, actor, result, lab=None) -> dict`：校验时间、事件、结果、操作者和平台实验室筛选；非法输入抛 `InvalidInput`。
+- `list_platform_audit_logs(filters)`：仅用于已由 `protected_page(platform=True)` 验证的 PLATFORM_ADMIN，可查 PLATFORM 与全部 LAB 日志，支持可选 `lab_id`。
+- `list_lab_audit_logs(*, lab_id, filters)`：调用前必须由 `require_lab_leader` 验证当前有效 LEADER 关系；查询固定 `scope=LAB, lab_id=<当前实验室>`，并排除 `AUDIT_QUERIED` 访问事件。负责人不能通过传入 `lab` 参数切换范围，也不能查看平台登录、账号管理或审计访问记录。
+
+页面路由与 `docs/page-navigation.md` 保持一致：`/platform/audit/`（`audit:platform_list`）和 `/labs/<lab_id>/audit/`（`audit:lab_list`）。分页固定 20 条，按 `-occurred_at, -pk` 倒序；输出字段仅含时间、操作者 ID/账号名/角色、范围、实验室、动作、目标、结果、原因码、来源 IP 和状态快照，不投影 `detail`、`event_id`、`request_id` 或 Session 信息。应用不提供编辑、删除、导出或清理入口；课程项目期间不主动删除审计数据。
+
+每次成功查询在 GET 的 `observed_outer_transaction` 读事务内追加一条 `AUDIT_QUERIED`：
+
+| 调用身份 | scope / lab_id | target | after_data |
+| --- | --- | --- | --- |
+| PLATFORM_ADMIN | PLATFORM / None | 无 | `{"returned_count": <本页条数>}` |
+| 当前实验室 LEADER | LAB / 已验证 lab_id | 无 | `{"returned_count": <本页条数>}` |
+
+该动作只接受 SUCCESS、无 `reason_code`、无目标、`before_data=None`，且 `after_data` 只能包含 0～100 的整数 `returned_count`。它是查询后的审计追加，不调用 selector，因此不会递归产生查询结果；审计写入失败时 GET 事务回滚并按服务不可用处理，不返回未留痕的查询页。非法筛选、普通成员和跨实验室访问不写 `AUDIT_QUERIED`，仍由统一页面保护逻辑记录相应拒绝审计。
+
 ### ORG 创建与加入审计（B04/P04）
 
 | `audit.services.Action` | 成功范围和角色 | `target_type` | `before_data` → `after_data` 中的状态 |

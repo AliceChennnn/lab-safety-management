@@ -6,5 +6,6 @@ urlpatterns = [
     path("", include("qualification.urls")),
     path("", include("accounts.urls")),
     path("", include("org.urls")),
+    path("", include("audit.urls")),
     path("me/notifications/", include("notice.urls")),
 ]
