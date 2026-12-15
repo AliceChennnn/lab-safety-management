@@ -1083,6 +1083,16 @@ B06 的 PR #26（95a5f66）已邀请 A、C 评审。其上另开 feature/equipme
 
 2026-12-14 PR #28 评审整改：补充真实双连接 EQUIP workflow 等待账号锁期间会话版本撤销测试，验证锁后拒绝、无业务及通知副作用、Session 不续期且旧会话不可恢复；补充 INVALIDATED 实际通知目标、接收人及稳定键断言；移除无作用 preview_events。独立 MySQL 8.0.46/InnoDB 执行 python manage.py test workflows.test_equipment_mysql --noinput --verbosity 2，21/21 通过，56.397 秒，0 失败、错误或跳过。临时库 authm2test6e01ad7164c8f2a7 和实例已清理，开发库未迁移。生产代码未修改。
 
+### 2026-12-14 M2.P04 / M3 ORG、LEAVE 生命周期审计（本地 TESTED）
+
+基于 main 44e98e2，分支 feature/audit-org-leave-events。新增 ORG 5 个及 LEAVE 10 个动作，按角色、目标、状态与原因码限制成功快照。本人或审批授权、真实目标与跨实验室范围仍由 A 的 workflow 锁内绑定。审计不记录私人请假原因及自由文本。对应 BR-AUDIT-01～06/18/20、BR-LEAVE-34/39、SEC-REQ-17/21。
+
+隔离 MySQL 8.0.46/InnoDB 测试 audit、workflows.test_org_mysql、leave，84/84 通过，40.083 秒，0 失败、错误及跳过。端口 61417，临时库 authm2test7f768785b370ead4 已销毁，临时实例已清理，开发库未迁移。A 的 PR #25 尚未合并，ORG/LEAVE M3 真实 workflow、通知及自然到期的联合事务仍待联调。PR #28 同时扩展 audit/services.py，汇合时需要核对两个动作批次。
+
+2026-12-14 C 确认 RES 请假取消及自然到期审计契约后，本地新增 RESERVATION_CANCELLED 和 RESERVATION_EXPIRED 两个动作。真实触发 workflow 负责绑定预约、逐条写入及通知，尚待联调。独立 MySQL 8.0.46/InnoDB 测试 audit、reservation.test_reservation_mysql、reservation.test_slot_services_mysql，54/54 通过，9.083 秒，0 失败、错误及跳过。临时库 authm2test320919ef8a48c7fd 及实例已清理，未迁移开发库。等待 PR #28 合并后同步 main 并保留各动作再交叉回归。
+
+2026-12-14 已同步 main 62bf933，含 #25、#28。解决 audit/services.py、PLAN、PROGRESS 和 interfaces 的合并冲突，保留 EQUIP、ORG、LEAVE、RES 及既有动作和白名单。新增两项使用真实 LEAVE 被动禁用服务和 AUDIT 写入的组合测试，验证自然到期与禁用取消分别归因、重复调用无变化，以及账号、请假和成功审计共同回滚。测试是受控组合调用，正式 AUTH workflow 和 NOTICE 仍待交付与联调。独立 MySQL 8.0.46/InnoDB 运行 audit、workflows.test_equipment_mysql、leave.test_services_mysql、reservation.test_reservation_mysql、reservation.test_slot_services_mysql，93/93 通过，27.311 秒，0 失败、错误及跳过。测试库 authm2test341fbda989dfae33 与实例已清理，开发库未迁移。
+
 ### M2.A9 非页面专项提前开发（2026-12-14）
 
 A 线 `feature/org-security-tests` 基于 `c3518fc2914149b8510ec50d37b43340ad26871c`，以下证据来自未提交工作区。M2.A9 为 IN_PROGRESS，P09 状态不变。
