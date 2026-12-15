@@ -457,6 +457,33 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 
 开始入口先重验当前会话、成员、本人预约与设备范围，处理相关到期事实，再根据是否发现故障分支：发现故障按 report_fault 的独立授权条件处理；正常开始才校验 APPROVED、窗口、资格、请假、健康、开放、实际占用。普通报告入口无需预约。归档或无权目标拒绝报告；报告成功或已有开放事件均不创建使用记录，不得作为一般开始失败抛异常导致报告回滚。重复报告不新增成功上报通知。结束发现新故障时先按报告和实际停止事实协调，确认结束后仍不得自动恢复预约开放。
 
+### M2 RES / USAGE / FAULT 写流程与交接
+
+- `workflows.reservation` 提供 `submit_reservation(*, request_ctx, lab_id, equipment_id, start_at, end_at)`、`approve_reservation(*, request_ctx, lab_id, reservation_id)`、`reject_reservation(*, request_ctx, lab_id, reservation_id, reason)` 和 `cancel_reservation(*, request_ctx, lab_id, reservation_id, reason="")`。审批使用已保存的人工待审状态，重验当前全部安全条件。负责人取消他人预约时须登记理由，存入预约的 `cancellation_note`，审计只保存原因码。
+- `workflows.usage.start_usage(*, request_ctx, lab_id, reservation_id, fault_description=None)` 正常开始返回实际 `UsageRecord`，发现故障返回 `FaultReportResult`。开始状态与 15 分钟窗口独立验证，资格覆盖原预约，批准请假检查剩余区间。发现故障分支按实际故障授权处理，不创建使用记录。
+- `workflows.usage.finish_usage(*, request_ctx, lab_id, usage_id, condition, confirmed_stopped, remark="", reason="", fault_description=None)` 要求确认实际安全停止，代结束由当前当地负责人记录理由。按 30 分钟边界只释放完整剩余预约时段。发现新故障时先调用 `workflows.fault.report_fault_in_transaction`，由服务端绑定实际使用记录，再结束实际占用。
+- 关键写入按公共锁、相关 User 主键升序、Session、实验室及业务行顺序执行。锁后核实身份和范围，独立 SYSTEM 到期在用户保存点前处理。必要审计动作未发布时，对应普通预约或使用写入返回 `ServiceUnavailable`，不产生未审计的成功结果。
+
+#### B 待接入的成功审计动作
+
+目标使用同一 LAB 范围内的实际预约或使用记录，状态与固定枚举取锁内结果。自由文本、账号凭据、请假私人理由和故障描述禁止写入。已合入的 RES 请假取消、到期审计与 C08 审计继续复用。
+
+| 动作 | 目标及角色 | before_data | after_data 和原因码 |
+| --- | --- | --- | --- |
+| `RESERVATION_SUBMITTED` | RESERVATION，实际 MEMBER 或 LEADER | None | `status` 为 PENDING 或 APPROVED，`approval_method` 为 MANUAL、AUTO 或 SOLE_LEADER，待审仅 MANUAL |
+| `RESERVATION_APPROVED` / `RESERVATION_REJECTED` | RESERVATION，实际当地 LEADER | `status=PENDING` | 仅 `status=APPROVED` / `status=REJECTED` |
+| `RESERVATION_CANCELLED` 增量 | RESERVATION，本人 MEMBER/LEADER 或当地 LEADER | 实际 PENDING / APPROVED | `status=CANCELLED`，原因码 `OWNER_CANCELLED` 或 `LEADER_CANCELLED`，保留既有 `LEAVE_APPROVED` |
+| `USAGE_STARTED` | USAGE_RECORD，实际 MEMBER 或 LEADER | None | 仅 `start_condition=NORMAL` |
+| `USAGE_ENDED` / `USAGE_ENDED_BY_LEADER` | USAGE_RECORD，本人 MEMBER/LEADER 或代办 LEADER | None | 仅 `end_condition=NORMAL/FAULT` 和 `end_method=OWNER/LEADER`，动作与办理方式匹配 |
+| `USAGE_OVERDUE` | USAGE_RECORD，SYSTEM | None | 仅 `anomaly_type=OVERDUE` |
+
+#### NOTICE 的目标与收件范围
+
+- 人工预约待审目标为实际 RESERVATION，通知有权审批的有效当地负责人，排除申请人。`reservation:<id>:1:submitted`。审批结果、负责人取消他人的预约和自然过期通知预约人，目标仍为实际 RESERVATION，稳定用途分别为 `approved`、`rejected`、`cancelled`、`expired`。本人取消以操作结果反馈。
+- `FAULT_SUSPECTED` 目标为首次实际 FAULT_REPORT，通知有效当地负责人，键为 `fault_report:<report_id>:1:reported`。确认故障的取消与系统公告属于 M3。
+- `USAGE_ANOMALY_USER` 与 `USAGE_ANOMALY_LEADER` 目标为实际 USAGE_RECORD。前者发给实际使用人，后者发给有效当地负责人，若使用人也是负责人则从后一批排除。键分别为 `usage_anomaly:<anomaly_id>:1:equipment_fault` 或 `usage_anomaly:<anomaly_id>:1:overdue`，仅实际新增同类异常时写入。
+- A 在 NOTICE 服务层重验具体目标、事件、实验室和接收人。目标链接只在当前权限允许且页面存在时生成。通知本身按接收人保留，不授予新权限。
+
 ## 8 audit（B）
 
 `record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog | None`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；ctx 为已验证 OperationContext 或仅限未认证登录失败/拒绝的 AnonymousAuditContext。匿名上下文固定 actor=None、ANONYMOUS、PLATFORM、lab=None，不允许 SUCCESS 或业务写入；候选账号仅能作为受控 target，不作为 actor。每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。读取范围按当前账号/成员授权。

@@ -23,7 +23,7 @@ from common.context import DeniedAuditContext
 from common.enums import ActorRole, Scope
 from common.exceptions import (
     AccessDenied, AuthRequired, CommitOutcomeUnknown, PostCommitError,
-    InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict,
+    InvalidInput, ResourceConflict, ResourceNotFound, ServiceUnavailable, StateConflict,
 )
 from common.transactions import observed_outer_transaction
 from notice import selectors as notifications
@@ -78,7 +78,8 @@ def read_session(request, ctx, authorize):
 
 
 def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
-                   result_list=None, result_params=(), post_scope=None, result_label="查询申请状态"):
+                   result_list=None, result_params=(), post_scope=None, result_label="查询申请状态",
+                   result_hint=None):
     """GET 在授权查询后续期。POST 仅前置校验身份，写入及拒绝审计交给 workflow。"""
     login = "accounts:platform_login" if platform else "accounts:login"
 
@@ -93,6 +94,7 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
                     result_url = reverse(result_list, kwargs={key: kwargs[key] for key in result_params})
                 return render(request, "components/operation_result.html", {
                     "message": message, "result_url": result_url, "result_label": result_label,
+                    "result_hint": result_hint if delegated and status in (500, 503) else None,
                 }, status=status)
 
             account = None
@@ -134,7 +136,7 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
                 return failure(404, error.safe_message)
             except (InvalidInput, SuspiciousOperation):
                 return failure(400, InvalidInput().safe_message)
-            except StateConflict as error:
+            except (StateConflict, ResourceConflict) as error:
                 return failure(409, error.safe_message)
             except TransactionManagementError:
                 return failure(500, "系统内部错误，请联系管理员。")

@@ -967,6 +967,14 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 - 执行 `python manage.py test --noinput --verbosity 2 reservation.test_reservation_lifecycle_mysql`，专项 9/9 通过，耗时 0.288 秒。覆盖半开区间、跨实验室、到期边界、实际占用保留、幂等、批量回滚和独立到期保存点。
 - 执行 `python manage.py test --noinput --verbosity 2`，全量 637/637 通过，耗时 35.859 秒。专项与全量均无失败、错误或跳过，测试库已销毁。Git 空白检查和改动 Python 文件的 Bandit 扫描通过。
 
+### M2.C04～C13 剩余实现与模块定向验收
+
+2026-12-15，`feature/m2-c-res-usage-fault` 基于取消及到期 PR #35（`049d8ca`）。C04/C05/C06 内部服务、C08 真实故障首报、C10～C12 页面及权限回归已实测，覆盖 UC-13～18、BR-RES-01～28、BR-USAGE-01～31 和 BR-FAULT-01～12。正常预约、开始和结束 workflow 已接好公共事务、真实 Session、资格、请假等接口，等待 B 的普通 RES/USAGE 成功审计动作及 A 的 NOTICE 对象绑定。当前缺少正式审计动作时拒绝相应写入。C13 的正式成功链路与 P09 验收待依赖合入。
+
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。系统检查无问题，`makemigrations --check --dry-run` 无差异，首次空库应用 30/30 条迁移，测试库运行后已销毁。
+- `python manage.py test --noinput --verbosity 2 reservation usage fault workflows.test_reservation_m2_mysql workflows.test_fault_mysql audit.test_res_leave_mysql org.test_lab_pages_mysql equipment.test_pages_mysql notice.test_notification_pages_mysql` 定向 **122/122** 通过，耗时 18.862 秒，0 失败、错误或跳过。
+- 真实 MySQL 用例覆盖实际占用、互斥时段、独立到期审计和通知随拒绝保留、实际故障首报的停约与异常、必要通知失败时的共同回滚。页面测试覆盖所属范围、CSRF、XSS、预约冲突 409、故障未知结果和负责人代结束的状态查询。延期补齐普通预约与使用成功审计后，需通过真实 Session、页面和正式 AUDIT/NOTICE 跑完整闭环。
+
 ## M2.A6.2 / A7.2 共享事务协调基础
 
 2026-12-12，`feature/org-workflows`，起点 `16a98b2`。共享基础 `TESTED`，两项完整 workflow 均为 `IN_PROGRESS`。关联 UC-03/04、BR-ORG-01～04/11/13、BR-AUTH-02～05/08、SEC-REQ-03～06/17/19/20/21/24。[接口及锁顺序](interfaces.md#a62--a72-共享事务协调基础)
