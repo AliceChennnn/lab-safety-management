@@ -1,0 +1,6 @@
+{% extends "workspace.html" %}
+{% block title %}设备新增申请{% endblock %}
+{% block content %}<h1>{{ lab.name }} · 设备新增申请</h1>
+<p><a href="{% url 'equipment:category_list' lab.id %}">返回设备类别</a></p>
+<ul class="card">{% for row in page_obj %}<li><a href="{% url 'equipment:request_detail' lab.id row.id %}">申请 #{{ row.id }}</a> · {{ row.requested_by__username }} · {{ row.status }} · {{ row.created_at|date:"Y-m-d H:i" }}</li>
+{% empty %}<li>暂无申请。</li>{% endfor %}</ul>{% include "components/pagination.html" %}{% endblock %}
