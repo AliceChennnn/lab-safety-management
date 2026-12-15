@@ -144,6 +144,22 @@ EVENTS = MappingProxyType({
         RecipientKind.SUBJECT, "LEAVE_REQUEST",
         "请假申请已过期", "你的一项请假申请已过期。",
     ),
+    "MEMBER_REMOVED": Event(
+        RecipientKind.SUBJECT, "LAB_MEMBERSHIP",
+        "实验室成员关系已结束", "你已被移出一个实验室。",
+    ),
+    "LEAVE_ENDED_EARLY": Event(
+        RecipientKind.LAB_LEADER, "LEAVE_REQUEST",
+        "请假已提前结束", "本实验室一项已批准请假已提前结束。",
+    ),
+    "LEAVE_TERMINATED": Event(
+        RecipientKind.SUBJECT, "LEAVE_REQUEST",
+        "请假已终止", "因成员关系结束或实验室解散，你的一项请假已终止。",
+    ),
+    "LEAVE_CANCELLED_BY_DISABLE": Event(
+        RecipientKind.SUBJECT, "LEAVE_REQUEST",
+        "待审请假已取消", "因账号禁用，你的一项待审请假已取消。",
+    ),
     "FAULT_SUSPECTED": Event(
         RecipientKind.LAB_LEADER, "FAULT_REPORT",
         "设备疑似故障", "有一项设备疑似故障报告待处理。",

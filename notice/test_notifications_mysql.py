@@ -208,14 +208,15 @@ class NotificationMySQLTests(NotificationWriteCase):
 
     def test_conflicting_type_scope_target_and_content_abort_business_transaction(self):
         # Use a generic key so all conflicting inputs reach the stored-row comparison.
-        self.params.update(event_type="LEAVE_APPROVED", target_type="LEAVE_REQUEST",
-                           target_id=1, event_key="leave_request:1:1:result")
+        request = LabJoinRequest.objects.create(applicant=self.member, lab=self.lab, status="APPROVED")
+        self.params.update(event_type="LAB_JOIN_APPROVED", target_type="LAB_JOIN_REQUEST",
+                           target_id=request.pk, event_key=f"lab_join_request:{request.pk}:1:result")
         with self.locked():
             row = self.notify(self.member)
         for changes in (
-            {"event_type": "LEAVE_REJECTED"},
+            {"event_type": "LAB_JOIN_REJECTED"},
             {"ctx": replace(self.ctx, lab_id=self.other_lab.pk)},
-            {"target_id": 2},
+            {"target_id": request.pk + 1},
         ):
             with self.subTest(changes=changes):
                 with self.assertRaises(NotificationEventConflict), self.locked():

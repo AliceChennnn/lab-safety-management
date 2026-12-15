@@ -27,9 +27,13 @@ def _stop(row, status, now, code):
 def cancel_future_leave(*, ctx: RequestContext, lab_id, leave_id):
     with business_savepoint():
         _, row, now = _human(ctx, lab_id, leave_id=_id(leave_id))
-        if row.status != Status.APPROVED or now >= row.start_at:
-            raise StateConflict()
-        return _stop(row, Status.CANCELLED, now, "OWNER_CANCELLED")
+        return _cancel_future_leave_locked(row, now)
+
+
+def _cancel_future_leave_locked(row, now):
+    if row.status != Status.APPROVED or now >= row.start_at:
+        raise StateConflict()
+    return _stop(row, Status.CANCELLED, now, "OWNER_CANCELLED")
 
 
 def _admin(ctx, scope):

@@ -6,6 +6,7 @@ from django.utils import timezone
 from accounts.models import User
 from common.exceptions import AccessDenied, ResourceNotFound
 from equipment.selectors import get_policy_request_in_lab
+from leave import selectors as leaves
 from org import selectors
 from org.permissions import require_lab_leader, require_lab_member
 from qualification.selectors import get_own_current_qualification_detail, get_qualification_request_in_lab
@@ -74,6 +75,16 @@ def resolve_notification_target(*, account, notification_id):
             elif not is_applicant:
                 return None
             return reverse("equipment:request_detail", kwargs={"lab_id": lab_id, "request_id": target})
+        if lab_id and binding["target_type"] == "LEAVE_REQUEST":
+            if event in ("LEAVE_SUBMITTED", "LEAVE_ENDED_EARLY"):
+                item = leaves.current_detail(
+                    user_id=account.pk, lab_id=lab_id, leave_id=target, review=True,
+                )
+                if item["membership__user_id"] == account.pk:
+                    return None
+                return reverse("leave:review_detail", args=[lab_id, target])
+            leaves.history_detail(user_id=account.pk, lab_id=lab_id, leave_id=target)
+            return reverse("leave:history_detail", args=[target])
         if event == "LAB_JOIN_SUBMITTED" and lab_id:
             require_lab_leader(account.pk, lab_id)
             selectors.get_join_review(lab_id=lab_id, request_id=target)

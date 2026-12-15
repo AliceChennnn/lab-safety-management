@@ -1,0 +1,37 @@
+{% extends "workspace.html" %}
+{% block title %}请假 #{{ row.id }}{% endblock %}
+{% block content %}
+<h1>请假 #{{ row.id }} · {{ label }}</h1>
+<section class="card">
+    <h2>{{ row.lab_name_snapshot }}</h2>
+    {% if review %}<p>申请人 {{ row.membership__user__username }}</p>{% endif %}
+    <p>原申请时间段 {{ row.start_at|date:"Y-m-d H:i" }} 至 {{ row.end_at|date:"Y-m-d H:i" }}</p>
+    {% if row.status == "COMPLETED" or row.status == "APPROVED" %}
+        <p>有效截止 {{ row.effective_end_at|date:"Y-m-d H:i:s" }}</p>
+    {% elif row.status == "CANCELLED" or row.status == "TERMINATED" %}
+        <p>记录截止 {{ row.effective_end_at|date:"Y-m-d H:i:s" }}，此记录已无效。</p>
+    {% endif %}
+    <p>请假原因</p><p>{{ row.reason|linebreaksbr }}</p>
+    {% if row.approval_method == "SOLE_LEADER" %}<p>唯一负责人免审批</p>{% endif %}
+    {% if row.reviewed_at %}<p>处理时间 {{ row.reviewed_at|date:"Y-m-d H:i:s" }}</p>{% endif %}
+    {% if row.review_reason %}<p>驳回原因</p><p>{{ row.review_reason|linebreaksbr }}</p>{% endif %}
+</section>
+{% if decide %}
+    <p>批准会取消申请人在本实验室与请假重叠的整笔未执行预约。</p>
+    <form method="post" action="{% url 'leave:approve' lab.id row.id %}">{% csrf_token %}<button class="button">批准</button></form>
+    <form method="post" action="{% url 'leave:reject' lab.id row.id %}">
+        {% csrf_token %}{% include "components/form_fields.html" %}
+        <button class="button button--secondary">驳回</button>
+    </form>
+{% elif withdraw %}
+    <form method="post" action="{% url 'leave:withdraw' lab.id row.id %}">{% csrf_token %}<button class="button">撤回申请</button></form>
+{% elif cancel %}
+    <form method="post" action="{% url 'leave:cancel' lab.id row.id %}">{% csrf_token %}<button class="button">取消请假</button></form>
+{% elif early %}
+    <form method="post" action="{% url 'leave:early' lab.id row.id %}">{% csrf_token %}<button class="button">提前结束</button></form>
+{% endif %}
+{% if history %}{% url 'leave:history' as back %}
+{% elif review %}{% url 'leave:reviews' lab.id as back %}
+{% else %}{% url 'leave:mine' lab.id as back %}{% endif %}
+<p><a href="{{ back }}">返回列表</a></p>
+{% endblock %}
