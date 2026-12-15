@@ -357,15 +357,19 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 - 申请详情的本人授权以申请单 `beneficiary_membership_id` 与当前 `LabMembership.pk` 相等为准，而非账号 ID：退出/被移除后旧成员关系 ENDED，页面统一 404；重新加入生成新成员关系，不恢复旧申请详情，新申请挂接新关系后可正常访问。当前有效负责人可在任一时点查看本实验室 PENDING/APPROVED/REJECTED 申请以履行审批与查询职责；降权为普通成员后该实验室范围访问立即按受益人绑定收敛，负责人路由（列表、审批、授予）返回 403。退出、被移除、实验室归档后 `get_lab_overview`/成员校验不通过，实验室范围页面统一 404。
 - `qualification:my_history` 是账号级已存资格快照摘要，包含既往成员关系记录，其“有效/失效”等存储状态不代表当前仍具备该资格；当前资格以 `mine`/`my_detail` 的实时有效集合为准。
 
-**给 A 的 NOTICE 目标绑定（B12 未改 `notice/targets.py`；QUAL 通知服务端绑定校验已随 PR #34 合入 `baca22b`，目标链接待 A 接入）：**
+**NOTICE 目标绑定（A，配套 #34 写入校验和 #37 页面，2026-12-15）**
+
+`notice.targets.resolve_notification_target(*, account, notification_id)` 只读解析本人通知。先核对事件、目标类型和 ID，再按通知的实验室重新授权。返回下表路由的 URL 或 `None`。历史导航不调用新事件写入校验，不改正文、已读状态或业务数据。页面独立授权。
 
 | 事件 | `target_type` / `target_id` | 建议 reverse 与参数 | 接收人落地页 |
 | --- | --- | --- | --- |
-| `QUALIFICATION_SUBMITTED` | `QUALIFICATION_REQUEST` / 申请单 ID，`lab_id` 在事件数据 | `qualification:request_detail`，kwargs `lab_id, request_id` | 负责人审批详情；申请人不是审批人时不显示操作表单（B11 仍为最终权威） |
-| `QUALIFICATION_APPROVED` | 同上 | 同上 | 申请人查看结果；批准后页内可转 `qualification:my_detail`（`granted_qualification_id`） |
+| `QUALIFICATION_SUBMITTED` | `QUALIFICATION_REQUEST` / 申请单 ID，`lab_id` 在事件数据 | `qualification:request_detail`，kwargs `lab_id, request_id` | 用 `require_lab_leader` 和 `get_qualification_request_in_lab` 校验当前当地负责人和申请归属。允许负责人兼申请人查看，禁止人工自批。已处理申请仍可查看 |
+| `QUALIFICATION_APPROVED` | 同上 | 同上 | 原申请人查看结果；批准后页内可转 `qualification:my_detail`（`granted_qualification_id`） |
 | `QUALIFICATION_REJECTED` | 同上 | 同上 | 申请人查看驳回原因 |
 | `QUALIFICATION_GRANTED` | `QUALIFICATION` / 新资格 ID，`lab_id` 在事件数据 | `qualification:my_detail`，kwargs `lab_id, qualification_id` | 受益人本人当前资格详情；B12 无负责人资格管理详情（留 M3） |
 
+- 批准、驳回均用 `require_lab_member` 和 `get_qualification_request_in_lab` 重查。申请的 `requested_by_id` 和受益成员的 `user_id` 均须等于接收账号 ID，且 `beneficiary_membership_id` 必须等于当前有效成员关系主键。重新加入后即使成为负责人也不恢复旧结果链接。
+- 直接授予调用 `get_own_current_qualification_detail(user_id=account.pk, lab_id=lab_id, qualification_id=target, now=timezone.now())`，沿用本人当前资格集合。M3 事件不生成链接。
 - 目标解析必须复用现有隐藏链接契约：接收人已退出/被移除、实验室归档、资格失效或对象跨实验室时，reverse 前的选择器/权限校验抛 `ResourceNotFound`/`AccessDenied`，`notice.targets` 返回 `None`，不新增通知直达权限。
 - `QUALIFICATION_REQUEST` 不提供申请人历史申请列表页（B12 范围外）；成员关系结束后的审批类通知没有合法页面入口，按隐藏链接处理，不为此恢复旧成员访问。
 - 本人历史资格通知（若 M3 产生）只有 `qualification:my_history` 摘要页，不支持定位到已离开实验室的单条详情。
