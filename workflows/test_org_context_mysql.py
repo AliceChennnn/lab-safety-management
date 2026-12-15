@@ -246,7 +246,7 @@ class OrgContextMySQLTests(BusinessMySQLTestCase):
     def test_expiry_at_lock_time_does_not_refresh(self):
         ctx = self.login(self.applicant)
         session = Session.objects.get(pk=ctx.session_key)
-        original = session.session_data
+        original = (session.session_data, session.expire_date)
         with patch("workflows.org_context.timezone") as clock:
             clock.now.return_value = session.expire_date
             with self.assertRaises(AuthRequired), prepare_operation_context(
@@ -254,7 +254,7 @@ class OrgContextMySQLTests(BusinessMySQLTestCase):
             ):
                 self.fail("Expired Session")
         session.refresh_from_db()
-        self.assertEqual(session.session_data, original)
+        self.assertTrue((session.session_data, session.expire_date) == original)
 
     def test_cannot_enter_from_plain_atomic(self):
         ctx = self.login(self.applicant)
