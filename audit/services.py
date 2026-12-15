@@ -13,6 +13,10 @@ from org.models import LabRequestStatus
 from .models import AuditLog, Result
 from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
 from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
+from .qualification_contract import QUAL_ACTIONS
+from .qualification_contract import target_for as qualification_target
+from .qualification_contract import validate_fields as validate_qualification_fields
+from .qualification_contract import validate_payload as validate_qualification_payload
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,10 @@ class Action(StrEnum):
     LEAVE_TERMINATED = "LEAVE_TERMINATED"
     RESERVATION_CANCELLED = "RESERVATION_CANCELLED"
     RESERVATION_EXPIRED = "RESERVATION_EXPIRED"
+    QUALIFICATION_SUBMITTED = "QUALIFICATION_SUBMITTED"
+    QUALIFICATION_APPROVED = "QUALIFICATION_APPROVED"
+    QUALIFICATION_REJECTED = "QUALIFICATION_REJECTED"
+    QUALIFICATION_GRANTED = "QUALIFICATION_GRANTED"
     FAULT_REPORTED = "FAULT_REPORTED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
 
@@ -172,7 +180,10 @@ def _validate_auth_fields(ctx, action, result, reason_code, target_id):
 
 def _fields(ctx, action, result, reason_code, target_type, target_id):
     org_rule = _ORG_ACTIONS.get(action)
-    if action in _EQUIP_TARGETS:
+    if action in QUAL_ACTIONS:
+        validate_qualification_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = qualification_target(action)
+    elif action in _EQUIP_TARGETS:
         allowed_target = _EQUIP_TARGETS[action]
         if result == Result.SUCCESS:
             if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
@@ -238,6 +249,13 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     anonymous_login = action is Action.LOGIN and result != Result.SUCCESS
     if isinstance(ctx, AnonymousAuditContext) != anonymous_login:
         raise ValueError("Anonymous audit context is required only for unsuccessful login attempts.")
+    if action in QUAL_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful qualification events must use record_denial.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_qualification_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _EQUIP_TARGETS:
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_equipment_payload(action, before_data, after_data)
