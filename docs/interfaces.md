@@ -320,6 +320,22 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 
 培训确认须为非空文本，培训日期为已完成培训的日期，永久资格截止为空，临时截止晚于锁后当前时间。批准重验存储的培训确认、当前培训版本、受益成员关系和期限。首次取得入口遇到同一成员关系及类别的既有资格历史时抛出 `StateConflict`，重新授予及其预约/使用联动由 M3.B03 实施。新增资格的生效时间和授予时间均来自 `ctx.now`，名称快照从当前实际实验室和类别读取。状态或授权拒绝时保留原申请和资格。
 
+### QUAL 首次取得 workflow（B11，2026-12-15）
+
+`workflows.qualification` 只协调公共事务、审计、通知和 Session 续期，业务规则全部调用 B10 内部服务。四个入口均为关键字参数，要求已验证的 `RequestContext` 和实际实验室 ID。
+
+| 入口 | 参数要点 | 授权 |
+| --- | --- | --- |
+| `submit_qualification_request` | `request_ctx, lab_id, category_id, trainer, training_date, training_evidence, requested_expires_at=None` | 当前有效 BUSINESS 成员，仅为本人申请 |
+| `approve_qualification_request` | `request_ctx, lab_id, request_id` | 当地有效负责人，非受益成员本人 |
+| `reject_qualification_request` | `request_ctx, lab_id, request_id, review_reason` | 当地有效负责人，非受益成员本人 |
+| `grant_qualification` | `request_ctx, lab_id, beneficiary_membership_id, category_id, trainer, training_date, training_evidence, expires_at=None` | 当地有效负责人；自授仅限正式和有效负责人数均为 1 的例外 |
+
+- 锁序固定：`SystemWriteLock` → 计划内的全部 `User`（主键升序，申请提交时含全部应通知的有效负责人）→ 当前 Session → 实验室 → 这些账号在本实验室的成员关系 → 实际申请单 → 实际类别。锁后采样 `now` 并重验 Session、账号类型、当前成员关系和负责人身份；业务对象一律从服务端键解析，客户端不能自带受益人、类别或审批结论。受理后不再追加 `User` 锁：通知接收人必须是锁计划内的账号，否则整体回滚。
+- 申请提交把待审申请、`QUALIFICATION_SUBMITTED` 成功审计和发给全部有效当地负责人的通知放在同一保存点；批准确认新授予资格、`QUALIFICATION_APPROVED` 审计和发给实际申请人的通知；驳回写 `QUALIFICATION_REJECTED` 与申请人通知；直接授予写 `QUALIFICATION_GRANTED` 与受益人通知。批准不再重复写 `QUALIFICATION_GRANTED`，一次操作只产生一个成功事件。
+- 待审申请一律走人工交叉审批，单负责人例外只适用于直接授予，不得用于已有待审申请。旧成员关系下的历史申请在其关系结束后不能批准，重新加入后新申请绑定新成员关系，历史记录保留。
+- 合法 Session 续期与业务变更同保存点，业务、审计或通知任一写入失败都会连同续期一并回滚。预期拒绝、已确认回滚、提交结果未知和提交后异常沿用第 2 节：前两者独立写 `DENIED`/`FAILED`，后两者不补写、不重放。
+
 ## 6 leave / notice（A）
 
 | 函数候选 | 返回 | 约束 |
@@ -478,6 +494,21 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 | EQUIPMENT_POLICY_REJECTED / EQUIPMENT_POLICY_INVALIDATED | EQUIPMENT_POLICY_REQUEST | status=REJECTED / INVALIDATED |
 
 直接新增使用 DIRECT（要求资格）或 SOLE_LEADER（免资格唯一负责人），reason 只接收专门的业务理由，最多 500 字，禁止输入凭据或私人正文。人工处理的 before_data 为 `{"status":"PENDING"}`，业务理由、原策略版本、申请人及提议字段通过申请主键关联，日志不复制整单。拒绝/失败使用 PLATFORM 和已核实的基础身份，未认证时匿名，不携带客户端目标。沿用 ORG 原因码及独立写入边界，事务管理错误须有已确认回滚的回执。UNKNOWN 和 PostCommitError 不补写失败或重试。
+
+### QUAL 首次取得审计（B04/P04、B11）
+
+main 上原无四个 QUAL 动作，本批按第 8 节通用契约补齐，白名单实现在 `audit/qualification_contract.py`，仅接受下列四种动作与快照。
+
+| 动作 | 成功范围与角色 | `target_type` | `before_data` → `after_data` |
+| --- | --- | --- | --- |
+| `QUALIFICATION_SUBMITTED` | `LAB`、`MEMBER`/`LEADER` | `QUALIFICATION_REQUEST` | `None` → `{"status": "PENDING"}` |
+| `QUALIFICATION_APPROVED` | `LAB`、`LEADER` | `QUALIFICATION_REQUEST` | `{"status": "PENDING"}` → `{"status": "APPROVED", "qualification_id": <实际资格>}` |
+| `QUALIFICATION_REJECTED` | `LAB`、`LEADER` | `QUALIFICATION_REQUEST` | `{"status": "PENDING"}` → `{"status": "REJECTED"}` |
+| `QUALIFICATION_GRANTED` | `LAB`、`LEADER` | `QUALIFICATION` | `None` → `{"status": "ACTIVE"}` |
+
+- B11 在锁后构造 `OperationContext`，用实际申请或资格主键作 `target_id`，在同一业务保存点内调用 `record_event(..., result=Result.SUCCESS)`；真实对象与受益人绑定由 workflow 在锁内复核。
+- 快照只含状态和实际资格 ID，禁止写入培训确认、培训人、培训日期、驳回理由、资格期限、名称快照或凭据。批准已用 `qualification_id` 表达结果，不再追加 `QUALIFICATION_GRANTED`。
+- 拒绝与已确认失败沿用 ORG 原因码与独立写入边界：`DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）和 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）使用 `PLATFORM`、不携带客户端目标，未认证时匿名。`CommitOutcomeUnknown` 与 `PostCommitError` 不补写失败、不重试。
 
 ### C08 首报及设备故障异常审计
 

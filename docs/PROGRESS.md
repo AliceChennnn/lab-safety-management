@@ -4,6 +4,37 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-15 M2.B11 QUAL 首次取得 workflow · B04/P04 QUAL 审计子批（B，TESTED）
+
+基线 `origin/main` = `1c7b63f`，分支 `feature/qualification-workflows`。PR #30（`feature/audit-org-leave-events`，CONFLICTING）与 PR #31（`feature/equipment-pages`，B08，CLEAN）均未合入，故 B08 页面改动不进入本分支；本分支只含 QUAL 首次取得相关文件，无页面、无迁移。
+
+**公共依赖核对**：`qualification.services` 四个内部服务齐全并复用；`qualification.selectors`、`audit.services`、`notice.events`/`notice.services`、`common.transactions`、`accounts.permissions`、`org.permissions`/`selectors` 按现状复用。NOTICE 的 `QUALIFICATION_SUBMITTED/APPROVED/REJECTED/GRANTED` 四类事件已存在，事件键格式 `name:id:version:action` 与历史重放契约直接沿用，未重复定义。**AUDIT 侧四个 QUAL 动作原先不存在**，本次补齐（见下）。B07 的 workflow 骨架、公共锁序、保存点与失败处理方式按 QUAL 业务条件改判后复用，未机械照搬：申请入口允许有效 `MEMBER`，提交通知不做申请人排除，直接授予按人工授权处理而非 B07 的“排除申请人”口径。
+
+**实现**：
+
+- `audit/services.py`：新增 `Action.QUALIFICATION_SUBMITTED/APPROVED/REJECTED/GRANTED`，接入 QUAL 字段与快照校验分支。
+- `audit/qualification_contract.py`（新）：白名单。目标分别为 `QUALIFICATION_REQUEST`/`QUALIFICATION`；成功快照只允许 `{"status": ...}`（批准另带 `qualification_id`）；提交接受 `MEMBER`/`LEADER`，审批与授予仅 `LEADER`；拒绝与已确认失败限定 `PLATFORM`、无客户端目标。
+- `workflows/qualification.py`（新）：`submit_qualification_request`/`approve_qualification_request`/`reject_qualification_request`/`grant_qualification`。锁序 `SystemWriteLock` → 计划内 `User`（升序，提交含全部应通知负责人）→ Session → Lab → 成员关系 → 申请单 → 类别；锁后采样并重验 Session、账号类型、当前成员关系与负责人身份；业务变更、成功审计、必要通知、合法 Session 续期同一保存点；受理后不追加 `User` 锁，接收人必须在锁计划内。批准只写一个成功事件（不再重复 `QUALIFICATION_GRANTED`）。
+- `docs/interfaces.md`：补 §5“QUAL 首次取得 workflow（B11）”与 §8“QUAL 首次取得审计（B04/P04、B11）”。
+- 未改 `notice/*`，未新增迁移（`makemigrations --check` 无变化）。
+
+**测试（独立 MySQL 8.0.46 / InnoDB，临时实例，未触碰开发库）**：
+
+| 运行 | 范围 | 结果 |
+| --- | --- | --- |
+| QUAL 专项 | `audit.test_qualification_contract` + `workflows.test_qualification_mysql`（28 真实 workflow + 5 契约） | 33/33 通过，87.2s |
+| 相邻回归 | `audit`、`qualification`、`workflows.test_equipment_mysql`、`workflows.test_notice_mysql` | 94/94 通过，76.7s |
+| 轻量单测 | `common.test_context`、`audit.tests`、`org.test_permissions`、`accounts.test_inputs` | 48/48 通过，0.05s（不访问数据库） |
+
+覆盖场景：正常申请/批准/驳回/直接授予；单负责人例外（正式与有效负责人数分别判定，含“正式 2 人但有效 1 人”仍拒绝自授）；待审申请强制人工交叉审批；普通成员越权、跨实验室、伪造受益关系/类别/角色/审批结论；培训版本变化、期限无效（含永久与临时、日期类型）、重复取得；旧成员关系与重新加入后的历史申请；并发审批（双连接仅一授予）；Session 撤权与等锁期间负责人降级；成功审计写入失败、必要通知写入失败的整体回滚（含 Session 续期回滚）；通知接收人集合与真实对象绑定；重复通知/事件键冲突/历史重放保留已读；`CommitOutcomeUnknown` 与 `PostCommitError` 不重放不补写；审计白名单不含培训证明确认、培训人、培训日期、驳回理由与期限。
+
+**遗留与联调**：
+
+- NOTICE 未对 QUAL 目标做服务端绑定校验（ORG/EQUIP 有），本轮由 workflow 在锁内复核申请单/资格与受益人，未改 `notice/*`；建议 A 在 QUAL 目标上补同类校验，随后可去掉 workflow 侧的冗余复核。
+- B12 页面、M3 撤销/重新授予/续期/到期物化/策略失效与跨模块联动不在本批。
+- 与 PR #30/#31 在 `docs/PLAN.md`、`docs/PROGRESS.md` 上预计文本冲突，按先合者为准的顺序处理。
+- 本批未新增迁移，未改配置、未改页面。
+
 ## 2026-12-14 M3.A02 整改前记录 · 第一阶段（A，IN_PROGRESS）
 
 - 基于 `origin/main fc05de5`，分支 `feature/leave-services`。UC-22/23，BR-LEAVE-01～15、24～29、35～39，SEC-REQ-03～05/07/08/10/11/15/17/20/21/24 为关联范围，未完成整体安全验收。M2.P09 状态不变。
