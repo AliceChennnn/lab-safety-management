@@ -67,7 +67,18 @@
 
 1. **B12 P2-01：退出重入后的旧申请授权。** #37 整改将申请详情授权绑定到 `beneficiary_membership_id` 与当前有效 `LabMembership.pk`；退出后重新加入生成新成员关系，不恢复旧申请访问。负责人保留当前审批职责范围内的历史只读访问；降权后按受益人和当前职责收敛。
 2. **#41 评审口径：C 业务动作认证/权限原因码重复记录风险。** 最终白名单移除 `AUTH_REQUIRED`、`PERMISSION_DENIED`；认证、会话和功能权限统一走 `PROTECTED_ACCESS`。`USAGE_STARTED` 尚未生成 `UsageRecord` 时禁止用预约 ID 替代目标。
-3. **NOTICE 目标授权分离。** #32、#40 均在目标解析侧重新校验当前成员、负责人、受益关系和对象状态；无权限、退出重入、降权、归档或对象缺失时隐藏链接，但保留通知正文和已读状态。
+3. **NOTICE 目标授权分离。** #32 与 #40 都只在通知详情内解析目标，目标页面继续独立授权；但两者绑定对象不同，不能把 QUAL 的原成员关系规则泛化到 EQUIP。
+
+#### NOTICE 目标契约核对（`notice/targets.py`）
+
+| 模块 | PR | 事件与账号 | 目标及授权规则 |
+| --- | --- | --- | --- |
+| EQUIP | #32 | `EQUIPMENT_POLICY_SUBMITTED`、`APPROVED`、`REJECTED`、`INVALIDATED` | 四类事件均先要求当前账号仍是该 lab 的有效负责人，并通过 `get_policy_request_in_lab` 确认申请属于 URL 中的 lab。`SUBMITTED` 只给“非申请人的当前负责人”显示审批详情链接，申请人本人的提交通知不生成目标；`APPROVED/REJECTED/INVALIDATED` 只给申请人账号（`requested_by_id`）且当前仍为负责人时显示申请详情。这里按**申请人账号和当前负责人职责**判断，不使用 QUAL 的 `beneficiary_membership_id`，也不存在退出重入后按原受益成员关系恢复 EQUIP 链接的契约。 |
+| QUAL | #40 | `QUALIFICATION_SUBMITTED` | 当前有效负责人可进入资格申请详情；负责人兼申请人可查看自己的申请通知，但页面和 workflow 仍禁止非法自批，“可查看”不等于“可审批自己的申请”。 |
+| QUAL | #40 | `QUALIFICATION_APPROVED`、`QUALIFICATION_REJECTED` | 除 lab 与申请存在性外，还要求当前成员关系、申请单 `beneficiary_membership_id`、`requested_by_id` 和受益用户一致；退出后重新加入会生成新的成员关系，旧申请通知不恢复目标链接。 |
+| QUAL | #40 | `QUALIFICATION_GRANTED` | 不跳申请详情，而是通过 `get_own_current_qualification_detail` 解析为本人当前资格详情；资格失效、过期未物化或当前关系不匹配时隐藏链接。 |
+
+无权限、对象跨 lab、降权、成员关系不匹配、资格失效或对象缺失时隐藏目标链接，但通知正文和已读状态仍保留。
 
 ### 非阻塞或外部遗留
 
@@ -85,47 +96,58 @@
 
 ### 5.1 启动独立环境
 
-在仓库根目录使用独立 MySQL 测试/开发库，不连接课程开发库或他人数据库。若本机仍保留此前临时实例脚本，可在同一 PowerShell 终端加载；否则替换为自己的独立库账号。
+在仓库根目录使用独立 MySQL 开发库，不连接课程开发库（本机 3306）或他人数据库。2026-12-15 准备时，此前的临时实例脚本 `%TEMP%\pr30-mysql\env.ps1` 仍存在，3400 端口可连接；已对该脚本指向的独立空库执行 `migrate`，并创建下表中的 B13 测试账号。若该实例已清理，先按 README 启动自己的 MySQL 8.0 实例并替换库名、账号和端口。
+
+在新的 PowerShell 终端执行：
 
 ```powershell
 cd C:\Users\admin\Documents\Codex\2026-12-11\https-github-com-alicechennnn-lab-safety\work\lab-safety-management
 
-# 可选：仅当该临时实例和脚本仍存在时使用
+# 仅当 %TEMP%\pr30-mysql\env.ps1 仍存在时使用；它只设置独立 MySQL 连接变量
 . "$env:TEMP\pr30-mysql\env.ps1"
 
-# 若不使用临时脚本，按 README 设置独立库环境变量：
-# $env:DJANGO_SECRET_KEY = "本机稳定随机串"
-# $env:DJANGO_DEBUG = "1"
-# $env:DJANGO_ALLOWED_HOSTS = "localhost,127.0.0.1"
-# $env:MYSQL_DATABASE = "lab_safety_b13"
-# $env:MYSQL_USER = "lab_safety_b13_user"
-# $env:MYSQL_PASSWORD = "独立库密码"
-# $env:MYSQL_HOST = "127.0.0.1"
-# $env:MYSQL_PORT = "3306"
+# 本机人工走查还需要 DEBUG/ALLOWED_HOSTS/SECRET_KEY；不要用于生产
+$env:DJANGO_DEBUG = "1"
+$env:DJANGO_ALLOWED_HOSTS = "127.0.0.1,localhost"
+$env:DJANGO_SECRET_KEY = "本机稳定随机串"
 
 .\.venv\Scripts\python.exe manage.py migrate
 .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
 ```
 
-浏览器访问 `http://127.0.0.1:8000/login/`。建议使用独立浏览器配置文件，避免旧 Session 干扰；每轮换角色后使用 `/logout/` 或清除站点 Cookie。
+若使用其他独立库，将 `%TEMP%\pr30-mysql\env.ps1` 替换为自己的 `MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_HOST`、`MYSQL_PORT`。B 本机另准备了 `%TEMP%\b13-browser-env.ps1`，可在同一终端执行 `. "$env:TEMP\b13-browser-env.ps1"` 后直接启动；该辅助脚本不包含数据库密码。
+
+浏览器访问 `http://127.0.0.1:8000/login/`，平台管理员入口为 `http://127.0.0.1:8000/platform/login/`。建议使用独立浏览器配置文件，避免旧 Session 干扰；每轮换角色后使用 `/logout/` 或清除站点 Cookie。
+
+> 测试账号 `b13_admin`、`b13_l1`、`b13_l2`、`b13_m1`、`b13_x1` 已在独立库创建；初始密码通过本地终端单独交接，不写入 Git 文档或 PR。若需重置，可在加载环境变量后用 Django shell 调用 `User.objects.get(username=...).set_password(...)`。
 
 ### 5.2 账号与数据准备
 
 | 账号 | 角色 | 用途 |
 | --- | --- | --- |
-| `b13_l1` | 实验室 L1 负责人 | 创建设备类别、设备、资格类别，审批申请，直接授予 |
-| `b13_l2` | 同实验室 L2 负责人（如有双负责人路径） | 交叉审批、驳回、通知接收人核对 |
+| `b13_admin` | 平台管理员 ADMIN | 审批实验室创建申请；不参与实验室内部设备/资格审批 |
+| `b13_l1` | 实验室 L1 负责人/创建申请人 | 创建实验室、设备类别、设备、资格类别，审批申请，直接授予 |
+| `b13_l2` | 同实验室 L2 负责人（建议准备） | 交叉审批、驳回、接收待审批 EQUIP/QUAL 通知并核对目标链接 |
 | `b13_m1` | 普通成员 | 设备浏览、资格申请、本人历史、越权入口检查 |
 | `b13_x1` | 另一实验室负责人 | 跨实验室对象隔离检查 |
 | `b13_r1` | 可退出/重新加入成员（可选） | 旧申请访问边界；复杂成员关系状态可引用 #37 MySQL 证据，不强制手工构造 |
 
-基础数据可直接通过页面创建：L1 注册并创建实验室；M1/L2 注册后提交加入申请，L1 审批。准备至少：
+平台管理员不能通过业务注册页伪造。先在已迁移的独立数据库终端交互创建（密码不写入命令历史）：
 
-1. 一个免资格设备类别和一个要求资格的设备类别；
-2. 每个类别下至少一台设备；
-3. 一条 PENDING、一条 APPROVED、一条 REJECTED 设备策略/资格申请；
-4. M1 的当前资格、资格历史和首次申请记录；
-5. 对应 NOTICE 消息各一条，用于核对目标链接。
+```powershell
+.\.venv\Scripts\python.exe manage.py create_platform_admin b13_admin
+```
+
+然后按以下顺序准备实验室和成员：
+
+1. 用 `b13_l1` 在业务登录页 `/login/` 注册并登录，打开 `/me/lab-creation-requests/new/`，填写“实验室名称”和可选简介后提交，截图 `ORG-01-creation-submitted.png`。
+2. 退出或换独立浏览器配置，用 `b13_admin` 从平台入口 `/platform/login/` 登录，打开 `/platform/lab-creation-requests/`；列表应出现刚才的 PENDING 申请和待办数量，截图 `ORG-02-admin-review-list.png`。
+3. 进入 `/platform/lab-creation-requests/<request_id>/`，核对申请名称、简介、申请人和状态；点击批准。批准后页面停留在详情并显示已批准，截图 `ORG-03-admin-approved.png`。若要验证驳回表单，可另建一个实验室申请，在管理员详情页填写驳回原因后提交，并由申请人在 `/me/lab-creation-requests/` 查看结果。
+4. 批准后，`b13_l1` 重新登录或刷新 `/me/labs/`，进入新实验室；从浏览器地址记录真实 `<lab_id>`。
+5. `b13_l2`、`b13_m1` 分别在 `/register/` 注册，打开实验室发现/加入入口提交加入申请；`b13_l1` 在 `/labs/<lab_id>/join-requests/` 和详情页批准。若需要双负责人交叉审批，按当前 ORG 页面提供的负责人任免能力将 `b13_l2` 设为负责人；若页面未提供任免操作，不手工改数据库，E08 的双负责人路径改为引用已有 MySQL workflow 证据，并在记录表注明“当前页面无该准备入口”。
+6. `b13_x1` 可重复上述“业务申请—平台批准”流程创建第二个实验室。
+
+基础业务数据通过 B08/B12 页面创建：至少准备一个免资格设备类别、一个要求资格的设备类别、每类一台设备、设备策略申请的不同状态，以及 M1 的资格申请/当前资格/历史记录和对应通知。
 
 `<lab_id>` 使用页面 URL 中实际实验室 ID，不猜测数据库 ID。
 
@@ -135,14 +157,15 @@ cd C:\Users\admin\Documents\Codex\2026-12-11\https-github-com-alicechennnn-lab-s
 | --- | --- | --- | --- | --- | --- |
 | E01 | 全部 | `/`、侧栏、`/labs/<lab_id>/equipment/devices/` | 登录后进入设备列表 | 导航、当前实验室、用户和退出入口可见；中文无乱码，表格不横向截断关键操作 | 列表整页 |
 | E02 | M1 | 类别列表、设备列表、详情 | 打开类别和设备详情；尝试分页/空筛选（如有） | 只显示本实验室数据；空状态或分页样式正常，无堆栈/SQL/敏感字段 | 详情页 |
-| E03 | M1 | 负责人新增/编辑/审批 URL | 直接访问 `categories/new/`、`devices/new/`、`requests/`、审批按钮 URL | 不显示负责人操作；服务端返回 403/404，不能通过手工 POST 提权 | 拒绝页或无按钮页面 |
+| E03 | M1 | 负责人新增/编辑/审批 URL | 直接访问 `categories/new/`、`categories/<category_id>/equipment/new/`、`requests/`、审批按钮 URL | 不显示负责人操作；服务端返回 403/404，不能通过手工 POST 提权 | 拒绝页或无按钮页面 |
 | E04 | X1 | L1 实验室设备 URL | 替换为 L1 的 `<lab_id>` 和对象 ID | 跨实验室不可见，具体对象按 404/无权限处理，不泄露名称、位置或申请原因 | 拒绝结果 |
 | E05 | L1 | `categories/new/` | 空提交、非法名称/重复名称 | 停留在表单并显示可读字段错误；不创建脏数据；错误样式不错位 | 错误表单 |
-| E06 | L1 | `devices/new/`、设备编辑页 | 填写合法数据；再测试重复资产编号/非法字段 | 合法提交后跳转详情并显示成功反馈；非法输入保留已填内容并提示 | 成功详情、错误反馈 |
+| E06 | L1 | `categories/<category_id>/equipment/new/`、`devices/<equipment_id>/edit/` | 从类别详情进入设备新增；填写合法数据，再测试重复资产编号/非法字段 | 合法提交后跳转设备详情并显示成功反馈；非法输入保留已填内容并提示；不存在独立的 `devices/new/` 路由 | 成功详情、错误反馈 |
 | E07 | L1 | 免资格/需资格类别特殊审批申请 | 提交特殊审批申请并打开申请详情 | 申请进入正确状态，字段和原因展示符合白名单；不展示无关内部 ID/凭证 | 申请详情 |
 | E08 | L2/L1 | `requests/`、`requests/<id>/` | 交叉批准、驳回；驳回原因按表单要求填写/留空 | 状态更新、列表刷新、操作反馈和通知跳转正确；非法自批被服务端拒绝 | 审批前后 |
 | E09 | L1 | 单负责人例外路径 | 在仅一名有效负责人且规则允许的类别上走例外审批/创建 | 仅在 B07 规则允许时成功；不允许的自批仍被拒绝。复杂并发可引用 B07 MySQL 证据 | 结果提示 |
-| E10 | L1/M1 | `/me/notifications/` | 点击 EQUIPMENT_POLICY 相关通知 | 有权限时进入对应申请/设备详情；失权或对象不可见时链接隐藏，通知正文和已读状态仍保留 | 通知中心、落地页 |
+| E10a | L2（非申请人的当前负责人） | `/me/notifications/`，事件为 `EQUIPMENT_POLICY_SUBMITTED` | L1 提交特殊审批申请后，L2 打开通知中心并点击该通知目标 | 跳转至 `/labs/<lab_id>/equipment/requests/<request_id>/` 策略申请详情，而不是设备详情；页面可执行其权限内审批操作。申请人 L1 自己的提交通知按 #32 契约不生成该审批目标 | 通知中心、申请详情落地页 |
+| E10b | L1（申请结果通知） | `/me/notifications/`，事件为 `EQUIPMENT_POLICY_APPROVED/REJECTED/INVALIDATED` | L2 审批后，L1 点击结果通知 | L1 当前仍为负责人且为 `requested_by_id` 时跳转同一策略申请详情；若 L1 已降权则目标隐藏，通知正文和已读状态保留 | 结果通知、隐藏链接对比 |
 | E11 | 降权账号 | 负责人页面和通知链接 | L1 被降为成员后刷新、直接输入旧 URL、点击旧通知 | 负责人入口消失，直接访问被拒绝；不残留可提交表单 | 降权后页面 |
 
 ### 5.4 B12 QUAL 走查项
@@ -180,3 +203,25 @@ cd C:\Users\admin\Documents\Codex\2026-12-11\https-github-com-alicechennnn-lab-s
 - **待 P09**：全组统一集成提交、完整业务链、跨模块安全回归和 A 最后一批 C 线通知目标链接。
 
 因此当前不满足“B08/B12 人工检查完成”这一 B13 正式 TESTED 条件。本文档可先作为 B13 证据归档 PR/Draft 交付；待 B 回填人工证据且无新增阻塞缺陷、C13 共同基线证据归档后，再将 B13 改为 `TESTED` 并提交最终收尾 PR。
+
+## 7. PR #43 评审整改与后续核对
+
+### 2026-12-15 A 的四项 P3 文档建议
+
+已按 `2be0435` 对应代码完成以下文档修正，未修改业务实现：
+
+1. 在第 4 节拆分 EQUIP（#32）与 QUAL（#40）NOTICE 授权契约；EQUIP 按当前负责人职责和申请人账号判断，不套用 QUAL 的 `beneficiary_membership_id` 原成员关系绑定。
+2. E03、E06 的设备新增地址修正为 `/labs/<lab_id>/equipment/categories/<category_id>/equipment/new/`，与 `equipment/urls.py` 一致；不存在独立的 `devices/new/` 路由。
+3. E10 拆分为负责人审批通知和申请人结果通知：`EQUIPMENT_POLICY_SUBMITTED` 使用非申请人的当前负责人 `b13_l2` 检查，目标为 `equipment:request_detail` 策略申请详情。
+4. 第 5.2 节补充 `create_platform_admin`、`/platform/login/`、`/platform/lab-creation-requests/` 审批实验室创建申请的完整准备步骤。
+
+### C13 最新进展核对
+
+2026-12-15 文档整改时通过 GitHub PR #36 与远端 `origin/main` 核对：PR #36 仍为 Draft、未合并，远端 HEAD 仍为 `8fe19dd`；`origin/main` 新增的 `f3e193b` 为 PR #42（M3 请假 workflow/页面），不是 C13/#36 合并。因此 C 在同步含 #41 的共同基线后，对独立拒绝/失败审计实际落库、事务回执和回滚的正式 C13 证据仍待发布；本文不把 C 分支阶段性 30/30、34/34、5/5 或此前 18/18、201/201 写成最终共同基线结果。
+
+### 本地人工验收环境准备记录
+
+- 已确认 `.venv` Python、`%TEMP%\pr30-mysql\env.ps1` 和独立 MySQL 3400 端口可用；本机 3306 开发库未用于本次迁移。
+- 已在该独立库执行 `migrate`，Django `check` 与迁移一致性检查通过。
+- 已通过项目服务创建 `b13_admin`、`b13_l1`、`b13_l2`、`b13_m1`、`b13_x1` 五个本地测试账号；密码不写入仓库。
+- 本地调试服务器启动后，`/login/` 与 `/platform/login/` 均返回 200。该记录只证明环境可启动，不代表 B08/B12 人工业务走查已完成。
