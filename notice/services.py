@@ -2,7 +2,7 @@ import re
 from collections.abc import Iterable
 from datetime import datetime
 
-from django.db.models import F
+from django.db.models import F, Q
 from django.utils import timezone
 
 from accounts.models import User
@@ -11,9 +11,12 @@ from common.enums import Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound
 from common.transactions import business_savepoint
 from equipment.models import EquipmentPolicyRequest
+from fault.models import FaultReport
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
 from org.permissions import require_lab_leader, require_lab_member
 from qualification.models import Qualification, QualificationRequest
+from reservation.models import Reservation
+from usage.models import UsageAnomaly
 
 from .events import EVENTS, Event, RecipientKind
 from .models import Notification
@@ -34,6 +37,20 @@ _QUAL_REQUEST_STATES = {
     "QUALIFICATION_SUBMITTED": QualificationRequest.Status.PENDING,
     "QUALIFICATION_APPROVED": QualificationRequest.Status.APPROVED,
     "QUALIFICATION_REJECTED": QualificationRequest.Status.REJECTED,
+}
+
+
+_RESERVATION_EVENTS = {
+    "MANUAL_RESERVATION_SUBMITTED": (Reservation.Status.PENDING, "submitted"),
+    "MANUAL_RESERVATION_APPROVED": (Reservation.Status.APPROVED, "approved"),
+    "MANUAL_RESERVATION_REJECTED": (Reservation.Status.REJECTED, "rejected"),
+    "RESERVATION_CANCELLED": (Reservation.Status.CANCELLED, "cancelled"),
+    "RESERVATION_EXPIRED": (Reservation.Status.EXPIRED, "expired"),
+}
+_ANOMALY_EVENTS = {"USAGE_ANOMALY_USER", "USAGE_ANOMALY_LEADER"}
+_ANOMALY_TYPES = {
+    "equipment_fault": UsageAnomaly.Type.EQUIPMENT_FAULT,
+    "overdue": UsageAnomaly.Type.OVERDUE,
 }
 
 
@@ -111,6 +128,20 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         version = 1 if action in ("submitted", "granted") else 2
         if event_key != f"{target_type.lower()}:{target_id}:{version}:{action}":
             raise NotificationContractError("Qualification key does not match event and target.")
+    if event_type in _RESERVATION_EVENTS:
+        _, purpose = _RESERVATION_EVENTS[event_type]
+        if event_key != f"reservation:{target_id}:1:{purpose}":
+            raise NotificationContractError("Reservation key does not match event and target.")
+    elif event_type == "FAULT_SUSPECTED":
+        if event_key != f"fault_report:{target_id}:1:reported":
+            raise NotificationContractError("Fault report key does not match target.")
+    elif event_type in _ANOMALY_EVENTS:
+        entity, anomaly_id, version, purpose = event_key.split(":")
+        if (
+            entity != "usage_anomaly" or not _is_id(int(anomaly_id))
+            or version != "1" or purpose not in _ANOMALY_TYPES
+        ):
+            raise NotificationContractError("Invalid usage anomaly key.")
     if not (0 < len(event.title) <= 100 and 0 < len(event.content) <= 2000):
         raise NotificationContractError("Notification template exceeds field limits.")
     return event, {
@@ -139,26 +170,67 @@ def _validate_org_target(event, lab_id, target_id):
     return request.applicant_id
 
 
-def _validate_new_recipients(ids, event, fields):
+def _reservation_owner(event_type, event_key, lab_id, target_id):
+    reservations = Reservation.objects.filter(
+        membership__lab_id=lab_id, equipment__lab_id=lab_id, equipment__category__lab_id=lab_id,
+    )
+    if event_type in _ANOMALY_EVENTS:
+        # The key identifies the anomaly, while the notification targets its usage.
+        _, anomaly_id, _, purpose = event_key.split(":")
+        reservations = reservations.filter(
+            usagerecord__pk=target_id, usagerecord__usageanomaly__pk=int(anomaly_id),
+            usagerecord__usageanomaly__anomaly_type=_ANOMALY_TYPES[purpose],
+        )
+    else:
+        status, _ = _RESERVATION_EVENTS[event_type]
+        reservations = reservations.filter(pk=target_id, status=status)
+        if event_type.startswith("MANUAL_"):
+            reservations = reservations.filter(approval_method=Reservation.ApprovalMethod.MANUAL)
+    owner_id = reservations.values_list("membership__user_id", flat=True).first()
+    if owner_id is None:
+        raise NotificationContractError("Reservation or anomaly does not match event and scope.")
+    return owner_id
+
+
+def _validate_fault_report(lab_id, target_id):
+    if not FaultReport.objects.filter(
+        Q(usage__isnull=True) | Q(
+            usage__reservation__equipment_id=F("equipment_id"),
+            usage__reservation__membership__lab_id=lab_id,
+        ),
+        pk=target_id, status=FaultReport.Status.REPORTED, reporter__lab_id=lab_id,
+        equipment__lab_id=lab_id, equipment__category__lab_id=lab_id,
+    ).exists():
+        raise NotificationContractError("Fault report does not match event and scope.")
+
+
+def _validate_new_recipients(ids, event, fields, event_key):
     lab_id = fields["lab_id"]
     if lab_id is not None and not Lab.objects.filter(pk=lab_id).exists():
         raise NotificationContractError("Notification laboratory does not exist.")
-    applicant_id = None
-    if event.target_type == "EQUIPMENT_POLICY_REQUEST":
-        applicant_id = EquipmentPolicyRequest.objects.filter(
+    subject_id = None
+    event_type = fields["event_type"]
+    if event_type in _RESERVATION_EVENTS or event_type in _ANOMALY_EVENTS:
+        subject_id = _reservation_owner(event_type, event_key, lab_id, fields["target_id"])
+        if event.recipient_kind is RecipientKind.LAB_LEADER and subject_id in ids:
+            raise NotificationContractError("The owner cannot receive the leader notification.")
+    elif event_type == "FAULT_SUSPECTED":
+        _validate_fault_report(lab_id, fields["target_id"])
+    elif event.target_type == "EQUIPMENT_POLICY_REQUEST":
+        subject_id = EquipmentPolicyRequest.objects.filter(
             pk=fields["target_id"], lab_id=lab_id, status=event.request_status,
         ).values_list("requested_by_id", flat=True).first()
-        if applicant_id is None:
+        if subject_id is None:
             raise NotificationContractError("Equipment policy request does not match scope or state.")
-        if event.recipient_kind is RecipientKind.LAB_LEADER and applicant_id in ids:
+        if event.recipient_kind is RecipientKind.LAB_LEADER and subject_id in ids:
             raise NotificationContractError("The applicant cannot receive a review request.")
     elif fields["event_type"] in _QUAL_REQUEST_STATES:
-        applicant_id = QualificationRequest.objects.filter(
+        subject_id = QualificationRequest.objects.filter(
             pk=fields["target_id"], status=_QUAL_REQUEST_STATES[fields["event_type"]],
             beneficiary_membership__lab_id=lab_id, category__lab_id=lab_id,
             requested_by_id=F("beneficiary_membership__user_id"),
         ).values_list("requested_by_id", flat=True).first()
-        if applicant_id is None:
+        if subject_id is None:
             raise NotificationContractError("Qualification request does not match applicant, scope or state.")
     elif fields["event_type"] == "QUALIFICATION_GRANTED":
         # A later rejoin must not make an earlier membership's grant deliverable.
@@ -169,7 +241,7 @@ def _validate_new_recipients(ids, event, fields):
         ).exists():
             raise NotificationContractError("Qualification does not match beneficiary, scope or state.")
     else:
-        applicant_id = _validate_org_target(event, lab_id, fields["target_id"])
+        subject_id = _validate_org_target(event, lab_id, fields["target_id"])
     users = User.objects.in_bulk(ids)
     if len(users) != len(ids):
         raise NotificationContractError("Notification recipient does not exist.")
@@ -185,8 +257,8 @@ def _validate_new_recipients(ids, event, fields):
                 require_lab_leader(user.pk, lab_id)
             elif event.recipient_kind is RecipientKind.LAB_MEMBER:
                 require_lab_member(user.pk, lab_id)
-            elif applicant_id is not None and user.pk != applicant_id:
-                raise NotificationContractError("Notification recipient is not the applicant.")
+            elif subject_id is not None and user.pk != subject_id:
+                raise NotificationContractError("Notification recipient is not the event subject.")
         except (AccessDenied, ResourceNotFound):
             raise NotificationContractError("Recipient lacks the required local role.") from None
 
@@ -229,7 +301,7 @@ def create_notifications(
             _require_same_event(row, event_key, fields)
         pending_ids = [user_id for user_id in ids if user_id not in existing]
         if pending_ids:
-            _validate_new_recipients(pending_ids, event, fields)
+            _validate_new_recipients(pending_ids, event, fields, event_key)
         for user_id in pending_ids:
             row, created = Notification.objects.get_or_create(
                 recipient_id=user_id, event_key=event_key,
