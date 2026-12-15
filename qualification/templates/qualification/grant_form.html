@@ -1,0 +1,14 @@
+{% extends "workspace.html" %}
+{% block title %}直接授予资格{% endblock %}
+{% block content %}
+<h1>{{ lab.name }} · 首次直接授予资格</h1>
+<p>仅用于首次取得；待审申请不能走此路径。单负责人实验室中向本人授予时，仍须完成培训确认并接受审计。</p>
+<form method="post" class="card">
+    {% csrf_token %}
+    {% include "components/form_fields.html" %}
+    <div class="form-actions">
+        <button class="button" type="submit">授予资格</button>
+        <a class="button button--secondary" href="{% url 'qualification:request_list' lab.id %}">返回审批列表</a>
+    </div>
+</form>
+{% endblock %}

@@ -336,6 +336,39 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 - 待审申请一律走人工交叉审批，单负责人例外只适用于直接授予，不得用于已有待审申请。旧成员关系下的历史申请在其关系结束后不能批准，重新加入后新申请绑定新成员关系，历史记录保留。
 - 合法 Session 续期与业务变更同保存点，业务、审计或通知任一写入失败都会连同续期一并回滚。预期拒绝、已确认回滚、提交结果未知和提交后异常沿用第 2 节：前两者独立写 `DENIED`/`FAILED`，后两者不补写、不重放。
 
+### QUAL 页面路由与 NOTICE 目标交接（B12，2026-12-15）
+
+B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualification`，页面层不重算事务、审批、审计、通知或 Session 续期。路由由 `qualification.urls` 提供（`app_name="qualification"`），并在 `config/urls.py` 以空前缀挂载。
+
+| URL name | 方法与路径 | 访问主体 |
+| --- | --- | --- |
+| `qualification:mine` | GET `/labs/<lab_id>/my-qualifications/` | 当前有效成员；仅本人当前有效资格摘要 |
+| `qualification:my_detail` | GET `/labs/<lab_id>/my-qualifications/<qualification_id>/` | 同一当前成员关系且资格仍在当前有效集合；含本人培训人、日期、证明 |
+| `qualification:my_history` | GET `/me/history/qualifications/` | 已登录 BUSINESS 账号；直接使用 `list_own_qualification_history`，仅跨实验室摘要，无证明/培训人字段、无详情链接 |
+| `qualification:request_create` | GET/POST `/labs/<lab_id>/qualification-requests/new/` | 当前有效成员，仅为本人提交；POST 走 B11 `submit_qualification_request` |
+| `qualification:request_list` | GET `/labs/<lab_id>/qualification-requests/` | 当前有效负责人；按实验室列出申请 |
+| `qualification:request_detail` | GET `/labs/<lab_id>/qualification-requests/<request_id>/` | 该实验室负责人**或**申请人本人；其他成员 404 |
+| `qualification:request_approve` | POST `.../<request_id>/approve/` | 负责人；B11 强制非受益人交叉审批 |
+| `qualification:request_reject` | POST `.../<request_id>/reject/` | 负责人；原因表单校验后由 B11 校验状态与职责分离 |
+| `qualification:grant` | GET/POST `/labs/<lab_id>/qualifications/grant/` | 负责人；受益人/类别选项由服务端按当前实验室有效成员和需资格类别生成，单负责人自授例外由 B11 判定 |
+
+- 表单（`qualification.forms`）使用 `StrictForm` 拒绝额外字段；类别、受益成员均为服务端选项的 `TypedChoiceField`，伪造外实验室 ID 在表单层即 400，B11 锁内仍再次绑定真实对象。GET/HEAD 只读，POST 经 CSRF 与公共 `protected_page` 事务/异常映射；页面不自行写拒绝审计。
+- 培训证明（`training_evidence`）与培训人仅出现在：申请人本人的申请详情、负责人审批详情、受益人本人当前资格详情。历史页、列表页和跨用户响应均不输出；模板自动转义。
+- 降权为普通成员后负责人路由 403；退出、被移除、实验室归档后 `get_lab_overview`/成员校验不通过，实验室范围页面统一 404；重新加入产生新成员关系，旧申请不挂接新关系，旧申请详情同样不可经实验室路由访问。
+
+**给 A 的 NOTICE 目标绑定（B12 未改 `notice/targets.py`，待 A 在 PR #34 之后接入）：**
+
+| 事件 | `target_type` / `target_id` | 建议 reverse 与参数 | 接收人落地页 |
+| --- | --- | --- | --- |
+| `QUALIFICATION_SUBMITTED` | `QUALIFICATION_REQUEST` / 申请单 ID，`lab_id` 在事件数据 | `qualification:request_detail`，kwargs `lab_id, request_id` | 负责人审批详情；申请人不是审批人时不显示操作表单（B11 仍为最终权威） |
+| `QUALIFICATION_APPROVED` | 同上 | 同上 | 申请人查看结果；批准后页内可转 `qualification:my_detail`（`granted_qualification_id`） |
+| `QUALIFICATION_REJECTED` | 同上 | 同上 | 申请人查看驳回原因 |
+| `QUALIFICATION_GRANTED` | `QUALIFICATION` / 新资格 ID，`lab_id` 在事件数据 | `qualification:my_detail`，kwargs `lab_id, qualification_id` | 受益人本人当前资格详情；B12 无负责人资格管理详情（留 M3） |
+
+- 目标解析必须复用现有隐藏链接契约：接收人已退出/被移除、实验室归档、资格失效或对象跨实验室时，reverse 前的选择器/权限校验抛 `ResourceNotFound`/`AccessDenied`，`notice.targets` 返回 `None`，不新增通知直达权限。
+- `QUALIFICATION_REQUEST` 不提供申请人历史申请列表页（B12 范围外）；成员关系结束后的审批类通知没有合法页面入口，按隐藏链接处理，不为此恢复旧成员访问。
+- 本人历史资格通知（若 M3 产生）只有 `qualification:my_history` 摘要页，不支持定位到已离开实验室的单条详情。
+
 ## 6 leave / notice（A）
 
 | 函数候选 | 返回 | 约束 |

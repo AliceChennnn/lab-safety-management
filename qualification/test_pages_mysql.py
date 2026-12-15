@@ -1,0 +1,223 @@
+from datetime import timedelta
+from uuid import uuid4
+
+from django.conf import settings
+from django.test import Client
+from django.utils import timezone
+
+from accounts.models import User
+from qualification.models import Qualification, QualificationRequest
+from notice.models import Notification
+from org.models import Lab, LabMembership
+from equipment.models import EquipmentCategory
+from tests.mysql import BusinessMySQLTestCase
+
+
+class QualificationPagesMySQLTests(BusinessMySQLTestCase):
+    def setUp(self):
+        super().setUp()
+        self.owner, self.owner_client = self.login("owner")
+        self.other, self.other_client = self.login("other")
+        self.member, self.member_client = self.login("member")
+        self.member2, self.member2_client = self.login("member2")
+        self.outside, self.outside_client = self.login("outside")
+        self.lab = Lab.objects.create(name="光学实验室", created_by=self.owner)
+        for user, role in (
+            (self.owner, "LEADER"), (self.other, "LEADER"),
+            (self.member, "MEMBER"), (self.member2, "MEMBER"),
+        ):
+            LabMembership.objects.create(lab=self.lab, user=user, role=role)
+        self.category = EquipmentCategory.objects.create(
+            lab=self.lab, name="激光设备", requires_qualification=True,
+        )
+        self.root = f"/labs/{self.lab.pk}/"
+        self.training_date = (timezone.localdate() - timedelta(days=1)).isoformat()
+
+    def login(self, name):
+        secret = uuid4().hex
+        user = User.objects.create_user(username=name, password=secret)
+        client = Client(enforce_csrf_checks=True)
+        client.get("/login/")
+        response = self.post(client, "/login/", username=name, password=secret)
+        self.assertEqual(response.status_code, 302)
+        return user, client
+
+    def post(self, client, url, **data):
+        data["csrfmiddlewaretoken"] = client.cookies[settings.CSRF_COOKIE_NAME].value
+        return client.post(url, data)
+
+    def apply_data(self, **overrides):
+        return {
+            "category_id": str(self.category.pk),
+            "trainer": "王老师",
+            "training_date": self.training_date,
+            "training_evidence": "线下签到与操作确认 <script>x</script>",
+        } | overrides
+
+    def submit_request(self, client=None, user=None, **overrides):
+        client = client or self.member_client
+        response = self.post(client, self.root + "qualification-requests/new/",
+                             **self.apply_data(**overrides))
+        return response
+
+    def test_member_apply_detail_escape_and_leader_approve(self):
+        self.assertEqual(self.member_client.get(self.root + "my-qualifications/").status_code, 200)
+        response = self.submit_request()
+        self.assertEqual(response.status_code, 302)
+        request = QualificationRequest.objects.get()
+        detail_url = response.url
+        self.assertEqual(detail_url, self.root + f"qualification-requests/{request.pk}/")
+
+        own = self.member_client.get(detail_url)
+        self.assertContains(own, "待审核")
+        self.assertContains(own, "&lt;script&gt;x&lt;/script&gt;")
+        self.assertNotContains(own, "<script>x</script>")
+
+        listing = self.other_client.get(self.root + "qualification-requests/")
+        self.assertContains(listing, self.member.username)
+
+        approved = self.post(self.other_client, detail_url + "approve/")
+        self.assertEqual(approved.status_code, 302)
+        request.refresh_from_db()
+        self.assertEqual(request.status, QualificationRequest.Status.APPROVED)
+        qualification = Qualification.objects.get()
+        self.assertEqual((qualification.status, qualification.granted_by_id),
+                         ("ACTIVE", self.other.pk))
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member, event_type="QUALIFICATION_APPROVED").exists())
+
+        mine = self.member_client.get(self.root + "my-qualifications/")
+        self.assertContains(mine, "激光设备")
+        detail = self.member_client.get(
+            self.root + f"my-qualifications/{qualification.pk}/")
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "线下签到与操作确认")
+
+    def test_self_approval_blocked_and_member_forbidden(self):
+        response = self.submit_request(self.owner_client)
+        self.assertEqual(response.status_code, 302)
+        request = QualificationRequest.objects.get(requested_by=self.owner)
+        url = self.root + f"qualification-requests/{request.pk}/"
+
+        self.assertEqual(self.post(self.owner_client, url + "approve/").status_code, 403)
+        request.refresh_from_db()
+        self.assertEqual(request.status, "PENDING")
+
+        self.assertEqual(self.member_client.get(self.root + "qualification-requests/").status_code, 403)
+        self.assertEqual(self.post(self.member_client, url + "approve/").status_code, 403)
+
+        self.assertEqual(self.post(self.other_client, url + "approve/").status_code, 302)
+        self.assertEqual(Qualification.objects.filter(membership__user=self.owner).count(), 1)
+
+    def test_applicant_isolation_and_cross_lab_returns_404(self):
+        response = self.submit_request()
+        url = response.url
+        self.assertEqual(self.member2_client.get(url).status_code, 404)
+
+        self.assertEqual(self.outside_client.get(self.root + "my-qualifications/").status_code, 404)
+        self.assertEqual(self.outside_client.get(url).status_code, 404)
+        self.assertEqual(self.post(self.outside_client, url + "approve/").status_code, 404)
+
+        foreign = Lab.objects.create(name="外实验室", created_by=self.outside)
+        LabMembership.objects.create(lab=foreign, user=self.outside, role="LEADER")
+        foreign_category = EquipmentCategory.objects.create(
+            lab=foreign, name="外室类别", requires_qualification=True)
+        before_count = QualificationRequest.objects.count()
+        cross = self.post(self.member_client, self.root + "qualification-requests/new/",
+                          **self.apply_data(category_id=str(foreign_category.pk)))
+        self.assertEqual(cross.status_code, 400)
+        self.assertEqual(QualificationRequest.objects.count(), before_count)
+        self.assertFalse(
+            QualificationRequest.objects.filter(category=foreign_category).exists())
+
+    def test_reject_requires_reason_then_succeeds(self):
+        response = self.submit_request()
+        url = response.url
+        bad = self.post(self.other_client, url + "reject/", review_reason="  ")
+        self.assertEqual(bad.status_code, 400)
+        self.assertEqual(QualificationRequest.objects.get().status, "PENDING")
+
+        rejected = self.post(self.other_client, url + "reject/", review_reason="培训日期存疑")
+        self.assertEqual(rejected.status_code, 302)
+        request = QualificationRequest.objects.get()
+        self.assertEqual((request.status, request.review_reason, request.reviewed_by_id),
+                         ("REJECTED", "培训日期存疑", self.other.pk))
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member, event_type="QUALIFICATION_REJECTED").exists())
+
+    def test_direct_grant_for_other_member_and_single_leader_self_exception(self):
+        grant_url = self.root + "qualifications/grant/"
+        membership = LabMembership.objects.get(user=self.member2, lab=self.lab)
+        response = self.post(self.owner_client, grant_url, **{
+            "beneficiary_membership_id": str(membership.pk),
+            "category_id": str(self.category.pk),
+            "trainer": "李老师", "training_date": self.training_date,
+            "training_evidence": "现场考核通过",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(Qualification.objects.filter(
+            membership=membership, granted_by=self.owner).exists())
+
+        owner_membership = LabMembership.objects.get(user=self.owner, lab=self.lab)
+        self.assertEqual(self.post(self.owner_client, grant_url, **{
+            "beneficiary_membership_id": str(owner_membership.pk),
+            "category_id": str(self.category.pk),
+            "trainer": "李老师", "training_date": self.training_date,
+            "training_evidence": "自授尝试",
+        }).status_code, 403)
+        self.assertEqual(self.member_client.get(grant_url).status_code, 403)
+
+        solo_lab = Lab.objects.create(name="单人实验室", created_by=self.owner)
+        solo_membership = LabMembership.objects.create(
+            lab=solo_lab, user=self.owner, role="LEADER")
+        solo_category = EquipmentCategory.objects.create(
+            lab=solo_lab, name="独立设备", requires_qualification=True)
+        solo_url = f"/labs/{solo_lab.pk}/qualifications/grant/"
+        self.assertEqual(self.owner_client.get(solo_url).status_code, 200)
+        solo_response = self.post(self.owner_client, solo_url, **{
+            "beneficiary_membership_id": str(solo_membership.pk),
+            "category_id": str(solo_category.pk),
+            "trainer": "外部讲师", "training_date": self.training_date,
+            "training_evidence": "唯一负责人例外自授确认",
+        })
+        self.assertEqual(solo_response.status_code, 302)
+        self.assertTrue(Qualification.objects.filter(
+            membership=solo_membership, category=solo_category).exists())
+
+    def test_invalid_training_date_and_extra_fields_do_not_write(self):
+        response = self.submit_request(training_date="2099-01-01")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(QualificationRequest.objects.exists())
+
+        response = self.submit_request(status="APPROVED")
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(QualificationRequest.objects.exists())
+
+    def test_history_is_summary_only(self):
+        response = self.submit_request()
+        self.post(self.other_client, response.url + "approve/")
+        history = self.member_client.get("/me/history/qualifications/")
+        self.assertEqual(history.status_code, 200)
+        self.assertContains(history, "激光设备")
+        self.assertNotContains(history, "线下签到与操作确认")
+        self.assertNotContains(history, "王老师")
+
+    def test_csrf_get_only_anonymous_and_revoked_session(self):
+        response = self.submit_request()
+        url = response.url
+
+        bare = self.member_client.post(
+            self.root + "qualification-requests/new/", self.apply_data())
+        self.assertEqual(bare.status_code, 403)
+        self.assertEqual(self.member_client.get(url + "approve/").status_code, 405)
+
+        anonymous = Client()
+        self.assertRedirects(
+            anonymous.get(self.root + "my-qualifications/"), "/login/",
+            fetch_redirect_response=False)
+
+        User.objects.filter(pk=self.other.pk).update(
+            session_version=self.other.session_version + 1)
+        revoked = self.post(self.other_client, url + "approve/")
+        self.assertRedirects(revoked, "/login/", fetch_redirect_response=False)
+        self.assertEqual(QualificationRequest.objects.get().status, "PENDING")

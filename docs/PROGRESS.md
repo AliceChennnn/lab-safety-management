@@ -1217,3 +1217,14 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - 基于 PR #31 合入后的 main `e47606c`。关联 UC-08/21、BR-ORG-10、BR-NOTICE-12/21/22/24/30、SEC-REQ-05/13/14/15。四类设备策略通知按当前负责人权限、申请所属实验室及实际申请人解析链接，历史状态变化不影响合法导航。B08 详情页独立授权，六类 ORG 链接保留。
 - `python manage.py test notice.test_page_urls -v 1` 14/14 通过，0.213 秒，系统检查通过。
 - 据 A 本地反馈，基于 `e47606c` 的未提交链接增量在现有真实 MySQL 环境执行 `python manage.py test notice.test_notification_pages_mysql equipment.test_pages_mysql -v 1`，20/20 通过（含新增 3 项），87.288 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。未运行全量回归，待人工评审及合入。
+
+### 2026-12-15 M2.B12 QUAL 资格管理页面（本地 TESTED，PR 待提交）
+
+基于最新 `origin/main` `a664df8`（PR #30/#31/#32/#33 已合入），分支 `feature/qualification-pages`。对应 UC-11、BR-QUAL-01～04、BR-ORG-10、SEC-REQ-03/05/07/13/14/15/20/21。PR #34 的 NOTICE 服务端绑定校验未合入，本批不修改 `notice/targets.py`，目标链接交接写入 `docs/interfaces.md` §5。
+
+- 新增本人当前资格列表/详情、账号级有限历史（仅 `list_own_qualification_history` 摘要）、首次申请页，负责人申请列表/详情、批准/驳回表单和首次直接授予页；新增 `qualification.urls`、`forms.py`、`views.py` 与 7 个模板，`config/urls.py` 挂载，公共侧栏增加“我的资格”入口。
+- 四个写入口全部调用 `workflows.qualification`，页面层不重算事务、审批、审计、通知和 Session 续期；受益人/类别/申请单均由服务端选项与 B11 锁内校验绑定，`StrictForm` 拒绝额外字段，培训证明仅申请人本人、审批负责人和资格受益人本人页面可见，历史页不输出。
+- 页面测试 `qualification.test_page_forms qualification.test_pages_mysql`：12/12 通过，28.930 秒（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED），覆盖正常申请/批准/驳回/直接授予、单负责人自授例外、非法自批、成员越权、跨实验室 404、伪造类别/受益人/额外字段、非法培训日期、历史字段边界、CSRF/GET 只读/匿名跳转/Session 撤权。
+- 受共享侧栏与路由挂载影响的定向回归 `equipment.test_pages_mysql notice.test_notification_pages_mysql org.test_lab_pages_mysql`：28/28 通过，52.823 秒。未重复运行 B11 已验收的 workflow/审计专项与全量测试。
+- `manage.py check` 0 问题，`makemigrations --check --dry-run` 无模型变更，`git diff --check` 无空白问题。人工浏览器布局检查尚未执行，记为待办。
+- 遗留：QUALIFICATION_REQUEST/QUALIFICATION 四类事件的 `notice.targets` 解析待 A 在 PR #34 之后按 interfaces §5 交接表接入；成员退出/移除、实验室归档及无历史申请列表期间按隐藏链接处理。B12 不含 M3 撤销、重新授予、续期、到期物化和跨模块失效。

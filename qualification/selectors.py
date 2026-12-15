@@ -6,11 +6,13 @@ from django.utils.timezone import is_aware
 
 from accounts.models import User
 from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
+from equipment.models import EquipmentCategory
 from equipment.selectors import PolicySnapshot, get_equipment_policy
 from org.models import LabMembership
 from org.permissions import require_lab_member
+from org.selectors import _effective_lab_memberships
 
-from .models import Qualification
+from .models import Qualification, QualificationRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,3 +123,92 @@ def list_own_qualification_history(*, user_id: int) -> list[QualificationSummary
         category__lab_id=F("membership__lab_id"),
     )
     return _summaries(qualifications)
+
+
+# M2.B12 page read models. These only project fields the calling page is
+# authorized to show; write authorization and object binding stay in workflows.
+
+_REQUEST_PAGE_FIELDS = (
+    "id", "status", "created_at", "category_id", "category__name",
+    "beneficiary_membership_id", "beneficiary_membership__user_id",
+    "beneficiary_membership__user__username",
+    "requested_by_id", "requested_by__username",
+    "requested_expires_at", "trainer", "training_date", "training_evidence",
+    "expected_training_version", "reviewed_at", "reviewed_by_id", "review_reason",
+    "granted_qualification_id",
+)
+
+
+def list_qualification_requests_in_lab(*, lab_id: int):
+    """Leader review list for one laboratory; caller has verified LEADER scope."""
+    _validate_id(lab_id)
+    return (
+        QualificationRequest.objects.filter(
+            beneficiary_membership__lab_id=lab_id, category__lab_id=lab_id,
+        )
+        .order_by("-created_at", "-pk")
+        .values(*_REQUEST_PAGE_FIELDS)
+    )
+
+
+def get_qualification_request_in_lab(*, lab_id: int, request_id: int) -> dict:
+    """Load one request within a lab; the view decides leader or applicant access."""
+    _validate_id(lab_id)
+    _validate_id(request_id)
+    row = (
+        QualificationRequest.objects.filter(
+            pk=request_id, beneficiary_membership__lab_id=lab_id, category__lab_id=lab_id,
+        )
+        .values(*_REQUEST_PAGE_FIELDS)
+        .first()
+    )
+    if row is None:
+        raise ResourceNotFound()
+    return row
+
+
+def get_own_current_qualification_detail(*, user_id: int, lab_id: int, qualification_id: int,
+                                        now: datetime) -> dict:
+    """Detail of one currently eligible qualification under the caller's membership.
+
+    Past or invalidated rows are not exposed here; the cross-lab personal history
+    stays on the summary-only ``list_own_qualification_history`` boundary.
+    """
+    _validate_id(user_id)
+    _validate_id(lab_id)
+    _validate_id(qualification_id)
+    now = _as_utc(now)
+    membership = require_lab_member(user_id, lab_id)
+    row = (
+        _current_qualifications(membership.pk, now)
+        .filter(pk=qualification_id)
+        .values(
+            "id", "category_name_snapshot", "lab_name_snapshot", "status",
+            "valid_from", "expires_at", "granted_at", "training_version",
+            "trainer", "training_date", "training_evidence",
+        )
+        .first()
+    )
+    if row is None:
+        raise ResourceNotFound()
+    return row
+
+
+def list_grant_members(*, lab_id: int) -> list[dict]:
+    """Effective membership choices for the direct-grant form; leader-only page."""
+    _validate_id(lab_id)
+    return list(
+        _effective_lab_memberships(lab_id)
+        .order_by("user_id")
+        .values("id", "role", "user__username")
+    )
+
+
+def list_grant_categories(*, lab_id: int) -> list[dict]:
+    """Categories that require qualification and can therefore be granted."""
+    _validate_id(lab_id)
+    return list(
+        EquipmentCategory.objects.filter(lab_id=lab_id, requires_qualification=True)
+        .order_by("name", "pk")
+        .values("id", "name", "training_version")
+    )
