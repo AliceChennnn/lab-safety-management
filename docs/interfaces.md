@@ -479,6 +479,49 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 
 直接新增使用 DIRECT（要求资格）或 SOLE_LEADER（免资格唯一负责人），reason 只接收专门的业务理由，最多 500 字，禁止输入凭据或私人正文。人工处理的 before_data 为 `{"status":"PENDING"}`，业务理由、原策略版本、申请人及提议字段通过申请主键关联，日志不复制整单。拒绝/失败使用 PLATFORM 和已核实的基础身份，未认证时匿名，不携带客户端目标。沿用 ORG 原因码及独立写入边界，事务管理错误须有已确认回滚的回执。UNKNOWN 和 PostCommitError 不补写失败或重试。
 
+### ORG 与 LEAVE 生命周期审计（M3 增量，待联调）
+
+调用 `audit.services.record_event` 写入实际发生的成功事件。目标由 workflow 在锁内从真实记录确定，ctx 是锁后构造的 LAB 范围 OperationContext，时间、操作者和角色来自已验证事实。审计服务只校验上下文、目标类型及快照格式，不能替代 workflow 的对象绑定、本人身份、职责分离、跨实验室授权及状态验证。成功写入要求公共业务事务，异常传播并回滚同保存点的业务写入；相同事实未发生变化不得记录成功事件。
+
+| Action | target_type | 成功角色 | before_data → after_data |
+|---|---|---|---|
+| `LAB_LEADER_APPOINTED` | `LAB_MEMBERSHIP` | PLATFORM_ADMIN | `{"role":"MEMBER"}` → `{"role":"LEADER"}` |
+| `LAB_LEADER_REMOVED` | `LAB_MEMBERSHIP` | PLATFORM_ADMIN | `{"role":"LEADER"}` → `{"role":"MEMBER"}` |
+| `LAB_MEMBER_LEFT` | `LAB_MEMBERSHIP` | MEMBER | `{"status":"ACTIVE"}` → `{"status":"ENDED","end_reason":"LEFT"}` |
+| `LAB_MEMBER_REMOVED` | `LAB_MEMBERSHIP` | LEADER | `{"status":"ACTIVE"}` → `{"status":"ENDED","end_reason":"REMOVED"}` |
+| `LAB_DISSOLVED` | `LAB` | PLATFORM_ADMIN | `{"status":"ACTIVE"}` → `{"status":"ARCHIVED"}` |
+
+下列目标均为 `LEAVE_REQUEST` 的真实主键。本人操作的实际角色可以是 MEMBER 或 LEADER。跨实验室的账号禁用及平台调度到期事件，由调用方从实际请假成员关系确定实验室，派生对应 LAB 审计上下文，不能将客户端 lab_id 作为事实。
+
+| Action | 成功角色 | before_data → after_data |
+|---|---|---|
+| `LEAVE_SUBMITTED` | MEMBER / LEADER | None → `{"status":"PENDING","approval_method":"MANUAL"}` |
+| `LEAVE_APPROVED` | LEADER | `{"status":"PENDING"}` → `{"status":"APPROVED","approval_method":"MANUAL"}` |
+| `LEAVE_AUTO_APPROVED` | LEADER | None → `{"status":"APPROVED","approval_method":"SOLE_LEADER"}` |
+| `LEAVE_REJECTED` | LEADER | `{"status":"PENDING"}` → `{"status":"REJECTED"}` |
+| `LEAVE_WITHDRAWN` | MEMBER / LEADER | `{"status":"PENDING"}` → `{"status":"WITHDRAWN"}` |
+| `LEAVE_CANCELLED` | MEMBER / LEADER | `{"status":"APPROVED"}` → `{"status":"CANCELLED","termination_reason":"OWNER_CANCELLED"}` |
+| `LEAVE_CANCELLED` | PLATFORM_ADMIN | `{"status":"PENDING"}` → `{"status":"CANCELLED","termination_reason":"ACCOUNT_DISABLED"}` |
+| `LEAVE_EARLY_ENDED` | MEMBER / LEADER | `{"status":"APPROVED"}` → `{"status":"COMPLETED","termination_reason":"EARLY_END"}` |
+| `LEAVE_EXPIRED` | SYSTEM | `{"status":"PENDING"}` → `{"status":"EXPIRED"}` |
+| `LEAVE_COMPLETED` | SYSTEM | `{"status":"APPROVED"}` → `{"status":"COMPLETED"}` |
+| `LEAVE_TERMINATED` | MEMBER / LEADER / PLATFORM_ADMIN | `{"status":"PENDING"}` 或 `{"status":"APPROVED"}` → `{"status":"TERMINATED","termination_reason":原因码}` |
+
+终止原因与角色严格对应：`MEMBER_EXIT` 对应 MEMBER，`MEMBER_REMOVED` 对应 LEADER，`LAB_DISSOLVED` 对应 PLATFORM_ADMIN。自然到期使用 SYSTEM，禁用撤销待审记录使用实际 PLATFORM_ADMIN。`LEAVE_CANCELLED_BY_DISABLE` 是 A 的通知事件名，审计动作仍为 `LEAVE_CANCELLED`。不记录请假原因、审批理由或其他自由文本。
+
+拒绝及已确认回滚的失败在外层事务结束后调用 `record_denial` 独立尽力写入。允许 DENIED 的 `AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`，以及 FAILED 的 `SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`。匿名和未独立验证范围的失败使用 PLATFORM 且不带目标。记录 MANAGEMENT_ERROR 前须取得回执并确认回滚；UNKNOWN、PostCommitError 不写失败或重试。LEAVE 和 ORG 真实 workflow、SYSTEM 到期和通知组合仍需 A 联调。
+
+### RES 请假取消与自然到期审计（C 已确认，待联调）
+
+| Action | 目标 | 操作者及 reason_code | before_data → after_data |
+|---|---|---|---|
+| `RESERVATION_CANCELLED` | `RESERVATION` | LAB / LEADER，`LEAVE_APPROVED` | `{"status":"PENDING"}` 或 `{"status":"APPROVED"}` → `{"status":"CANCELLED"}` |
+| `RESERVATION_EXPIRED` | `RESERVATION` | LAB / SYSTEM，actor_id=None，reason_code=None | `{"status":"PENDING"}` 或 `{"status":"APPROVED"}` → `{"status":"EXPIRED"}` |
+
+仅接受 SUCCESS 和上述状态快照。目标主键、实验室、实际前后状态和取消原因由触发 workflow 在锁内从真实预约绑定并验证，取消原因须与预约实际 cancel_reason 一致。批准请假人工审批及单负责人免审均记录锁后重验的真实负责人。审计服务不查询业务对象，也不替代身份或目标授权。
+
+触发 workflow 是取消审计和通知的唯一生成层，只按 RES 返回的实际变化 ID 逐条写入，空结果及重复调用不补写。请假导致的取消使用 `RESERVATION_CANCELLED` 通知，绑定真实预约及预约人。独立到期先在用户业务保存点外完成 SYSTEM 审计与 `RESERVATION_EXPIRED` 通知；用户操作被拒绝时须按公共事务约定保留已发生的到期事实。成功审计失败须传播，业务及必要通知同事务提交或回滚。
+
 ### C08 首报及设备故障异常审计
 
 C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `record_event`。调用方在持有公共业务事务和业务保存点时传入已锁内核验的 `OperationContext`，操作者取实际首报账号及其当地 `MEMBER/LEADER` 角色，范围为实际实验室 `LAB`。普通报告、开始登记发现故障及负责人代结束发现故障共用此口径。
