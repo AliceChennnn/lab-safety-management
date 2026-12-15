@@ -500,7 +500,7 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 - `workflows.usage.finish_usage(*, request_ctx, lab_id, usage_id, condition, confirmed_stopped, remark="", reason="", fault_description=None)` 要求确认实际安全停止，代结束由当前当地负责人记录理由。按 30 分钟边界只释放完整剩余预约时段。发现新故障时先调用 `workflows.fault.report_fault_in_transaction`，由服务端绑定实际使用记录，再结束实际占用。
 - 关键写入按公共锁、相关 User 主键升序、Session、实验室及业务行顺序执行。锁后核实身份和范围，独立 SYSTEM 到期在用户保存点前处理。必要审计动作未发布时，对应普通预约或使用写入返回 `ServiceUnavailable`，不产生未审计的成功结果。
 
-#### B 待接入的成功审计动作
+#### 已随 #38 合入的 RES / USAGE 成功审计
 
 目标使用同一 LAB 范围内的实际预约或使用记录，状态与固定枚举取锁内结果。自由文本、账号凭据、请假私人理由和故障描述禁止写入。已合入的 RES 请假取消、到期审计与 C08 审计继续复用。
 

@@ -995,6 +995,26 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 - `python manage.py test --noinput --verbosity 2 reservation usage fault workflows.test_reservation_m2_mysql workflows.test_fault_mysql audit.test_res_leave_mysql org.test_lab_pages_mysql equipment.test_pages_mysql notice.test_notification_pages_mysql` 定向 **122/122** 通过，耗时 18.862 秒，0 失败、错误或跳过。
 - 真实 MySQL 用例覆盖实际占用、互斥时段、独立到期审计和通知随拒绝保留、实际故障首报的停约与异常、必要通知失败时的共同回滚。页面测试覆盖所属范围、CSRF、XSS、预约冲突 409、故障未知结果和负责人代结束的状态查询。延期补齐普通预约与使用成功审计后，需通过真实 Session、页面和正式 AUDIT/NOTICE 跑完整闭环。
 
+### M2.C13 真实 workflow 定向回归与 NOTICE 合成预验
+
+2026-12-15，C 测试提交 `3489d5e`（PR #36），同步 `main` `fe3c7c7`，包含 #35、#37 和 #38。NOTICE 还使用 PR #39 `c0485ae` 临时合成预验。正式 C13 仍为 IN_PROGRESS，待 #39 合入并在共同基线复验。通知目标链接与权限回归由 A 后续交付，P09 单独组织全组集成和全量回归。
+
+- 已合入 #38 的基线运行新增 C13 定向测试 **18/18 通过**，5.267 秒。测试采用真实 Session，覆盖实际资格授予、人工预约到开始和结束的正常链路、两种取消原因与审计脱敏、负责人代结束、SYSTEM 超时去重、双连接竞争同一预约时段或审批、等待 User 锁时撤权、过时培训版本及完整原预约区间资格。模拟实际 AUDIT 或必要 NOTICE 写入失败时，核对业务状态、时段、异常、审计和通知一并回滚。
+- 与 #39 的代码合成后，C、AUDIT、C NOTICE 绑定和相邻页面定向 **201/201 通过**，25.553 秒。两轮均为 0 失败、错误或跳过。macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB，系统检查通过、迁移一致、空库迁移 30/30，测试库已销毁。
+
+```sh
+python manage.py test --noinput --verbosity 2 \
+  workflows.test_reservation_c13_mysql workflows.test_usage_c13_mysql \
+  workflows.test_reservation_c13_parallel_mysql workflows.test_reservation_c13_approval_mysql \
+  workflows.test_c13_session_qualification_mysql
+python manage.py test --noinput --verbosity 2 \
+  audit reservation usage fault workflows.test_reservation_m2_mysql workflows.test_fault_mysql \
+  workflows.test_reservation_c13_mysql workflows.test_usage_c13_mysql \
+  workflows.test_reservation_c13_parallel_mysql workflows.test_reservation_c13_approval_mysql \
+  workflows.test_c13_session_qualification_mysql notice.test_c_notifications_mysql \
+  org.test_lab_pages_mysql equipment.test_pages_mysql notice.test_notification_pages_mysql
+```
+
 ## M2.A6.2 / A7.2 共享事务协调基础
 
 2026-12-12，`feature/org-workflows`，起点 `16a98b2`。共享基础 `TESTED`，两项完整 workflow 均为 `IN_PROGRESS`。关联 UC-03/04、BR-ORG-01～04/11/13、BR-AUTH-02～05/08、SEC-REQ-03～06/17/19/20/21/24。[接口及锁顺序](interfaces.md#a62--a72-共享事务协调基础)
