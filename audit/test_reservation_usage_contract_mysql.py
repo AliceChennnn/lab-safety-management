@@ -234,7 +234,7 @@ class ReservationUsageAuditTests(BusinessMySQLTestCase):
             ("RESERVATION_SUBMITTED", "RESERVATION", Result.DENIED, "RESERVATION_CONFLICT", None),
             ("RESERVATION_APPROVED", "RESERVATION", Result.DENIED, "STATE_CONFLICT", 41),
             ("RESERVATION_REJECTED", "RESERVATION", Result.DENIED, "STATE_CONFLICT", 42),
-            ("RESERVATION_CANCELLED", "RESERVATION", Result.DENIED, "PERMISSION_DENIED", 43),
+            ("RESERVATION_CANCELLED", "RESERVATION", Result.DENIED, "STATE_CONFLICT", 43),
             ("USAGE_STARTED", "USAGE_RECORD", Result.DENIED, "RESERVATION_CONFLICT", None),
             ("USAGE_ENDED", "USAGE_RECORD", Result.DENIED, "STATE_CONFLICT", 51),
             ("USAGE_ENDED_BY_LEADER", "USAGE_RECORD", Result.FAILED, "SERVICE_UNAVAILABLE", 52),
@@ -277,6 +277,18 @@ class ReservationUsageAuditTests(BusinessMySQLTestCase):
         with self.assertRaises(ValueError):
             record_denial(ctx=ctx, action="RESERVATION_APPROVED", result=Result.DENIED,
                           reason_code="STATE_CONFLICT", target_type="USAGE_RECORD", target_id=9)
+        for action, target_type in (
+            ("RESERVATION_SUBMITTED", "RESERVATION"),
+            ("USAGE_STARTED", "USAGE_RECORD"),
+            ("FAULT_REPORTED", "FAULT_REPORT"),
+        ):
+            for reason in ("AUTH_REQUIRED", "PERMISSION_DENIED"):
+                kwargs = {} if action == "FAULT_REPORTED" else {
+                    "target_type": target_type, "target_id": 9,
+                }
+                with self.subTest(action=action, reason=reason), self.assertRaises(ValueError):
+                    record_denial(ctx=ctx, action=action, result=Result.DENIED,
+                                  reason_code=reason, **kwargs)
 
     def test_record_event_does_not_write_unsuccessful_c_events(self):
         with self.assertRaises(ValueError):

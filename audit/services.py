@@ -122,6 +122,9 @@ _ORG_ACTIONS = {
 }
 _BUSINESS_FAILURE_REASONS = {"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"}
 _BUSINESS_DENIAL_REASONS = {"AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
+# C workflow action rows exclude auth/permission: those are represented by
+# PROTECTED_ACCESS at the protected boundary instead of duplicated per action.
+_C08_DENIAL_REASONS = {"RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
 
 
 _REASONS = {
@@ -221,7 +224,7 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
         else:
             # Only the direct first-report entry has a user refusal path. The
             # usage anomaly marker is an internal success side effect.
-            reasons = _BUSINESS_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS
+            reasons = _C08_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS
             if (action is not Action.FAULT_REPORTED
                     or not isinstance(ctx, DeniedAuditContext)
                     or ctx.scope is not Scope.PLATFORM or ctx.lab_id is not None

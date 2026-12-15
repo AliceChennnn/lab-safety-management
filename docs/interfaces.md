@@ -634,7 +634,7 @@ C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `
 
 `RESERVATION_EXPIRED` 与 `USAGE_OVERDUE` 是系统事实/预扫描路径，不接受用户拒绝或失败结果；`USAGE_ANOMALY_MARKED` 仅接受内部成功联动。快照禁止预约用途、取消/驳回/代结束自由文本、故障描述、凭证及额外对象标识。成功审计与业务变更、实际占用释放和必要通知处于 C 的同一业务保存点，审计写入异常向外传播并整体回滚；空结果、重复调用和未实际新增的超时异常不补写审计。
 
-C07/C09 人工动作在业务保存点回滚后，可由 C workflow 外层调用 `record_denial` 独立写入：`RESERVATION_SUBMITTED/APPROVED/REJECTED/CANCELLED`、`USAGE_STARTED/ENDED/ENDED_BY_LEADER` 允许 `DENIED`（`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`、`RESERVATION_CONFLICT`）和确认回滚的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。上下文必须是已核实账号的 `DeniedAuditContext`、`PLATFORM` 范围且 `lab_id=None`；新建提交在未取得主键前省略目标，审批/取消/开始/结束等已有对象仅可在锁内授权和对象绑定完成后传对应 `RESERVATION`/`USAGE_RECORD` 目标。认证、会话和功能权限边界仍统一写 `PROTECTED_ACCESS`，C 业务外层不得对同一次拒绝再写动作 DENIED；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败、不自动重放。审计层只校验原因、动作、目标类型和 ID，不替代 C 的锁内授权、状态判断或事务回执判断。
+C07/C09 人工动作在业务保存点回滚后，可由 C workflow 外层调用 `record_denial` 独立写入：`RESERVATION_SUBMITTED/APPROVED/REJECTED/CANCELLED`、`USAGE_STARTED/ENDED/ENDED_BY_LEADER` 允许 `DENIED`（`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`、`RESERVATION_CONFLICT`）和确认回滚的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。上下文必须是已核实账号的 `DeniedAuditContext`、`PLATFORM` 范围且 `lab_id=None`；新建预约提交、尚未生成 `UsageRecord` 的开始失败均省略目标，禁止用预约 ID 或其他关联 ID 替代使用记录目标；审批、取消以及已取得真实使用记录主键的开始/结束等对象，仅可在锁内授权和对象绑定完成后传对应 `RESERVATION`/`USAGE_RECORD` 目标。认证、会话和功能权限边界仍统一写 `PROTECTED_ACCESS`，C 业务外层不得对同一次拒绝再写动作 DENIED；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败、不自动重放。审计层只校验原因、动作、目标类型和 ID，不替代 C 的锁内授权、状态判断或事务回执判断。
 
 C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审计增量及 A 的 NOTICE 绑定进入共同基线后由 C 集中执行，本批审计测试不宣称 C13 通过。
 
