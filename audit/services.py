@@ -122,6 +122,9 @@ _ORG_ACTIONS = {
 }
 _BUSINESS_FAILURE_REASONS = {"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"}
 _BUSINESS_DENIAL_REASONS = {"AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
+# C workflow action rows exclude auth/permission: those are represented by
+# PROTECTED_ACCESS at the protected boundary instead of duplicated per action.
+_C08_DENIAL_REASONS = {"RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
 
 
 _REASONS = {
@@ -212,12 +215,23 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
         validate_fields(ctx, action, result, reason_code, target_id)
         allowed_target = target_for(action)
     elif action in _C08_TARGETS:
-        if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
-                or ctx.scope is not Scope.LAB
-                or ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER)
-                or reason_code not in (None, "")):
-            raise ValueError("C08 actions require a verified local reporter and SUCCESS.")
         allowed_target = _C08_TARGETS[action]
+        if result == Result.SUCCESS:
+            if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
+                    or ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER)
+                    or reason_code not in (None, "")):
+                raise ValueError("C08 actions require a verified local reporter and SUCCESS.")
+        else:
+            # Only the direct first-report entry has a user refusal path. The
+            # usage anomaly marker is an internal success side effect.
+            reasons = _C08_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS
+            if (action is not Action.FAULT_REPORTED
+                    or not isinstance(ctx, DeniedAuditContext)
+                    or ctx.scope is not Scope.PLATFORM or ctx.lab_id is not None
+                    or ctx.actor_id is None
+                    or ctx.actor_role not in (ActorRole.BUSINESS_USER, ActorRole.MEMBER, ActorRole.LEADER)
+                    or target_id is not None or reason_code not in reasons):
+                raise ValueError("Invalid C08 denial metadata.")
     elif org_rule is None:
         _validate_auth_fields(ctx, action, result, reason_code, target_id)
         allowed_target = "USER"
@@ -273,11 +287,15 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in RESERVATION_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful reservation events must use record_denial.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         validate_reservation_payload(action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in USAGE_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful usage events must use record_denial.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         validate_usage_payload(action, before_data, after_data)
         with business_savepoint():
@@ -290,6 +308,8 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _C08_TARGETS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful C08 events must use record_denial.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_c08_payload(action, before_data, after_data)
         with business_savepoint():

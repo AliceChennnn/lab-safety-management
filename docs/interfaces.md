@@ -622,11 +622,11 @@ C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `
 
 快照排除故障描述、自由文本及额外对象标识。首报操作者与受影响使用者不同时，异常审计仍以首报操作者归因，受影响使用由目标记录体现。审计服务验证动作、角色范围、目标类型/ID及字段白名单，真实对象绑定与 `created` 门控由 C08 在同一锁内完成。重复报告跳过整组首报联动，首次报告遇到已有异常时只写首报审计。
 
-这两个动作本批只接受 `SUCCESS`。未认证及功能权限的页面前置拒绝沿用既有 PROTECTED_ACCESS 契约；其他业务拒绝和失败审计动作按后续明确的白名单接入。成功审计插入异常向外传播，调用方将首报及开放标记、设备停约、适用异常、成功审计和必要通知放在同一业务保存点内。代结束需要记录使用期间异常时，由 C 在写入 `ended_at` 和释放 ActiveUsage 前完成。当前 C06 可选 usage_id 的本人使用限制及 C09 代结束目标绑定分别由 C 维护。
+这两个动作的成功记录使用 `SUCCESS`。未认证及功能权限的页面前置拒绝沿用既有 `PROTECTED_ACCESS` 契约；`FAULT_REPORTED` 在已登录业务身份进入 workflow 后发生的重要业务拒绝或确认回滚失败，可在业务事务外调用 `record_denial`，使用 `DeniedAuditContext`、`PLATFORM` 范围、`lab_id=None` 且不带故障报告目标。允许 `DENIED` 的 `RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`，以及 `FAILED` 的 `SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`；`USAGE_ANOMALY_MARKED` 是内部成功联动，不提供拒绝/失败动作。成功审计插入异常向外传播，调用方将首报及开放标记、设备停约、适用异常、成功审计和必要通知放在同一业务保存点内。代结束需要记录使用期间异常时，由 C 在写入 `ended_at` 和释放 ActiveUsage 前完成。当前 C06 可选 usage_id 的本人使用限制及 C09 代结束目标绑定分别由 C 维护。
 
 ### C07/C09 普通预约与使用审计（B04/P04，2026-12-15）
 
-契约与 C 的 PR #36 `docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 实际调用逐字对齐，实现在 `audit/reservation_contract.py` 与新增 `audit/usage_contract.py`。全部只接受 `SUCCESS`、`LAB` 范围和已验证 `OperationContext`（`USAGE_OVERDUE` 为 `actor_id=None` 的 `SYSTEM` 上下文）；拒绝/失败仍走既有 `record_denial` 边界，本批不新增拒绝动作。目标主键、前后真实状态、取消原因、`end_method` 与异常去重门控由 C 触发 workflow 在锁内绑定，审计层不查询业务对象、不替代授权。
+成功路径与 C 的 PR #36 `docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 实际调用逐字对齐，实现在 `audit/reservation_contract.py` 与 `audit/usage_contract.py`。成功记录只接受 `SUCCESS`、`LAB` 范围和已验证 `OperationContext`（`USAGE_OVERDUE` 为 `actor_id=None` 的 `SYSTEM` 上下文）。目标主键、前后真实状态、取消原因、`end_method` 与异常去重门控由 C 触发 workflow 在锁内绑定，审计层不查询业务对象、不替代授权。
 
 | 动作 | `target_type` 与角色 | `before_data` | `after_data` / `reason_code` |
 | --- | --- | --- | --- |
@@ -645,7 +645,11 @@ C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `
 - `LEADER_CANCELLED`：当地 `LEADER` 取消他人预约；
 - `LEAVE_APPROVED`：完整保留 M3 既有契约，仅当地 `LEADER`，状态转换仍为 `PENDING/APPROVED → CANCELLED`。
 
-`RESERVATION_EXPIRED` 与 C08 的 `FAULT_REPORTED`、`USAGE_ANOMALY_MARKED` 契约不变。快照禁止预约用途、取消/驳回/代结束自由文本、故障描述、凭证及额外对象标识。成功审计与业务变更、实际占用释放和必要通知处于 C 的同一业务保存点，审计写入异常向外传播并整体回滚；空结果、重复调用和未实际新增的超时异常不补写审计。C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审计增量及 A 的 NOTICE 绑定进入共同基线后由 C 集中执行，本批审计测试不宣称 C13 通过。
+`RESERVATION_EXPIRED` 与 `USAGE_OVERDUE` 是系统事实/预扫描路径，不接受用户拒绝或失败结果；`USAGE_ANOMALY_MARKED` 仅接受内部成功联动。快照禁止预约用途、取消/驳回/代结束自由文本、故障描述、凭证及额外对象标识。成功审计与业务变更、实际占用释放和必要通知处于 C 的同一业务保存点，审计写入异常向外传播并整体回滚；空结果、重复调用和未实际新增的超时异常不补写审计。
+
+C07/C09 人工动作在业务保存点回滚后，可由 C workflow 外层调用 `record_denial` 独立写入：`RESERVATION_SUBMITTED/APPROVED/REJECTED/CANCELLED`、`USAGE_STARTED/ENDED/ENDED_BY_LEADER` 允许 `DENIED`（`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`、`RESERVATION_CONFLICT`）和确认回滚的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。上下文必须是已核实账号的 `DeniedAuditContext`、`PLATFORM` 范围且 `lab_id=None`；新建预约提交、尚未生成 `UsageRecord` 的开始失败均省略目标，禁止用预约 ID 或其他关联 ID 替代使用记录目标；审批、取消以及已取得真实使用记录主键的开始/结束等对象，仅可在锁内授权和对象绑定完成后传对应 `RESERVATION`/`USAGE_RECORD` 目标。认证、会话和功能权限边界仍统一写 `PROTECTED_ACCESS`，C 业务外层不得对同一次拒绝再写动作 DENIED；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败、不自动重放。审计层只校验原因、动作、目标类型和 ID，不替代 C 的锁内授权、状态判断或事务回执判断。
+
+C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审计增量及 A 的 NOTICE 绑定进入共同基线后由 C 集中执行，本批审计测试不宣称 C13 通过。
 
 ## 9 workflows 与实现顺序
 
