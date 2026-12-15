@@ -979,6 +979,14 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 - 在 macOS arm64、Python 3.13.12、Django 5.2.20 和独立 MySQL 8.0.46/InnoDB 上，`python manage.py check --database default` 和 `python manage.py makemigrations --check --dry-run` 通过。空库应用 28/28 条迁移，建立 28 张 InnoDB 表。
 - `python manage.py test --noinput --verbosity 2 reservation usage fault tests.test_c_foundation_mysql` 专项 **30/30** 通过，其中 7 项普通测试和 23 项真实 MySQL 测试，耗时 4.741 秒。全量 `python manage.py test --noinput --verbosity 2` **506/506** 通过，耗时 25.437 秒。两次均无失败、错误或跳过，测试库已销毁。
 
+### P08 预约取消与到期接口
+
+2026-12-14，`feature/reservation-cancellation-expiry` 基于 `main`（`fc05de5`），内部接口为 TESTED。关联 UC-14、BR-RES-19～26、BR-LEAVE-17/20、BR-ORG-08/16、BR-FAULT-14/25 和 SEC-REQ-09/10。已实现已授权范围内的未执行预约筛选、批量取消、SYSTEM 到期和相应时段释放。触发流程负责按实际变更 ID 组合审计与通知。完整 LEAVE、ORG、FAULT 及统一调度联调待接入。
+
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。执行 `python manage.py check --database default` 和 `python manage.py makemigrations --check --dry-run`，系统检查无问题且迁移一致。空库 `python manage.py migrate --noinput` 应用 28/28 条迁移。
+- 执行 `python manage.py test --noinput --verbosity 2 reservation.test_reservation_lifecycle_mysql`，专项 9/9 通过，耗时 0.288 秒。覆盖半开区间、跨实验室、到期边界、实际占用保留、幂等、批量回滚和独立到期保存点。
+- 执行 `python manage.py test --noinput --verbosity 2`，全量 637/637 通过，耗时 35.859 秒。专项与全量均无失败、错误或跳过，测试库已销毁。Git 空白检查和改动 Python 文件的 Bandit 扫描通过。
+
 ## M2.A6.2 / A7.2 共享事务协调基础
 
 2026-12-12，`feature/org-workflows`，起点 `16a98b2`。共享基础 `TESTED`，两项完整 workflow 均为 `IN_PROGRESS`。关联 UC-03/04、BR-ORG-01～04/11/13、BR-AUTH-02～05/08、SEC-REQ-03～06/17/19/20/21/24。[接口及锁顺序](interfaces.md#a62--a72-共享事务协调基础)
