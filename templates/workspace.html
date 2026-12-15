@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block top_nav %}
     <ul class="nav-list">
+        {% include "components/notification_link.html" %}
         <li><a class="nav-link" href="{% url 'accounts:home' %}">账号主页</a></li>
         <li><a class="nav-link" href="{% url 'accounts:password_change' %}">修改密码</a></li>
         <li>

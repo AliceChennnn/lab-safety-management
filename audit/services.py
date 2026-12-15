@@ -11,6 +11,12 @@ from common.transactions import business_savepoint
 from org.models import LabRequestStatus
 
 from .models import AuditLog, Result
+from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
+from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
+from .qualification_contract import QUAL_ACTIONS
+from .qualification_contract import target_for as qualification_target
+from .qualification_contract import validate_fields as validate_qualification_fields
+from .qualification_contract import validate_payload as validate_qualification_payload
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +34,52 @@ class Action(StrEnum):
     LAB_JOIN_SUBMITTED = "LAB_JOIN_SUBMITTED"
     LAB_JOIN_APPROVED = "LAB_JOIN_APPROVED"
     LAB_JOIN_REJECTED = "LAB_JOIN_REJECTED"
+    EQUIPMENT_CATEGORY_CREATED = "EQUIPMENT_CATEGORY_CREATED"
+    EQUIPMENT_CREATED = "EQUIPMENT_CREATED"
+    EQUIPMENT_CATEGORY_EDITED = "EQUIPMENT_CATEGORY_EDITED"
+    EQUIPMENT_EDITED = "EQUIPMENT_EDITED"
+    EQUIPMENT_POLICY_SUBMITTED = "EQUIPMENT_POLICY_SUBMITTED"
+    EQUIPMENT_POLICY_APPROVED = "EQUIPMENT_POLICY_APPROVED"
+    EQUIPMENT_POLICY_REJECTED = "EQUIPMENT_POLICY_REJECTED"
+    EQUIPMENT_POLICY_INVALIDATED = "EQUIPMENT_POLICY_INVALIDATED"
+    LAB_LEADER_APPOINTED = "LAB_LEADER_APPOINTED"
+    LAB_LEADER_REMOVED = "LAB_LEADER_REMOVED"
+    LAB_MEMBER_LEFT = "LAB_MEMBER_LEFT"
+    LAB_MEMBER_REMOVED = "LAB_MEMBER_REMOVED"
+    LAB_DISSOLVED = "LAB_DISSOLVED"
+    LEAVE_SUBMITTED = "LEAVE_SUBMITTED"
+    LEAVE_APPROVED = "LEAVE_APPROVED"
+    LEAVE_AUTO_APPROVED = "LEAVE_AUTO_APPROVED"
+    LEAVE_REJECTED = "LEAVE_REJECTED"
+    LEAVE_WITHDRAWN = "LEAVE_WITHDRAWN"
+    LEAVE_CANCELLED = "LEAVE_CANCELLED"
+    LEAVE_EARLY_ENDED = "LEAVE_EARLY_ENDED"
+    LEAVE_EXPIRED = "LEAVE_EXPIRED"
+    LEAVE_COMPLETED = "LEAVE_COMPLETED"
+    LEAVE_TERMINATED = "LEAVE_TERMINATED"
+    RESERVATION_CANCELLED = "RESERVATION_CANCELLED"
+    RESERVATION_EXPIRED = "RESERVATION_EXPIRED"
+    QUALIFICATION_SUBMITTED = "QUALIFICATION_SUBMITTED"
+    QUALIFICATION_APPROVED = "QUALIFICATION_APPROVED"
+    QUALIFICATION_REJECTED = "QUALIFICATION_REJECTED"
+    QUALIFICATION_GRANTED = "QUALIFICATION_GRANTED"
     FAULT_REPORTED = "FAULT_REPORTED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
+
+
+_POLICY_STATUS = {
+    Action.EQUIPMENT_POLICY_SUBMITTED: "PENDING",
+    Action.EQUIPMENT_POLICY_APPROVED: "APPROVED",
+    Action.EQUIPMENT_POLICY_REJECTED: "REJECTED",
+    Action.EQUIPMENT_POLICY_INVALIDATED: "INVALIDATED",
+}
+_EQUIP_TARGETS = {
+    Action.EQUIPMENT_CATEGORY_CREATED: "EQUIPMENT_CATEGORY",
+    Action.EQUIPMENT_CATEGORY_EDITED: "EQUIPMENT_CATEGORY",
+    Action.EQUIPMENT_CREATED: "EQUIPMENT",
+    Action.EQUIPMENT_EDITED: "EQUIPMENT",
+    **{action: "EQUIPMENT_POLICY_REQUEST" for action in _POLICY_STATUS},
+}
 
 
 _C08_TARGETS = {
@@ -62,8 +112,8 @@ _ORG_ACTIONS = {
     ),
     Action.LAB_JOIN_REJECTED: _OrgAction(Scope.LAB, ActorRole.LEADER, LabRequestStatus.REJECTED),
 }
-_ORG_FAILURE_REASONS = {"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"}
-_ORG_DENIAL_REASONS = {"AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
+_BUSINESS_FAILURE_REASONS = {"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"}
+_BUSINESS_DENIAL_REASONS = {"AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"}
 
 
 _REASONS = {
@@ -87,7 +137,7 @@ def _validate_org_fields(ctx, rule, result, reason_code, target_id):
             raise ValueError("This ORG action does not allow the supplied denial scope.")
         if ctx.actor_role is ActorRole.ANONYMOUS and target_id is not None:
             raise ValueError("Anonymous ORG denial must omit its target.")
-        allowed_reasons = _ORG_DENIAL_REASONS if result == Result.DENIED else _ORG_FAILURE_REASONS
+        allowed_reasons = _BUSINESS_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS
         if reason_code not in allowed_reasons:
             raise ValueError("Reason is not allowed for this ORG audit action and result.")
 
@@ -130,7 +180,27 @@ def _validate_auth_fields(ctx, action, result, reason_code, target_id):
 
 def _fields(ctx, action, result, reason_code, target_type, target_id):
     org_rule = _ORG_ACTIONS.get(action)
-    if action in _C08_TARGETS:
+    if action in QUAL_ACTIONS:
+        validate_qualification_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = qualification_target(action)
+    elif action in _EQUIP_TARGETS:
+        allowed_target = _EQUIP_TARGETS[action]
+        if result == Result.SUCCESS:
+            if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
+                    or ctx.actor_role is not ActorRole.LEADER or reason_code not in (None, "")):
+                raise ValueError("EQUIP requires an authorized local leader.")
+        else:
+            reasons = _BUSINESS_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS
+            if (not isinstance(ctx, DeniedAuditContext) or reason_code not in reasons
+                    or ctx.scope is not Scope.PLATFORM or target_id is not None):
+                raise ValueError("Invalid EQUIP denial metadata.")
+    elif action in RESERVATION_ACTIONS:
+        validate_reservation_fields(ctx, action, result, reason_code)
+        allowed_target = "RESERVATION"
+    elif action in LIFECYCLE_ACTIONS:
+        validate_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = target_for(action)
+    elif action in _C08_TARGETS:
         if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
                 or ctx.scope is not Scope.LAB
                 or ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER)
@@ -179,6 +249,30 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     anonymous_login = action is Action.LOGIN and result != Result.SUCCESS
     if isinstance(ctx, AnonymousAuditContext) != anonymous_login:
         raise ValueError("Anonymous audit context is required only for unsuccessful login attempts.")
+    if action in QUAL_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful qualification events must use record_denial.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_qualification_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in _EQUIP_TARGETS:
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_equipment_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in RESERVATION_ACTIONS:
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_reservation_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in LIFECYCLE_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful lifecycle events must use record_denial.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_payload(ctx, action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _C08_TARGETS:
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_c08_payload(action, before_data, after_data)
@@ -226,3 +320,48 @@ def record_denial(*, ctx, action, result, reason_code, target_type=None, target_
         raise ValueError("Login failures must use record_event with AnonymousAuditContext.")
     fields = _fields(ctx, action, result, reason_code, target_type, target_id)
     return _write_independent(fields)
+
+
+def _validate_equipment_payload(action, before, after):
+    status = _POLICY_STATUS.get(action)
+    expected = {"status": "PENDING"} if status and status != "PENDING" else None
+    if (before is not None and type(before) is not dict) or before != expected or type(after) is not dict:
+        raise ValueError("Invalid EQUIP transition.")
+    if status:
+        fields = {"status"}
+        if status == "APPROVED":
+            fields.add("target_id")
+            if not _valid_id(after.get("target_id")):
+                raise ValueError("Approved creation requires the created object ID.")
+        if after.keys() != fields or after["status"] != status:
+            raise ValueError("Unexpected equipment policy outcome.")
+        return
+
+    if action in (Action.EQUIPMENT_EDITED, Action.EQUIPMENT_CATEGORY_EDITED):
+        allowed = ["name", "description"]
+        if action is Action.EQUIPMENT_EDITED:
+            allowed.insert(1, "location")
+        changed = after.get("changed_fields")
+        if (after.keys() != {"changed_fields"} or type(changed) is not list
+                or changed != [key for key in allowed if key in changed]):
+            raise ValueError("Only ordered ordinary field names are allowed.")
+        return
+
+    reason = after.get("reason")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+        raise ValueError("Missing equipment creation reason.")
+    required = after.get("requires_qualification")
+    if type(required) is not bool or after.get("approval_path") != ("DIRECT" if required else "SOLE_LEADER"):
+        raise ValueError("Invalid equipment creation path.")
+    keys = {"approval_path", "requires_qualification", "reason"}
+    if action is Action.EQUIPMENT_CATEGORY_CREATED:
+        keys.add("approval_mode")
+        if after.get("approval_mode") not in ("AUTO", "MANUAL"):
+            raise ValueError("Invalid category approval mode.")
+    else:
+        keys.update(("category_id", "status", "booking_open"))
+        if (not _valid_id(after.get("category_id")) or after.get("status") != "AVAILABLE"
+                or after.get("booking_open") is not True):
+            raise ValueError("Invalid initial equipment policy.")
+    if after.keys() != keys:
+        raise ValueError("Unexpected creation fields.")

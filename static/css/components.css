@@ -1,4 +1,5 @@
-.pending-badge {
+.pending-badge,
+.unread-badge {
     display: inline-flex;
     flex: none;
     align-items: center;
@@ -216,4 +217,105 @@
 .message--danger, .status--danger {
     --tone-text: var(--color-danger);
     --tone-bg: var(--color-danger-bg);
+}
+
+/* 个人通知 */
+.notice-toolbar, .notice-tabs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.notice-toolbar {
+    justify-content: space-between;
+}
+
+.notice-toolbar form {
+    margin-inline-start: auto;
+}
+
+.notice-tabs a {
+    padding: 0.6rem 0.8rem;
+    color: var(--color-muted);
+    border-block-end: 3px solid transparent;
+    text-decoration: none;
+}
+
+.notice-tabs a:is(:hover, [aria-current="page"]) {
+    color: var(--color-primary);
+    border-color: currentColor;
+}
+
+.notice-tabs a[aria-current="page"] {
+    font-weight: 700;
+}
+
+.notice-list {
+    list-style: none;
+    padding: 0;
+    overflow: hidden;
+    margin-block: 1rem;
+    color: var(--color-muted);
+}
+
+.notice-row {
+    display: grid;
+    grid-template-columns: 3.25rem minmax(0, 1fr) auto;
+    gap: 0.35rem 1rem;
+    align-items: baseline;
+    padding: 1.15rem clamp(1rem, 3vw, 1.5rem);
+}
+
+.notice-row + .notice-row {
+    border-block-start: 1px solid var(--color-border);
+}
+
+.notice-row a {
+    color: inherit;
+    text-decoration: none;
+}
+
+.notice-row a:hover {
+    text-decoration: underline;
+}
+
+.notice-state, .notice-row time {
+    font-size: 0.875rem;
+}
+
+.notice-row--unread {
+    background: var(--color-info-bg);
+}
+
+.notice-row--unread :is(a, .notice-state) {
+    color: var(--color-primary);
+    font-weight: 700;
+}
+
+.notice-row--unread .notice-state::before {
+    content: "";
+    display: inline-block;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    margin-inline-end: 0.4rem;
+    border-radius: 50%;
+    background: currentColor;
+    vertical-align: middle;
+}
+
+.notice-empty {
+    text-align: center;
+    padding: 2.5rem 1rem;
+}
+
+@media (max-width: 48rem) {
+    .notice-row {
+        grid-template-columns: 3rem minmax(0, 1fr);
+        column-gap: 0.5rem;
+    }
+
+    .notice-row time {
+        grid-column: 2;
+    }
 }

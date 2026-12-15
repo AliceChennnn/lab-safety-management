@@ -1,11 +1,15 @@
 import re
 from collections.abc import Iterable
+from datetime import datetime
+
+from django.utils import timezone
 
 from accounts.models import User
 from common.context import OperationContext
 from common.enums import Scope
-from common.exceptions import AccessDenied, ResourceNotFound
+from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound
 from common.transactions import business_savepoint
+from equipment.models import EquipmentPolicyRequest
 from org.models import Lab, LabCreationRequest, LabJoinRequest
 from org.permissions import require_lab_leader, require_lab_member
 
@@ -26,6 +30,31 @@ _EVENT_KEY = re.compile(r"[a-z][a-z0-9_]*:[1-9][0-9]*:[1-9][0-9]*:[a-z][a-z0-9_]
 
 def _is_id(value) -> bool:
     return type(value) is int and 0 < value < 2**63
+
+
+def _read_rows(recipient_id: int, now: datetime):
+    if not _is_id(recipient_id) or not isinstance(now, datetime) or timezone.is_naive(now):
+        raise InvalidInput()
+    return Notification.objects.filter(recipient_id=recipient_id)
+
+
+def mark_notification_read(*, recipient_id: int, notification_id: int, now: datetime) -> bool:
+    """仅供已锁定本人通知并重验会话的 workflow 调用。"""
+    with business_savepoint():
+        if not _is_id(notification_id):
+            raise ResourceNotFound()
+        rows = _read_rows(recipient_id, now).filter(pk=notification_id)
+        if rows.filter(read_at__isnull=True).update(read_at=now):
+            return True
+        if not rows.exists():
+            raise ResourceNotFound()
+        return False
+
+
+def mark_all_notifications_read(*, recipient_id: int, now: datetime) -> int:
+    """调用方持有公共写锁和本人未读记录锁，时间取自锁后重验。"""
+    with business_savepoint():
+        return _read_rows(recipient_id, now).filter(read_at__isnull=True).update(read_at=now)
 
 
 def _recipient_ids(values: Iterable[int]) -> list[int]:
@@ -63,6 +92,11 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         raise NotificationContractError("Invalid scope for notification event.")
     if not isinstance(target_type, str) or target_type != event.target_type or not _is_id(target_id):
         raise NotificationContractError("Invalid target for notification event.")
+    if target_type == "EQUIPMENT_POLICY_REQUEST":
+        action = event_type.removeprefix("EQUIPMENT_POLICY_").lower()
+        version = 1 if action == "submitted" else 2
+        if event_key != f"equipment_policy_request:{target_id}:{version}:{action}":
+            raise NotificationContractError("Equipment policy key does not match event and request.")
     if not (0 < len(event.title) <= 100 and 0 < len(event.content) <= 2000):
         raise NotificationContractError("Notification template exceeds field limits.")
     return event, {
@@ -95,7 +129,16 @@ def _validate_new_recipients(ids, event, fields):
     lab_id = fields["lab_id"]
     if lab_id is not None and not Lab.objects.filter(pk=lab_id).exists():
         raise NotificationContractError("Notification laboratory does not exist.")
-    applicant_id = _validate_org_target(event, lab_id, fields["target_id"])
+    if event.target_type == "EQUIPMENT_POLICY_REQUEST":
+        applicant_id = EquipmentPolicyRequest.objects.filter(
+            pk=fields["target_id"], lab_id=lab_id, status=event.request_status,
+        ).values_list("requested_by_id", flat=True).first()
+        if applicant_id is None:
+            raise NotificationContractError("Equipment policy request does not match scope or state.")
+        if event.recipient_kind is RecipientKind.LAB_LEADER and applicant_id in ids:
+            raise NotificationContractError("The applicant cannot receive a review request.")
+    else:
+        applicant_id = _validate_org_target(event, lab_id, fields["target_id"])
     users = User.objects.in_bulk(ids)
     if len(users) != len(ids):
         raise NotificationContractError("Notification recipient does not exist.")
