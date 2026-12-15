@@ -66,9 +66,11 @@ M3.B01 基础批已提供：
 
 两者先取公共全局写锁，再按用户 ID 升序锁定操作者与目标 `User`，随后执行 `lock_session`、锁后取时和 `revalidate_session`。仅有效 `ADMIN` 可调用；自禁用、重复禁用/恢复和最后启用 ADMIN 保护返回 `STATE_CONFLICT`，普通业务身份返回 `PERMISSION_DENIED`，不存在目标返回 `RESOURCE_NOT_FOUND`。禁用成功时 `is_active=False` 且 `session_version += 1`；恢复只置 `is_active=True`，不回滚 `session_version`，因此禁用前旧 Session 不复活，恢复后必须重新登录。
 
-成功审计动作分别为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`target_type="USER"`，仅接受 `PLATFORM_ADMIN` 的 `OperationContext`，快照分别为 `{"status":"ACTIVE"} → {"status":"DISABLED"}` 和 `{"status":"DISABLED"} → {"status":"ACTIVE"}`，不记录密码、Session、IP 以外请求正文或业务私人字段。拒绝及已确认回滚失败在事务外按既有标准原因码调用 `record_denial`；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败审计、不自动重试。
+成功审计动作分别为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`target_type="USER"`，仅接受 `PLATFORM_ADMIN` 的 `OperationContext`，快照分别为 `{"status":"ACTIVE"} → {"status":"DISABLED"}` 和 `{"status":"DISABLED"} → {"status":"ACTIVE"}`，不记录密码、Session、IP 以外请求正文或业务私人字段。成功审计返回的审计主键用于账号通知稳定键。拒绝及已确认回滚失败在事务外按既有标准原因码调用 `record_denial`；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败审计、不自动重试。
 
-禁用 `BUSINESS` 账号时，本批在同一事务调用 `leave.lifecycle.cancel_disabled_user_pending`，并按其真实 `changed_ids`/`due_ids` 由账号触发 workflow 写请假审计和本人通知；已批准未到期请假保留，恢复账号不恢复已取消请假。预约批量取消、设备待审策略失效、使用异常/占用保留和账号级通知仍以对应 owner 正式批量接口为准；接口未就绪前不得在账号 workflow 中直接改这些模块内部状态。
+A 已确认账号生命周期通知不延后：真实状态变化和成功审计写入后，在同一外层事务调用 NOTICE；禁用和恢复均通知实际目标账号本人，包含 ADMIN 与 BUSINESS。事件为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`scope=PLATFORM`、`lab_id=None`、`target_type="USER"`、`target_id=实际账号 ID`、`data={}`，不提供跳转目标。稳定键分别为 `user:{uid}:{audit_id}:disabled`、`user:{uid}:{audit_id}:restored`，其中 `audit_id` 是本次实际状态转换的成功审计主键。重复禁用/恢复在状态保护阶段拒绝，不产生新审计或通知；通知失败随业务事务回滚。NOTICE 事件模板、USER 目标绑定和 ADMIN/BUSINESS 接收人校验由 A 在 NOTICE 模块补齐；在该注册合入前，B 工作流保留真实 `notice.create_notification` 调用，B 侧 MySQL 用例在 NOTICE 服务边界使用 mock 校验参数，不把该 mock 声称为 NOTICE 真实联调通过。
+
+禁用 `BUSINESS` 账号时，本批在同一事务调用 `leave.lifecycle.cancel_disabled_user_pending`。`due_ids` 与 `changed_ids` 分开处理：自然到期/完成记录使用 SYSTEM 上下文和 `LEAVE_EXPIRED`/`LEAVE_COMPLETED` 审计，其中待审到期复用既有 `LEAVE_EXPIRED` 通知；实际因禁用取消的待审请假使用 `LEAVE_CANCELLED` 审计和 `LEAVE_CANCELLED_BY_DISABLE` 通知。已批准未到期请假保留，恢复账号不恢复已取消、到期或完成的旧请假。预约批量取消、设备待审策略失效和使用异常/占用仍以对应 owner 正式批量接口为准；接口未就绪前不得在账号 workflow 中直接改这些模块内部状态。
 
 业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
 

@@ -1,6 +1,8 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.db import DatabaseError
@@ -32,6 +34,19 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         self.member = self.user("b01-member")
         self.admin_key = self.login(self.admin)
         self.other_admin_key = self.login(self.other_admin)
+
+        # A owns ACCOUNT_DISABLED/RESTORED registration and USER target binding.
+        # Keep B workflow tests at the NOTICE service boundary until that lands.
+        account_notice_patcher = patch(
+            "workflows.accounts.notice.create_notification",
+            side_effect=self.fake_account_notice,
+        )
+        self.account_notice = account_notice_patcher.start()
+        self.addCleanup(account_notice_patcher.stop)
+
+    @staticmethod
+    def fake_account_notice(*, recipient_id, **kwargs):
+        return SimpleNamespace(recipient_id=recipient_id, **kwargs)
 
     def user(self, username, account_type=User.AccountType.BUSINESS):
         user = User(username=username, account_type=account_type)
@@ -77,6 +92,23 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
             ).exists()
         )
 
+        disabled_audit = AuditLog.objects.get(
+            action=Action.ACCOUNT_DISABLED, target_id=self.member.pk, result=Result.SUCCESS,
+        )
+        disable_notice = next(
+            call.kwargs for call in self.account_notice.call_args_list
+            if call.kwargs["event_type"] == "ACCOUNT_DISABLED"
+        )
+        self.assertEqual(disable_notice["recipient_id"], self.member.pk)
+        self.assertEqual(disable_notice["target_type"], "USER")
+        self.assertEqual(disable_notice["target_id"], self.member.pk)
+        self.assertEqual(disable_notice["data"], {})
+        self.assertEqual(
+            disable_notice["event_key"],
+            f"user:{self.member.pk}:{disabled_audit.pk}:disabled",
+        )
+        self.assertIsNone(disable_notice["ctx"].lab_id)
+
         restored = restore_account(
             request_ctx=self.context(self.admin, self.admin_key),
             target_user_id=self.member.pk,
@@ -90,6 +122,18 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(require_authenticated(self.context(self.member, new_key)).pk, self.member.pk)
         self.member.refresh_from_db()
         self.assertEqual(self.member.session_version, 2)
+        restored_audit = AuditLog.objects.get(
+            action=Action.ACCOUNT_RESTORED, target_id=self.member.pk, result=Result.SUCCESS,
+        )
+        restore_notice = next(
+            call.kwargs for call in self.account_notice.call_args_list
+            if call.kwargs["event_type"] == "ACCOUNT_RESTORED"
+        )
+        self.assertEqual(
+            restore_notice["event_key"],
+            f"user:{self.member.pk}:{restored_audit.pk}:restored",
+        )
+        self.assertEqual(restore_notice["recipient_id"], self.member.pk)
         self.assertTrue(
             AuditLog.objects.filter(
                 action=Action.ACCOUNT_RESTORED,
@@ -216,6 +260,67 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
                 lab_id=lab.pk,
             ).count(),
             1,
+        )
+
+    def test_due_pending_leave_uses_system_expiry_audit_and_notice(self):
+        now = timezone.now()
+        lab = Lab.objects.create(name="B01 Due Lab", created_by=self.admin)
+        membership = LabMembership.objects.create(lab=lab, user=self.member)
+        due = LeaveRequest.objects.create(
+            membership=membership,
+            status=LeaveRequest.Status.PENDING,
+            start_at=now - timedelta(minutes=10),
+            end_at=now + timedelta(minutes=20),
+            effective_end_at=now + timedelta(minutes=20),
+            reason="private due reason",
+            lab_name_snapshot=lab.name,
+            approval_method="MANUAL",
+        )
+        future = LeaveRequest.objects.create(
+            membership=membership,
+            status=LeaveRequest.Status.PENDING,
+            start_at=now + timedelta(minutes=10),
+            end_at=now + timedelta(minutes=40),
+            effective_end_at=now + timedelta(minutes=40),
+            reason="private future reason",
+            lab_name_snapshot=lab.name,
+            approval_method="MANUAL",
+        )
+
+        disable_account(
+            request_ctx=self.context(self.admin, self.admin_key),
+            target_user_id=self.member.pk,
+        )
+
+        due.refresh_from_db()
+        future.refresh_from_db()
+        self.assertEqual(due.status, LeaveRequest.Status.EXPIRED)
+        self.assertEqual(future.status, LeaveRequest.Status.CANCELLED)
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=Action.LEAVE_EXPIRED,
+                result=Result.SUCCESS,
+                target_id=due.pk,
+                actor_id__isnull=True,
+                before_data={"status": "PENDING"},
+                after_data={"status": "EXPIRED"},
+            ).exists()
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient_id=self.member.pk,
+                event_type="LEAVE_EXPIRED",
+                target_id=due.pk,
+                lab_id=lab.pk,
+            ).exists()
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient_id=self.member.pk,
+                event_type="LEAVE_CANCELLED_BY_DISABLE",
+                target_id=future.pk,
+                lab_id=lab.pk,
+            ).exists()
         )
 
     def test_account_audit_failure_rolls_back_disable_and_writes_confirmed_failure(self):

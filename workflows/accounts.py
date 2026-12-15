@@ -101,6 +101,23 @@ def _record_denial(request_ctx, action, verified, target_id, error, receipt):
         logger.error("ACCOUNT_DENIAL_AUDIT_FAILED action=%s reason=%s", action, reason)
 
 
+def _account_notice(*, ctx, target, audit_log, active: bool):
+    purpose = "disabled" if active is False else "restored"
+    event_type = "ACCOUNT_DISABLED" if active is False else "ACCOUNT_RESTORED"
+    key = f"user:{target.pk}:{audit_log.pk}:{purpose}"
+    notification = notice.create_notification(
+        ctx=replace(ctx, event_key=key),
+        recipient_id=target.pk,
+        event_type=event_type,
+        event_key=key,
+        data={},
+        target_type="USER",
+        target_id=target.pk,
+    )
+    if notification is None or notification.recipient_id != target.pk:
+        raise ServiceUnavailable()
+
+
 def _leave_changes(*, platform_ctx, target, changes):
     due_ids = set(changes.due_ids)
     disabled_ids = set(changes.changed_ids)
@@ -217,7 +234,7 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
                 event_key=event_key,
                 source_ip=request_ctx.source_ip,
             )
-            audit.record_event(
+            account_audit = audit.record_event(
                 ctx=operation_ctx,
                 action=action,
                 target_type="USER",
@@ -225,6 +242,15 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
                 result=Result.SUCCESS,
                 before_data={"status": before_status},
                 after_data={"status": after_status},
+            )
+            if account_audit is None or not account_audit.pk:
+                raise ServiceUnavailable()
+
+            _account_notice(
+                ctx=operation_ctx,
+                target=target,
+                audit_log=account_audit,
+                active=active,
             )
 
             if active is False and target.account_type == User.AccountType.BUSINESS:

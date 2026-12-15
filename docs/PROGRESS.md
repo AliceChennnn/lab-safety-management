@@ -1389,18 +1389,19 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 ## 2026-12-15 M3.B01 账号禁用与恢复基础批（B，IN_PROGRESS）
 
-基于 `origin/main` `73ec421` 创建 `feature/account-disable-restore`，未修改本地 `main`，未混入 B13 分支差异。本批只实现当前 main 上真实契约已具备的账号基础能力和待审请假联动；预约、设备策略、使用异常/占用与平台通知编排仍按外部接口缺口跟踪，未使用临时伪造实现冒充完整 UC-02。
+基于 `origin/main` `73ec421` 创建 `feature/account-disable-restore`，未修改本地 `main`，未混入 B13 分支差异。本批实现当前 main 上真实契约已具备的账号基础能力、账号通知调用预留和待审请假联动；预约、设备策略、使用异常/占用仍按外部接口缺口跟踪，未使用临时伪造实现冒充完整 UC-02。
 
 - 新增 `workflows/accounts.py`：平台管理员禁用/恢复 workflow；公共全局事务、`lock_users`、Session 锁后重验、合法 Session 续期；自禁用、重复状态转换、非管理员越权、目标不存在和最后启用 ADMIN 保护；禁用时递增 `session_version`，恢复不回滚版本，因此禁用前旧 Session 不复活，恢复后必须重新登录。
-- 禁用 BUSINESS 账号时调用现有 `leave.lifecycle.cancel_disabled_user_pending`，同一事务取消待审请假（`ACCOUNT_DISABLED`），保留已批准未到期请假；按真实变化 ID 补 `LEAVE_CANCELLED`/到期审计和 `LEAVE_CANCELLED_BY_DISABLE` 本人通知。恢复不恢复已取消请假。
+- 禁用 BUSINESS 账号时调用现有 `leave.lifecycle.cancel_disabled_user_pending`，同一事务处理真实 `due_ids` 与 `changed_ids`：自然到期使用 SYSTEM 审计，待审到期发送既有 `LEAVE_EXPIRED` 通知；实际禁用取消使用 `LEAVE_CANCELLED` 审计和 `LEAVE_CANCELLED_BY_DISABLE` 本人通知。已批准未到期请假保留，恢复账号不恢复已取消、到期或完成记录。
+- 按 A 最新确认接入账号通知调用：禁用和恢复均在账号状态与成功审计写入后、同一外层事务调用 `notice.create_notification`，接收人为目标账号本人（含 ADMIN/BUSINESS），PLATFORM/`lab_id=None`，目标为真实 USER 且不提供跳转；稳定键使用成功审计 ID：`user:{uid}:{audit_id}:disabled|restored`，`data={}`。重复状态转换不产生新审计或通知。A 侧事件注册和 USER 接收人/目标校验尚未合入，B 测试在 NOTICE 服务边界 mock，不冒充真实 NOTICE 联调。
 - `audit/services.py` 新增 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED` 成功快照白名单（仅 `status`），并允许账号管理拒绝/确认失败使用既有标准原因码；拒绝审计在业务回滚后独立写入。`CommitOutcomeUnknown`、`PostCommitError` 不补造失败审计、不自动重试。`docs/interfaces.md` §3 同步记录函数签名、锁序、快照、Session 版本和请假联动边界。
-- 新增 `workflows/test_account_disable_mysql.py` 6 项真实 MySQL/InnoDB 用例：旧 Session 撤权与恢复不复活、权限/自禁用/重复转换/管理员恢复、待审请假取消与通知、成功审计失败整体回滚并写确认失败、NOTICE 失败回滚请假取消与成功审计并写确认失败、等锁期间目标 Session 版本撤权。`workflows.test_account_disable_mysql` 6/6 通过（49.254s，重建一次性测试库）。
-- 相邻定向回归 `accounts.test_authentication_mysql`、`audit.test_leave_lifecycle_integration_mysql`、`audit.test_org_leave_m3_mysql`、`leave.test_workflows_mysql` 共 50/50 通过（44.867s）。未运行 M2 全量回归或 P09。
+- 新增 `workflows/test_account_disable_mysql.py`：初版 6 项真实 MySQL/InnoDB 用例覆盖旧 Session 撤权与恢复不复活、权限/自禁用/重复转换/管理员恢复、待审请假取消与通知、成功审计失败整体回滚并写确认失败、NOTICE 失败回滚请假取消与成功审计并写确认失败、等锁期间目标 Session 版本撤权。接入 A 通知契约后新增到期分流和账号通知参数断言，当前 7/7 通过（47.929s，重建一次性测试库；账号 NOTICE 为边界 mock）。
+- 相邻定向回归 `audit.test_leave_lifecycle_integration_mysql` 与 `accounts.test_authentication_mysql` 共 16/16 通过（59.497s）。初版另记录 `audit.test_org_leave_m3_mysql`、`leave.test_workflows_mysql` 等合计 50/50（44.867s）。未运行 M2 全量回归或 P09。
 
 ### B01 未闭合依赖
 
 - C/P08：需要按用户批量取消未开始预约的平台 workflow 公共入口、禁用原因码与授权角色；需要按用户查询仍占用/实际使用记录及“账号禁用”异常类型，且异常不得释放 `ActiveUsage`。当前预约取消服务以 LAB 负责人上下文和预约 ID 为中心，使用异常服务以 usage/异常类型为中心，不能由平台账号 workflow 直接绕过权限和锁序调用。
 - B/EQUIP：需要按用户失效待审设备策略申请的批量公共入口，返回真实变更 ID，并明确 PLATFORM_ADMIN 触发时的 LAB 审计/通知上下文；现有 `invalidate_creation_requests` 面向实验室负责人失权检查且只返回数量，不足以稳定绑定逐条审计和通知。
-- A/NOTICE：账号禁用本身是否需要通知目标账号、负责人或其他接收人，以及对应事件名/接收人/目标绑定契约尚未在接口文档冻结；本批未虚构账号级通知。
+- A/NOTICE：事件名、接收人、PLATFORM/USER 目标和 `user:{uid}:{audit_id}:disabled|restored` 稳定键已由 A 确认，B 调用已预留；仍待 A 在 `notice.events` 注册 `ACCOUNT_DISABLED/ACCOUNT_RESTORED`，放开 ADMIN 与 BUSINESS 本人接收校验并完成真实对象绑定。A 合入前不宣称账号通知真实 MySQL 联调通过，也不推送/建 B01 PR。
 - QUAL：main 上没有“禁用即撤销资格”的规则；当前通过账号有效性、有效负责人查询和 Session/权限重验拒绝继续操作，资格是否保留或失效仍按 BR-QUAL 与 B03 后续契约处理。
 - B04 审计查询可从最新 main 另开独立分支：`AuditLog` 字段和 `scope/lab/occurred_at`、actor、action 索引已具备，但尚无查询 selector/view/url、筛选分页、字段输出白名单和“审计访问”动作；90 天保留在应用内只追加、不提供修改删除导出，归档/清理策略仍需按部署文档确认。
