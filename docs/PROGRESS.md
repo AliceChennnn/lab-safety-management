@@ -1343,3 +1343,9 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - P3-01 免审批与人工待审重新读库核对审批方式、执行人、创建和决定时间及人工待审空字段。P3-02 同步 PLAN、interfaces 与本记录，保留此前各轮独立验收结果。
 - 本次离线执行 `python manage.py test leave.tests leave.test_services leave.test_workflows -v 1 --noinput`，26/26 通过，0.070 秒，无失败、错误、跳过。`python manage.py check` 正常，进程内 dummy 配置的 `makemigrations --check --dry-run` 无变化。`git diff --check` 通过。
 - A 已执行 `python manage.py test leave.test_workflows_mysql -v 2`。整改后真实 MySQL 25/25 通过，耗时 14.480 秒，含原 15 项和新增 10 项，测试库正常销毁。共享 NOTICE、RES、USAGE、AUTH 及公共事务契约未改动。保留 #36 共同基线最终联合验收、完整 AUTH/ORG 撤权、统一调度及完整集成后全量回归待办。
+
+### 2026-12-15 B13 人工验收口径调整与本地库重置（IN_PROGRESS）
+
+- A 明确：B08/B12 不必按完整人工清单逐项重复测试；已有自动化测试覆盖的功能、权限、事务、撤权和通知反例继续引用 #31、#32、#37、#40 及 B07/B11 历史 MySQL 证据。当前仅在时间允许时打开 EQUIP、QUAL 核心页面做轻量显示冒烟，完整人工功能走查、截图和报告记录留到最终演示/写报告阶段。
+- B13 文档、PLAN 同步改为“自动化证据已归档，完整人工演示证据延后”，不填写未实际执行的人工通过结果，也不将该事项作为 P09 的新增阻塞。B13 仍为 `IN_PROGRESS`，剩余 C13/#36 共同基线正式证据和最终人工演示记录。
+- 应用户要求，本地独立 MySQL 验收库已清空实验室、成员、申请、设备、资格、通知、审计和会话等业务数据，并通过项目账号服务重建 `b13_l1`、`b13_l2`、`b13_m1`、`b13_x1`、`b13_admin`；重建后账号数为 5、业务表计数为 0。调试服务重新启动，`/login/` 与 `/platform/login/` 均返回 200。该操作只重置本机临时验收库，未修改业务代码或 Git 历史。
