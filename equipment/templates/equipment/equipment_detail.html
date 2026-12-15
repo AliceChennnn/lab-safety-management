@@ -1,0 +1,10 @@
+{% extends "workspace.html" %}
+{% block title %}{{ item.name }}{% endblock %}
+{% block content %}<h1>{{ item.name }}</h1>
+<p><a href="{% url 'equipment:equipment_list' lab.id %}">返回设备列表</a></p>
+<section class="card"><p>资产编号：{{ item.asset_code }}</p><p>类别：<a href="{% url 'equipment:category_detail' lab.id item.category_id %}">{{ item.category__name }}</a></p>
+<p>型号：{{ item.model|default:"未填写" }}</p><p>位置：{{ item.location|default:"未填写" }}</p>
+<p>状态：{{ item.status }} · {% if item.booking_open %}已开放预约{% else %}未开放预约{% endif %}</p>
+<p>{{ item.description|default:"暂无描述"|linebreaksbr }}</p></section>
+{% if leader and item.status != 'ARCHIVED' %}<p><a class="button" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a></p>{% endif %}
+{% endblock %}
