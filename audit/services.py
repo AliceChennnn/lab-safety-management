@@ -11,6 +11,8 @@ from common.transactions import business_savepoint
 from org.models import LabRequestStatus
 
 from .models import AuditLog, Result
+from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
+from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
 from .qualification_contract import QUAL_ACTIONS
 from .qualification_contract import target_for as qualification_target
 from .qualification_contract import validate_fields as validate_qualification_fields
@@ -40,6 +42,23 @@ class Action(StrEnum):
     EQUIPMENT_POLICY_APPROVED = "EQUIPMENT_POLICY_APPROVED"
     EQUIPMENT_POLICY_REJECTED = "EQUIPMENT_POLICY_REJECTED"
     EQUIPMENT_POLICY_INVALIDATED = "EQUIPMENT_POLICY_INVALIDATED"
+    LAB_LEADER_APPOINTED = "LAB_LEADER_APPOINTED"
+    LAB_LEADER_REMOVED = "LAB_LEADER_REMOVED"
+    LAB_MEMBER_LEFT = "LAB_MEMBER_LEFT"
+    LAB_MEMBER_REMOVED = "LAB_MEMBER_REMOVED"
+    LAB_DISSOLVED = "LAB_DISSOLVED"
+    LEAVE_SUBMITTED = "LEAVE_SUBMITTED"
+    LEAVE_APPROVED = "LEAVE_APPROVED"
+    LEAVE_AUTO_APPROVED = "LEAVE_AUTO_APPROVED"
+    LEAVE_REJECTED = "LEAVE_REJECTED"
+    LEAVE_WITHDRAWN = "LEAVE_WITHDRAWN"
+    LEAVE_CANCELLED = "LEAVE_CANCELLED"
+    LEAVE_EARLY_ENDED = "LEAVE_EARLY_ENDED"
+    LEAVE_EXPIRED = "LEAVE_EXPIRED"
+    LEAVE_COMPLETED = "LEAVE_COMPLETED"
+    LEAVE_TERMINATED = "LEAVE_TERMINATED"
+    RESERVATION_CANCELLED = "RESERVATION_CANCELLED"
+    RESERVATION_EXPIRED = "RESERVATION_EXPIRED"
     QUALIFICATION_SUBMITTED = "QUALIFICATION_SUBMITTED"
     QUALIFICATION_APPROVED = "QUALIFICATION_APPROVED"
     QUALIFICATION_REJECTED = "QUALIFICATION_REJECTED"
@@ -175,6 +194,12 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
             if (not isinstance(ctx, DeniedAuditContext) or reason_code not in reasons
                     or ctx.scope is not Scope.PLATFORM or target_id is not None):
                 raise ValueError("Invalid EQUIP denial metadata.")
+    elif action in RESERVATION_ACTIONS:
+        validate_reservation_fields(ctx, action, result, reason_code)
+        allowed_target = "RESERVATION"
+    elif action in LIFECYCLE_ACTIONS:
+        validate_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = target_for(action)
     elif action in _C08_TARGETS:
         if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
                 or ctx.scope is not Scope.LAB
@@ -234,6 +259,18 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     if action in _EQUIP_TARGETS:
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_equipment_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in RESERVATION_ACTIONS:
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_reservation_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in LIFECYCLE_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful lifecycle events must use record_denial.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_payload(ctx, action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _C08_TARGETS:
