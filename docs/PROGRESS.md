@@ -1,8 +1,28 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-14。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-15。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
+
+## 2026-12-15 M2.P07 配套 B11 QUAL 通知绑定（A，TESTED，分阶段验收）
+
+基于 `origin/main` 的 `a664df8`（PR #33），分支 `feature/qualification-notice-events`。关联 BR-QUAL-01/02、BR-NOTICE-11/24/26/27、UC-11、SEC-REQ-07/08/21/24。
+
+- `notice/services.py` 按接口 §6 校验四事件稳定键、目标、状态、成员与类别归属及新增接收人。沿用现有幂等和历史重放机制，B11 workflow、文案、模型和迁移保持原样。
+- 新增 `notice/test_qualification_notifications_mysql.py`，覆盖申请人兼负责人、结果接收人、错误目标与状态、跨实验室、成员关系错配、重新加入、键不符、混合批次与历史重放。`notice/test_notifications_mysql.py` 的授予用例改用真实资格和 B11 稳定键。
+- 三个 Python 文件通过 `compile()` 语法检查。最初在工具环境执行以下命令时，Django 加载设置时因缺少 `DJANGO_SECRET_KEY` 中止，未连接 MySQL，未执行测试。随后由 A 在本地执行，结果见下文。未跑全量回归。
+
+```powershell
+& ..\lab-safety-management\.venv\Scripts\python.exe -B manage.py test notice.test_qualification_notifications_mysql notice.test_notifications_mysql notice.test_equipment_notifications_mysql notice.tests workflows.test_qualification_mysql --keepdb
+```
+
+### 分阶段验收证据
+
+- 首轮由 A 本地执行上述 MySQL 联合回归，79 项，94.523 秒，`FAILED (errors=4)`。四个错误均来自 `notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data` 的 QUAL 子测试，其余测试未报告失败。事件键映射遗漏四项，回退到 `reservation:3:1:expired`，触发 `notice/services.py:113` 的键与目标不匹配校验。
+- 修复仅调整 `notice/tests.py` 的测试参数，补齐与 `target_id=3` 一致的四个 B11 稳定键，保留全部断言。生产代码和 MySQL 测试均未修改。
+- 第二轮在共享虚拟环境使用进程级离线占位配置执行 `python -B manage.py test notice.tests -v 2`，15/15 通过（0.078 秒），系统检查无问题，跳过数据库初始化。
+
+依据以上两轮证据，本批 QUAL 通知绑定标记为 TESTED（分阶段验收），待 PR 评审。修复后未重新执行完整的 79 项联合回归。
 
 ## 2026-12-15 M2.B11 QUAL 首次取得 workflow · B04/P04 QUAL 审计子批（B，TESTED）
 

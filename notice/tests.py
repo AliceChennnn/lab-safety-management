@@ -147,6 +147,10 @@ class NotificationContractTests(SimpleTestCase):
                         "EQUIPMENT_POLICY_APPROVED": "equipment_policy_request:3:2:approved",
                         "EQUIPMENT_POLICY_REJECTED": "equipment_policy_request:3:2:rejected",
                         "EQUIPMENT_POLICY_INVALIDATED": "equipment_policy_request:3:2:invalidated",
+                        "QUALIFICATION_SUBMITTED": "qualification_request:3:1:submitted",
+                        "QUALIFICATION_APPROVED": "qualification_request:3:2:approved",
+                        "QUALIFICATION_REJECTED": "qualification_request:3:2:rejected",
+                        "QUALIFICATION_GRANTED": "qualification:3:1:granted",
                     }.get(event_type, self.params["event_key"]),
                 ), [])
 
