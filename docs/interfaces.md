@@ -611,6 +611,29 @@ C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `
 
 这两个动作本批只接受 `SUCCESS`。未认证及功能权限的页面前置拒绝沿用既有 PROTECTED_ACCESS 契约；其他业务拒绝和失败审计动作按后续明确的白名单接入。成功审计插入异常向外传播，调用方将首报及开放标记、设备停约、适用异常、成功审计和必要通知放在同一业务保存点内。代结束需要记录使用期间异常时，由 C 在写入 `ended_at` 和释放 ActiveUsage 前完成。当前 C06 可选 usage_id 的本人使用限制及 C09 代结束目标绑定分别由 C 维护。
 
+### C07/C09 普通预约与使用审计（B04/P04，2026-12-15）
+
+契约与 C 的 PR #36 `docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 实际调用逐字对齐，实现在 `audit/reservation_contract.py` 与新增 `audit/usage_contract.py`。全部只接受 `SUCCESS`、`LAB` 范围和已验证 `OperationContext`（`USAGE_OVERDUE` 为 `actor_id=None` 的 `SYSTEM` 上下文）；拒绝/失败仍走既有 `record_denial` 边界，本批不新增拒绝动作。目标主键、前后真实状态、取消原因、`end_method` 与异常去重门控由 C 触发 workflow 在锁内绑定，审计层不查询业务对象、不替代授权。
+
+| 动作 | `target_type` 与角色 | `before_data` | `after_data` / `reason_code` |
+| --- | --- | --- | --- |
+| `RESERVATION_SUBMITTED` | `RESERVATION`；实际 `MEMBER`/`LEADER` | `None` | 仅 `status`、`approval_method`；`PENDING` 必须配 `MANUAL`，`APPROVED` 仅配 `AUTO` 或 `SOLE_LEADER` |
+| `RESERVATION_APPROVED` | `RESERVATION`；当地 `LEADER` | `{"status":"PENDING"}` | 仅 `{"status":"APPROVED"}` |
+| `RESERVATION_REJECTED` | `RESERVATION`；当地 `LEADER` | `{"status":"PENDING"}` | 仅 `{"status":"REJECTED"}`；不写审批自由文本 |
+| `RESERVATION_CANCELLED`（扩展） | `RESERVATION`；原因码与角色见下 | `PENDING` 或 `APPROVED` | `{"status":"CANCELLED"}`；不写取消说明 |
+| `USAGE_STARTED` | `USAGE_RECORD`；`MEMBER`/`LEADER` | `None` | 仅 `{"start_condition":"NORMAL"}` |
+| `USAGE_ENDED` | `USAGE_RECORD`；`MEMBER`/`LEADER`（本人办理，负责人自结束同样用 `OWNER`） | `None` | 仅 `end_condition`（`NORMAL`/`FAULT`）与 `end_method=OWNER` |
+| `USAGE_ENDED_BY_LEADER` | `USAGE_RECORD`；当地 `LEADER`（代办） | `None` | 仅 `end_condition`（`NORMAL`/`FAULT`）与 `end_method=LEADER` |
+| `USAGE_OVERDUE` | `USAGE_RECORD`；`SYSTEM`、`actor_id=None`、无原因码 | `None` | 仅 `{"anomaly_type":"OVERDUE"}`；仅在实际新增超时异常时写 |
+
+`RESERVATION_CANCELLED` 原因码白名单（与 C `reservation.services._CANCELLATION_ROLES` 一致）：
+
+- `OWNER_CANCELLED`：`MEMBER`/`LEADER`，仅本人预约；
+- `LEADER_CANCELLED`：当地 `LEADER` 取消他人预约；
+- `LEAVE_APPROVED`：完整保留 M3 既有契约，仅当地 `LEADER`，状态转换仍为 `PENDING/APPROVED → CANCELLED`。
+
+`RESERVATION_EXPIRED` 与 C08 的 `FAULT_REPORTED`、`USAGE_ANOMALY_MARKED` 契约不变。快照禁止预约用途、取消/驳回/代结束自由文本、故障描述、凭证及额外对象标识。成功审计与业务变更、实际占用释放和必要通知处于 C 的同一业务保存点，审计写入异常向外传播并整体回滚；空结果、重复调用和未实际新增的超时异常不补写审计。C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审计增量及 A 的 NOTICE 绑定进入共同基线后由 C 集中执行，本批审计测试不宣称 C13 通过。
+
 ## 9 workflows 与实现顺序
 
 按触发业务 org/accounts/equipment/qualification/reservation/usage/fault/leave/maintenance 拆文件。底层 service 不反向调用 workflow。典型 approve_leave：锁→重验→到期→savepoint→检查审批/实际使用冲突→选出重叠未执行预约→批准→C取消→通知/审计→提交；预期拒绝只回滚保存点，独立到期事实以外层提交结果为准。禁用、退出、解散、策略、资格、故障同理；明确操作权限、影响范围及通知接收人。

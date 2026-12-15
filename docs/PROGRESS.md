@@ -1266,3 +1266,19 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - `qualification/test_pages_mysql.py` 新增 2 个真实 MySQL 用例：退出→重入后旧 REJECTED 申请详情持续 404 且不泄露证明/驳回文本、新申请绑定新 membership 并可访问、负责人历史访问保留；负责人降权后失去他人（含已处理）申请访问但本人申请仍可见。
 - 验证（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED）：`qualification.test_pages_mysql qualification.test_page_forms` **14/14 通过，35.423 秒**；`notice.test_qualification_notifications_mysql` **8/8 通过，0.870 秒**（确认 #34 合入后 QUAL 通知绑定无回归）；`manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更。未重复 B11 专项、C 线回归及全量测试。
 - P3 非阻塞项：列表最小投影本次一并完成；interfaces §5 补充历史快照状态与当前资格有效性区别、负责人历史访问边界；人工浏览器布局检查仍为待办。
+
+### 2026-12-15 B04/P04 C07/C09 RES 普通预约与 USAGE 审计增量（本地 TESTED）
+
+基于最新 `origin/main` `baca22b`（含 PR #34），分支 `feature/audit-reservation-usage`。依据 C 的 PR #36 `feature/m2-c-res-usage-fault`（HEAD `7bc359e`）`docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 真实调用实现；未合入 C 业务代码、未混入 B12（PR #37）页面。
+
+- 新增七个动作：`RESERVATION_SUBMITTED/APPROVED/REJECTED`、`USAGE_STARTED/ENDED/ENDED_BY_LEADER/OVERDUE`；扩展既有 `RESERVATION_CANCELLED` 原因码 `OWNER_CANCELLED`（MEMBER/LEADER 本人）与 `LEADER_CANCELLED`（LEADER 代取消），完整保留 `LEAVE_APPROVED` 仅 LEADER 契约及 `RESERVATION_EXPIRED` SYSTEM 契约。
+- 新增 `audit/usage_contract.py`，扩展 `audit/reservation_contract.py` 与 `audit/services.py` 枚举、目标映射、角色/范围/原因码/状态转换/字段白名单和 `record_event` 写入分支；USAGE_OVERDUE 强制 `actor_id=None` 的 SYSTEM 上下文。无模型与迁移变更，未改 NOTICE。
+- 新增 `audit/test_reservation_usage_contract_mysql.py`，并运行整个 `audit` 应用定向回归：`python manage.py test audit --noinput -v 1`，**55/55 通过，3.381 秒**（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED），覆盖七动作合法写入、本人/负责人取消、LEAVE 兼容、自动与单负责人审批组合、本人/代结束、SYSTEM 超时，以及非法角色/目标/范围/状态/审批方式/原因码/end_method/SYSTEM 身份/额外字段/敏感字段和审计写入失败传播回滚；AUTH、ORG、LEAVE、EQUIP、QUAL、RES 取消到期、FAULT/USAGE_ANOMALY 既有审计用例同批通过。
+- `manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更，`git diff --check` 通过。
+- 遗留与联调：C07/C09 真实 workflow 已按本契约以 `require_audit_actions` 和固定快照调用，但端到端成功链、通知绑定及 C13 须待 PR #35、#36、本审计 PR 与 A 的 NOTICE 增量进入共同基线后由 C 集中验收；本批不宣称 C13 通过，未重复 B11/B12 专项、C 的 122 项回归及全量测试。
+
+### 2026-12-15 PR #37 合并 main 增量验证
+
+在 B12 HEAD c59afef 上合入 main 3a41d37，docs/PROGRESS.md 冲突按两侧原记录合并；保留 #34 QUAL NOTICE 绑定、#35 预约取消与到期及 #38 RES/USAGE 审计。B12 页面、selector 与修复 P2 的测试相对 c59afef 无生产或测试差异。
+
+独立 MySQL 8.0.46/InnoDB 执行 qualification.test_pages_mysql、qualification.test_page_forms、notice.test_qualification_notifications_mysql，22/22 通过，35.896 秒，0 失败、错误或跳过；包含 P2 退出重入与负责人降权测试。测试库 authm2test172ee588f3d9591b 已销毁，临时实例已清理，开发库未迁移。未重复 B11 专项或全量。人工浏览器布局与 A 的 NOTICE 目标链接仍待跟进。
