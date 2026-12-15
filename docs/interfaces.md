@@ -57,7 +57,18 @@ AUTH 薄层由 B 接入，只有确认本次未提交的基础设施故障才映
 | `logout_current(ctx)` | None | User 锁协调关键业务；删除当前 Session；不可撤销其他设备 Session |
 | `change_password(ctx, *, old_password, new_password)` | None | 统一校验、版本递增、所有旧会话失效；重新登录 |
 
-禁用/恢复由 workflows/accounts.py 组织，禁用前保护最后有效 ADMIN 和禁止自禁用；不在认证服务内直接调用全局 workflow。
+禁用/恢复由 `workflows/accounts.py` 组织，禁用前保护最后有效 ADMIN 和禁止自禁用；不在认证服务内直接调用全局 workflow。
+
+M3.B01 基础批已提供：
+
+- `disable_account(*, request_ctx: RequestContext, target_user_id: int) -> User`
+- `restore_account(*, request_ctx: RequestContext, target_user_id: int) -> User`
+
+两者先取公共全局写锁，再按用户 ID 升序锁定操作者与目标 `User`，随后执行 `lock_session`、锁后取时和 `revalidate_session`。仅有效 `ADMIN` 可调用；自禁用、重复禁用/恢复和最后启用 ADMIN 保护返回 `STATE_CONFLICT`，普通业务身份返回 `PERMISSION_DENIED`，不存在目标返回 `RESOURCE_NOT_FOUND`。禁用成功时 `is_active=False` 且 `session_version += 1`；恢复只置 `is_active=True`，不回滚 `session_version`，因此禁用前旧 Session 不复活，恢复后必须重新登录。
+
+成功审计动作分别为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`target_type="USER"`，仅接受 `PLATFORM_ADMIN` 的 `OperationContext`，快照分别为 `{"status":"ACTIVE"} → {"status":"DISABLED"}` 和 `{"status":"DISABLED"} → {"status":"ACTIVE"}`，不记录密码、Session、IP 以外请求正文或业务私人字段。拒绝及已确认回滚失败在事务外按既有标准原因码调用 `record_denial`；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败审计、不自动重试。
+
+禁用 `BUSINESS` 账号时，本批在同一事务调用 `leave.lifecycle.cancel_disabled_user_pending`，并按其真实 `changed_ids`/`due_ids` 由账号触发 workflow 写请假审计和本人通知；已批准未到期请假保留，恢复账号不恢复已取消请假。预约批量取消、设备待审策略失效、使用异常/占用保留和账号级通知仍以对应 owner 正式批量接口为准；接口未就绪前不得在账号 workflow 中直接改这些模块内部状态。
 
 业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
 
