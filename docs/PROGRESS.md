@@ -1314,3 +1314,22 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - `notice/test_qualification_notification_links_mysql.py` 新增 9 项，通过 B12 页面调用 B11，覆盖实际跳转、自批限制、降权、退出重入、归档、资格失效、错误绑定、通知归属与正文及已读状态保留。
 - 离线使用 Django 5.2.20 和进程内占位配置。`python -B manage.py check` 无问题，`python -B manage.py test notice.test_page_urls qualification.test_page_forms --noinput` 18/18 通过。临时替换查询与权限函数的导航断言 9/9 通过，仅验证分支与路由。
 - 据本地执行人反馈，真实 MySQL 联合回归 38/38 通过，耗时 118.769 秒，失败、错误、跳过均为 0。Django 系统检查正常，测试库正常创建及销毁。四组分别为 QUAL 通知链接 9 项、通知页面 11 项、QUAL 通知绑定 8 项、QUAL 页面 10 项。待人工评审。
+
+## 2026-12-15 M3.A02 第二阶段 · 请假申请、审批与联动（IN_PROGRESS）
+
+- PR #25 最终独立评审 APPROVE，P0/P1/P2/P3 剩余 0/0/0/0，已合入。此前 49/49、14/14、16/16 均为第一阶段独立证据。本次工作树 lab-safety-m3，feature/leave-workflows，fetch 后 HEAD 与 origin/main 均为 `af976005fa85726988d3d04bf73c64ddd00b2e7e`。
+- 第二阶段代码 IMPLEMENTED。UC-22/23、BR-LEAVE-01～39、L01～L08、SEC-REQ-04～07/10/12～15/17/20/21/24。复用 PR #25 的内部转换及 A3/A5，增加人工批准、唯一负责人免审、本人提交与生命周期操作、待审审批、本人历史和通知链接。只读到期游标包含历史成员和归档实验室，SYSTEM 显式批次接入独立审计通知。
+- 复用 #30、#35、#38、#39、#41 所在基线。统一锁计划及授权时刻。独立到期先于用户保存点，批准调用 USAGE 检查与 RES 取消及释放时段。LEAVE 依据真实变化核对审计快照、原因及必要通知回执。沿用 A03 四个事件与规范键，兼容 M2 既有预约取消正文、时间及已读状态。无模型和迁移变更。
+- 共享虚拟环境离线执行 `python manage.py test leave.tests leave.test_services leave.test_workflows notice.tests notice.test_page_urls -v 1 --noinput`，53/53 通过，0.244 秒，无失败、错误或跳过。`python manage.py check` 无问题。进程内 dummy 数据库配置执行 `makemigrations --check --dry-run` 无变化，仅验证模型与迁移文件一致性。`git diff --check` 通过。
+- A 已执行 `python manage.py test leave notice.tests notice.test_page_urls notice.test_notifications_mysql notice.test_c_notifications_mysql notice.test_notification_pages_mysql -v 2`。第二阶段真实 MySQL 联合定向验收 TESTED，147/147 通过，耗时 74.429 秒，0 失败、0 错误、0 跳过。新增 15 项 MySQL workflow 测试全部通过。空库迁移 29/29 通过，Django System Check 正常，测试数据库正常创建及销毁。M3.A02 整体保持 IN_PROGRESS。
+- #36 合入共同基线后联合验收预约提交、审批及开始使用与请假批准并发、到期边界和双方结果一致性。本次未复制 C 的 workflow，未实现统一调度、完整 AUTH/ORG 撤权流程，未进行全项目回归。
+
+## 2026-12-15 M3.A02 第二阶段集中评审整改（IN_PROGRESS）
+
+- 独立评审 REQUEST_CHANGES，P0/P1/P2/P3 为 0/1/3/2。六项整改定向验收 TESTED，增量复核 APPROVE（REVIEWED，P0/P1/P2 为 0/0/0）。上节离线 53/53 和真实 MySQL 147/147（74.429 秒）仅为本次整改前证据。
+- P1-01 在原锁集合内对每轮独立到期重新采时，跨截止时在用户保存点外有界补处理。最终决定重验身份和角色，统一时间用于请假、RES、USAGE、审计、通知及续期。新增可控时钟场景，覆盖审批跨开始、提交、取消、提前结束、自然完成、预约多轮到期、使用超时及 Session 失效。
+- P2-01 仅在 LEAVE 区分已提交的用户操作、用户拒绝后独立事实提交及结果未知。P2-02 沿用 EQUIP 的事务退出注入方式，真实 commit 返回后模拟确认丢失，并在 on_commit 模拟回调异常，分别检查成功与拒绝页面及数据库结果。受控注入不等同于真实网络故障实验。
+- P2-03 双连接测试绑定审批人主键、SQL 参数和行锁查询，分别观察执行开始与返回，核对持锁期间未返回及释放后结果。证据范围限于驱动调用和事务结果，不直接观测 InnoDB 内部等待状态。
+- P3-01 免审批与人工待审重新读库核对审批方式、执行人、创建和决定时间及人工待审空字段。P3-02 同步 PLAN、interfaces 与本记录，保留此前各轮独立验收结果。
+- 本次离线执行 `python manage.py test leave.tests leave.test_services leave.test_workflows -v 1 --noinput`，26/26 通过，0.070 秒，无失败、错误、跳过。`python manage.py check` 正常，进程内 dummy 配置的 `makemigrations --check --dry-run` 无变化。`git diff --check` 通过。
+- A 已执行 `python manage.py test leave.test_workflows_mysql -v 2`。整改后真实 MySQL 25/25 通过，耗时 14.480 秒，含原 15 项和新增 10 项，测试库正常销毁。共享 NOTICE、RES、USAGE、AUTH 及公共事务契约未改动。保留 #36 共同基线最终联合验收、完整 AUTH/ORG 撤权、统一调度及完整集成后全量回归待办。

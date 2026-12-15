@@ -418,11 +418,24 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 | `leave.lifecycle.terminate_membership_leaves(*, ctx, membership_id)` | A01，LAB，已结束的普通成员关系须与 ctx.now 同时。本人 MEMBER 对应 LEFT，其他当地 LEADER 对应 REMOVED | LeaveChanges，仅该关系未完成记录，MEMBER_EXIT 或 MEMBER_REMOVED |
 | `leave.lifecycle.terminate_lab_leaves(*, ctx, lab_id)` | A01，LAB / PLATFORM_ADMIN，同一授权实验室，本次已归档且 archived_at=ctx.now | LeaveChanges，仅该实验室未完成记录，LAB_DISSOLVED |
 
-后三个受限接口先按同一范围处理已发生到期，再处理剩余记录。LeaveChanges.due_ids 与 changed_ids 分别为 SYSTEM 到期和触发业务变更的 frozenset[int]。调用方按最终状态分别审计与通知。相同事实重复调用返回空集合。仅对上述三个受限内部撤权服务，调用者权限、目标范围或可信触发事实不满足要求时，可以统一抛出 `AccessDenied`。普通对象访问仍遵循通用异常规则，功能权限不足用 `AccessDenied`，具体对象缺失或越界用 `ResourceNotFound`。组合流程在可拒绝的用户操作保存点**之前**独立运行 synchronize_due_leaves 并写 SYSTEM 审计通知，之后才进入用户保存点，退出保存点后捕获预期拒绝。被动服务内的补处理无法跨越调用者的回滚。成员结束使用返回记录的 ended_at 作为该事实的时间。B 的原因白名单、C 的预约取消、正式批准与免审流程待接入。
+后三个受限接口先按同一范围处理已发生到期，再处理剩余记录。LeaveChanges.due_ids 与 changed_ids 分别为 SYSTEM 到期和触发业务变更的 frozenset[int]。调用方按最终状态分别审计与通知。相同事实重复调用返回空集合。仅对上述三个受限内部撤权服务，调用者权限、目标范围或可信触发事实不满足要求时，可以统一抛出 `AccessDenied`。普通对象访问仍遵循通用异常规则，功能权限不足用 `AccessDenied`，具体对象缺失或越界用 `ResourceNotFound`。组合流程在可拒绝的用户操作保存点**之前**独立运行 synchronize_due_leaves 并写 SYSTEM 审计通知，之后才进入用户保存点，退出保存点后捕获预期拒绝。被动服务内的补处理无法跨越调用者的回滚。成员结束使用返回记录的 ended_at 作为该事实的时间。第二阶段已接入 #30、#35、#38、#39、#41 所在基线的真实服务。AUTH/ORG 触发的完整撤权仍由相应流程组合。
+
+### M3.A02 第二阶段（IN_PROGRESS，2026-12-15）
+
+- 评审整改前定向验收 TESTED，A 实测 MySQL 147/147 通过（74.429 秒）。本次集中整改定向验收 TESTED，A 实测 MySQL 25/25 通过（14.480 秒），测试库正常销毁，增量复核 APPROVE（REVIEWED，P0/P1/P2 为 0/0/0）。
+- `workflows.leave` 公开前台函数均为关键字参数，要求可信 `request_ctx`、`lab_id`。新建 `submit_leave` 另传 `start_at, end_at, reason`。其余 `approve_leave`、`reject_leave`、`withdraw_leave`、`cancel_future_leave`、`end_leave_early` 另传 `leave_id`，驳回还需 `review_reason`。成功返回 LeaveRequest，拒绝抛公共异常。服务端从真实成员关系决定身份、角色及审批方式，不从客户端接收成员 ID、审批人或时间戳。
+- 公共锁内按 ID 升序一次锁定操作者、申请人和必要接收人。再锁 Session、实验室、成员、请假和审批涉及的同成员预约、时段和实际占用。预约所有人由同一具体成员关系确定。预读只规划锁，最终采时重验身份、权限、对象绑定与接收人集合，变化时拒绝，不补取账号锁。仅新申请适用 A3 唯一正式且有效负责人例外，记 SOLE_LEADER、实际执行人及决定时间。旧待审始终交叉审批。
+- 人工批准与免审共用 A5 查重、USAGE 实际占用冲突查询。每轮以该轮采样时间同步本成员待处理请假及审批范围内重叠未执行预约的到期事实，逐条以 SYSTEM 审计，待审过期通知本人，自然完成不通知。用户决定在其后的保存点内执行，预期拒绝允许独立到期事实提交。批准后由 RES 按重叠 ID 取消并释放时段，LEAVE 以变化前的锁内快照和实际返回 ID 逐条核对结果，按真实 LEADER 和 LEAVE_APPROVED 审计与通知。必要写入失败整体回滚。拒绝及确认失败在外层退出后独立尽力审计，UNKNOWN 和提交后异常不重试、不记失败。
+- 每轮 SYSTEM 处理结束后重新采时。若跨过锁定集合内的请假开始、批准请假有效截止、待审预约开始或批准预约开始窗口截止，先在用户保存点外补处理新到期事实，保留各轮真实时间。预约窗口复用 RES 的 START_GRACE_PERIOD，实际过期由 RES 接口决定。最多处理一轮加锁定的不同截止点数量。时钟回退或无法安全确定决定时间时抛 ServiceUnavailable，整体回滚。无新增到期事实后以最终时刻重验 Session、账号及当前成员角色，同一时刻用于业务校验、实际使用冲突、写入、成功审计、通知及续期，不重新锁 User。新申请的开始时间须严格晚于决定时刻，提前结束与取消按该时刻区分。
+- 提交结果未知时保留 CommitOutcomeUnknown。确认提交后出现异常，用户操作成功沿用 PostCommitError。若用户保存点已拒绝并回滚，LEAVE 使用 PostCommitError 子类保留 HTTP 503 和 POST_COMMIT_ERROR，明确提示请假操作已被拒绝，仅在实际有独立到期变化时说明其已提交。两类异常均不自动重试或补记 FAILED。
+- `leave.selectors.list_due_leave_ids(*, now, lab_id=None, after_id=0, limit=100)` 只读，按主键升序查询大于游标且待审到开始、已批准到有效截止的记录，不过滤历史关系和归档实验室。调度方按实验室分组调用 `workflows.leave.process_due_leaves(*, lab_id, leave_ids)`，此入口拥有外层事务，重取锁后时间，仅处理指定范围并返回实际变化 ID 集合。外层已有事务的调用方继续使用上表的 synchronize_due_leaves。
+- `/labs/<lab_id>/leave/`、`review/` 提供当前成员及当地负责人视图，`/me/leave/` 仅展示 L04 本人历史。通知提交、提前结束链接重验当地负责人，其余请假通知验证实验室和本人后链接有限历史。目标页独立授权。页面仅 POST 写入，时间输入按北京时间精确到分钟，GET/HEAD 不物化到期。
+- LEAVE 和成员移除通知使用 `{target_type小写}:{id}:1:{event_type小写}`，与 ctx.event_key 一致。新增接收人校验真实状态、实验室、当事人及适用时间和原因。人工提交和提前结束通知其他有效负责人，批准、驳回、待审过期通知申请人。免审、本人撤回和生效前取消只显示操作结果，发生预约取消时另按预约通知。必要回执逐项核对事件、键、目标、范围与完整接收人集合。
+- M3 的 `RESERVATION_CANCELLED` 仅新增 `data={"reason_code":"LEAVE_APPROVED"}` 固定文案，核对真实取消原因与预约者。沿用 `reservation:{id}:1:cancelled`。M2 空 data 继续有效。仅真实请假取消的两种固定正文允许相互重放，保留原文、时间和已读状态。其他模板冲突规则不变。
 
 ### A4 NOTICE 实施细化（待人工确认）
 
-- 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 原有 27 种及 M2 EQUIP 新增 4 种固定纯文本模板只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。
+- 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 原有 27 种、M2 EQUIP 新增 4 种及 M3 新增 4 种固定纯文本模板除上述请假取消预约特例外只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。
 - 下表的“当事人”指 workflow 从真实业务对象确定的申请人、受益人、报告人或受影响用户。NOTICE 验证当事人为存在的 BUSINESS 账号，允许保存合法的历史或失权结果。当前负责人及成员校验复用 ORG 权限接口。创建与加入事件另查真实申请的状态、范围和适用的申请人绑定。创建成功使用新实验室范围，批准前的申请和拒绝结果使用平台范围。
 
 | `event_type` | 新写入接收人 | 范围 | `target_type` |
@@ -441,7 +454,9 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 | `MANUAL_RESERVATION_SUBMITTED` | 有效当地负责人，排除预约者 | LAB | `RESERVATION` |
 | `MANUAL_RESERVATION_APPROVED`、`MANUAL_RESERVATION_REJECTED`、`RESERVATION_CANCELLED`（被动取消）、`RESERVATION_EXPIRED` | 预约当事人 | LAB | `RESERVATION` |
 | `RESERVATION_CANCELLED_BY_FAULT`（确认故障导致实际取消） | 受影响预约的预约者 | LAB | `RESERVATION` |
-| `LEAVE_SUBMITTED` | 有效当地负责人 | LAB | `LEAVE_REQUEST` |
+| `LEAVE_SUBMITTED`、`LEAVE_ENDED_EARLY` | 其他有效当地负责人 | LAB | `LEAVE_REQUEST` |
+| `LEAVE_TERMINATED`、`LEAVE_CANCELLED_BY_DISABLE` | 受影响申请人 | LAB | `LEAVE_REQUEST` |
+| `MEMBER_REMOVED` | 被移除成员 | LAB | `LAB_MEMBERSHIP` |
 | `LEAVE_APPROVED`、`LEAVE_REJECTED`、`LEAVE_EXPIRED` | 请假申请人 | LAB | `LEAVE_REQUEST` |
 | `FAULT_SUSPECTED`（首次报告） | 有效当地负责人 | LAB | `FAULT_REPORT` |
 | `FAULT_DISMISSED`（确认未发现故障） | 报告人及受影响用户 | LAB | `FAULT_REPORT` |
@@ -469,7 +484,7 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 #### 历史通知重放（A 提议，待 B/C 人工确认）
 
 - 可信 workflow 须先完成当前操作授权。对已存在的同接收人、同事件键通知，NOTICE 比较事件类型、实验室范围、目标、标题及正文。语义一致时返回原记录作为内部去重回执，保留其创建时间、已读状态和内容。禁用、免职、退出或原申请状态变化后，仍可对历史同语义事件取得该回执。用户读取通知、访问目标及重新执行业务均须各自完成当前授权和校验。
-- 新增接收人须通过当前事件的接收资格及对象范围校验。批次混合已有与新增通知时，任一新增校验失败即整批失败，已有通知保持原值。任何语义冲突均抛出 `NotificationEventConflict`，包括固定模板更新导致旧键对应的标题或正文发生变化。
+- 新增接收人须通过当前事件的接收资格及对象范围校验。批次混合已有与新增通知时，任一新增校验失败即整批失败，已有通知保持原值。除 M3.A02 已核实的请假取消预约固定正文兼容外，任何语义冲突均抛出 `NotificationEventConflict`，包括固定模板更新导致旧键对应的标题或正文发生变化。
 
 ## 7 reservation / usage / fault（C）
 
@@ -583,7 +598,7 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 
 终止原因与角色严格对应：`MEMBER_EXIT` 对应 MEMBER，`MEMBER_REMOVED` 对应 LEADER，`LAB_DISSOLVED` 对应 PLATFORM_ADMIN。自然到期使用 SYSTEM，禁用撤销待审记录使用实际 PLATFORM_ADMIN。`LEAVE_CANCELLED_BY_DISABLE` 是 A 的通知事件名，审计动作仍为 `LEAVE_CANCELLED`。不记录请假原因、审批理由或其他自由文本。
 
-拒绝及已确认回滚的失败在外层事务结束后调用 `record_denial` 独立尽力写入。允许 DENIED 的 `AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`，以及 FAILED 的 `SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`。匿名和未独立验证范围的失败使用 PLATFORM 且不带目标。记录 MANAGEMENT_ERROR 前须取得回执并确认回滚；UNKNOWN、PostCommitError 不写失败或重试。LEAVE 和 ORG 真实 workflow、SYSTEM 到期和通知组合仍需 A 联调。
+拒绝及已确认回滚的失败在外层事务结束后调用 `record_denial` 独立尽力写入。允许 DENIED 的 `AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`，以及 FAILED 的 `SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`。匿名和未独立验证范围的失败使用 PLATFORM 且不带目标。记录 MANAGEMENT_ERROR 前须取得回执并确认回滚；UNKNOWN、PostCommitError 不写失败或重试。LEAVE 的前台流程、SYSTEM 到期和通知已接入，待 MySQL 验收及 ORG 联调。
 
 ### RES 请假取消与自然到期审计（C 已确认，待联调）
 

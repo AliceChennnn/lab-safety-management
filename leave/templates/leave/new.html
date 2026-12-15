@@ -1,0 +1,12 @@
+{% extends "workspace.html" %}
+{% block title %}新建请假 · {{ lab.name }}{% endblock %}
+{% block content %}
+<h1>向{{ lab.name }}请假</h1>
+<p>请按北京时间填写未来时段。批准后，时间重叠的未执行预约会整单取消。取消或提前结束请假不会恢复预约。</p>
+<form class="card" method="post">
+    {% csrf_token %}
+    {% include "components/form_fields.html" %}
+    <button class="button" type="submit">提交申请</button>
+    <a class="button button--secondary" href="{% url 'leave:mine' lab.id %}">返回列表</a>
+</form>
+{% endblock %}
