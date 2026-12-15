@@ -45,6 +45,10 @@ EXPECTED_EVENT_CONTRACTS = {
     "RESERVATION_CANCELLED": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
     "RESERVATION_CANCELLED_BY_FAULT": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
     "RESERVATION_EXPIRED": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
+    "MEMBER_REMOVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_MEMBERSHIP"),
+    "LEAVE_ENDED_EARLY": (RecipientKind.LAB_LEADER, Scope.LAB, "LEAVE_REQUEST"),
+    "LEAVE_TERMINATED": (RecipientKind.SUBJECT, Scope.LAB, "LEAVE_REQUEST"),
+    "LEAVE_CANCELLED_BY_DISABLE": (RecipientKind.SUBJECT, Scope.LAB, "LEAVE_REQUEST"),
     "LEAVE_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "LEAVE_REQUEST"),
     "LEAVE_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "LEAVE_REQUEST"),
     "LEAVE_REJECTED": (RecipientKind.SUBJECT, Scope.LAB, "LEAVE_REQUEST"),
@@ -122,7 +126,7 @@ class NotificationContractTests(SimpleTestCase):
             return create_notifications(**(self.params | overrides))
 
     def test_all_templates_use_bounded_fixed_plain_text_and_no_data(self):
-        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 31)
+        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 35)
         self.assertEqual(EVENTS.keys(), EXPECTED_EVENT_CONTRACTS.keys())
         for event_type, (recipient_kind, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             with self.subTest(event_type=event_type):

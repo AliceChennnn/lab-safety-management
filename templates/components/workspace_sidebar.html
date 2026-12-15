@@ -6,9 +6,12 @@
     <li><a class="nav-link" href="{% url 'org:lab_discovery' %}"{% if request.resolver_match.view_name == 'org:lab_discovery' %} aria-current="page"{% endif %}>实验室发现</a></li>
     <li><a class="nav-link" href="{% url 'org:my_creation_requests' %}"{% if request.resolver_match.view_name == 'org:my_creation_requests' %} aria-current="page"{% endif %}>我的创建申请</a></li>
     <li><a class="nav-link" href="{% url 'org:my_join_requests' %}"{% if request.resolver_match.view_name == 'org:my_join_requests' %} aria-current="page"{% endif %}>我的加入申请</a></li>
-    {% if lab.is_member %}<li><a class="nav-link" href="{% url 'equipment:category_list' lab.id %}">设备类别与设备</a></li>
+    <li><a class="nav-link" href="{% url 'leave:history' %}">我的请假历史</a></li>
+    {% if lab.is_member %}<li><a class="nav-link" href="{% url 'leave:mine' lab.id %}">我的请假</a></li>
+    <li><a class="nav-link" href="{% url 'equipment:category_list' lab.id %}">设备类别与设备</a></li>
     <li><a class="nav-link" href="{% url 'qualification:mine' lab.id %}"{% if request.resolver_match.view_name == 'qualification:mine' %} aria-current="page"{% endif %}>我的资格</a></li>{% endif %}
     {% if review_lab %}
+        <li><a class="nav-link" href="{% url 'leave:reviews' review_lab.id %}">请假审批</a></li>
         <li><a class="nav-link" href="{% url 'org:lab_home' review_lab.id %}">{{ review_lab.name }}</a></li>
         <li><a class="nav-link" href="{% url 'org:join_review_list' review_lab.id %}"{% if request.resolver_match.view_name == 'org:join_review_list' %} aria-current="page"{% endif %}>加入审批{% include "components/pending_badge.html" %}</a></li>
     {% endif %}

@@ -5,7 +5,8 @@ from django.utils.timezone import is_aware
 
 from accounts.permissions import require_business_account
 from common.context import RequestContext
-from common.exceptions import InvalidInput
+from common.exceptions import InvalidInput, ResourceNotFound
+from org.permissions import require_lab_leader, require_lab_member
 
 from .models import LeaveRequest
 
@@ -94,6 +95,12 @@ def has_leave_request_conflict(
     return requests.exists()
 
 
+_HISTORY = (
+    "id", "lab_name_snapshot", "start_at", "end_at", "effective_end_at",
+    "status", "reason", "reviewed_at", "review_reason",
+)
+
+
 def list_my_leave_history(*, ctx: RequestContext) -> list[dict]:
     """Own records across membership changes. Dates alone never imply approval."""
     if not isinstance(ctx, RequestContext):
@@ -102,6 +109,63 @@ def list_my_leave_history(*, ctx: RequestContext) -> list[dict]:
     return list(
         LeaveRequest.objects.filter(membership__user_id=actor.pk)
         .order_by("-created_at", "-pk")
-        .values("id", "lab_name_snapshot", "start_at", "end_at", "effective_end_at",
-                "status", "reason", "reviewed_at", "review_reason")
+        .values(*_HISTORY)
     )
+
+
+def list_due_leave_ids(*, now, lab_id=None, after_id=0, limit=100) -> list[int]:
+    """Read candidates only, including records with archived labs or ended memberships."""
+    if (not isinstance(now, datetime) or not is_aware(now)
+            or type(after_id) is not int or not 0 <= after_id < 2**63
+            or type(limit) is not int or not 0 < limit < 2**63
+            or (lab_id is not None and (type(lab_id) is not int or not 0 < lab_id < 2**63))):
+        raise InvalidInput()
+    rows = LeaveRequest.objects.filter(
+        Q(status="PENDING", start_at__lte=now) | Q(status="APPROVED", effective_end_at__lte=now),
+        pk__gt=after_id,
+    )
+    if lab_id is not None:
+        rows = rows.filter(membership__lab_id=lab_id)
+    return list(rows.order_by("pk").values_list("pk", flat=True)[:limit])
+
+
+def _detail(rows, leave_id, *extra):
+    if type(leave_id) is not int or not 0 < leave_id < 2**63:
+        raise ResourceNotFound()
+    try:
+        return rows.values(*_HISTORY, *extra).get(pk=leave_id)
+    except LeaveRequest.DoesNotExist:
+        raise ResourceNotFound() from None
+
+
+def history_detail(*, user_id, leave_id, lab_id=None):
+    """Only for an authenticated business account. Optional scope binds a notification."""
+    rows = LeaveRequest.objects.filter(membership__user_id=user_id)
+    if lab_id is not None:
+        rows = rows.filter(membership__lab_id=lab_id)
+    return _detail(rows, leave_id)
+
+
+def _current(user_id, lab_id, review):
+    if type(lab_id) is not int or not 0 < lab_id < 2**63:
+        raise ResourceNotFound()
+    if review:
+        require_lab_leader(user_id, lab_id)
+        return LeaveRequest.objects.filter(membership__lab_id=lab_id)
+    member = require_lab_member(user_id, lab_id)
+    return LeaveRequest.objects.filter(membership=member)
+
+
+def list_current_leaves(*, user_id, lab_id, review=False, now):
+    rows = _current(user_id, lab_id, review)
+    fields = ["id", "start_at", "end_at", "status", "lab_name_snapshot"]
+    if review:
+        rows = rows.filter(status="PENDING", start_at__gt=now).exclude(membership__user_id=user_id)
+        fields.append("membership__user__username")
+    return list(rows.order_by("start_at" if review else "-created_at", "pk").values(*fields))
+
+
+def current_detail(*, user_id, lab_id, leave_id, review=False):
+    rows = _current(user_id, lab_id, review)
+    return _detail(rows, leave_id, "approval_method", "created_at",
+                   "membership__user_id", "membership__user__username")
