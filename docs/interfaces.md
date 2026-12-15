@@ -548,14 +548,16 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 
 页面路由与 `docs/page-navigation.md` 保持一致：`/platform/audit/`（`audit:platform_list`）和 `/labs/<lab_id>/audit/`（`audit:lab_list`）。分页固定 20 条，按 `-occurred_at, -pk` 倒序；输出字段仅含时间、操作者 ID/账号名/角色、范围、实验室、动作、目标、结果、原因码、来源 IP 和状态快照，不投影 `detail`、`event_id`、`request_id` 或 Session 信息。应用不提供编辑、删除、导出或清理入口；课程项目期间不主动删除审计数据。
 
-每次成功查询在 GET 的 `observed_outer_transaction` 读事务内追加一条 `AUDIT_QUERIED`：
+每次成功的前台文档 GET 查询在 GET 的 `observed_outer_transaction` 读事务内追加一条 `AUDIT_QUERIED`；HEAD、`Sec-Fetch-Dest` 非 document 或带 `HX-Request`/`X-Requested-With` 等后台标记的请求不进入前台 Session 续期事务，访问审计由 `audit.services` 使用独立的 `observed_outer_transaction` 仅写入该审计行。审计查询页当前没有后台局部刷新入口，该兼容路径用于保证允许的 HEAD/非前台 GET 不因缺少调用方事务返回 500。
 
 | 调用身份 | scope / lab_id | target | after_data |
 | --- | --- | --- | --- |
 | PLATFORM_ADMIN | PLATFORM / None | 无 | `{"returned_count": <本页条数>}` |
 | 当前实验室 LEADER | LAB / 已验证 lab_id | 无 | `{"returned_count": <本页条数>}` |
 
-该动作只接受 SUCCESS、无 `reason_code`、无目标、`before_data=None`，且 `after_data` 只能包含 0～100 的整数 `returned_count`。它是查询后的审计追加，不调用 selector，因此不会递归产生查询结果；审计写入失败时 GET 事务回滚并按服务不可用处理，不返回未留痕的查询页。非法筛选、普通成员和跨实验室访问不写 `AUDIT_QUERIED`，仍由统一页面保护逻辑记录相应拒绝审计。
+该动作只接受 SUCCESS、无 `reason_code`、无目标、`before_data=None`，且 `after_data` 只能包含 0～100 的整数 `returned_count`。它是查询后的审计追加，不调用 selector，因此不会递归产生查询结果；前台 GET 审计写入失败时 GET 事务回滚并按服务不可用处理，不返回未留痕的查询页，HEAD/非前台 GET 的独立审计事务失败同样进入统一错误响应。非法筛选、普通成员和跨实验室访问不写 `AUDIT_QUERIED`，仍由统一页面保护逻辑记录相应拒绝审计。
+
+平台查询包含 `AUDIT_QUERIED` 行。为避免连续翻页时本页访问事件成为下一页最新记录而造成 offset 偏移、重复或遗漏，页面在首次查询时生成服务端 `as_of` 时间快照（锁后/请求开始时间，并截断未来的 `occurred_to`），分页链接保留该参数；当前请求新写入的访问事件晚于快照，不进入本次结果，后续页沿用同一快照。用户重新提交筛选表单时不继承旧 `as_of`，按新查询重新生成快照。负责人查询固定排除 `AUDIT_QUERIED`，同一快照机制只用于避免其他并发新增日志造成翻页漂移。
 
 ### ORG 创建与加入审计（B04/P04）
 

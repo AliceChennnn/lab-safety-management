@@ -92,6 +92,72 @@ class AuditQueryPageMySQLTests(BusinessMySQLTestCase):
             2,
         )
 
+    def test_head_and_background_get_use_audit_only_transaction(self):
+        head_response = self.platform.head(PLATFORM_URL)
+        self.assertEqual(head_response.status_code, 200)
+        self.assertEqual(
+            AuditLog.objects.filter(
+                action=Action.AUDIT_QUERIED, actor_id=self.admin.pk, scope="PLATFORM",
+            ).count(),
+            1,
+        )
+
+        lab_url = f"/labs/{self.lab1.pk}/audit/"
+        background_response = self.leader_client.get(lab_url, HTTP_HX_REQUEST="true")
+        self.assertEqual(background_response.status_code, 200)
+        self.assertEqual(
+            AuditLog.objects.filter(
+                action=Action.AUDIT_QUERIED, actor_id=self.leader.pk, scope="LAB",
+            ).count(),
+            1,
+        )
+
+    def test_platform_pagination_snapshot_excludes_new_access_events(self):
+        base_time = timezone.now() - timedelta(minutes=5)
+        seeded_ids = []
+        for index in range(21):
+            row = AuditLog.objects.create(
+                actor=self.admin,
+                actor_role=ActorRole.PLATFORM_ADMIN,
+                scope=Scope.PLATFORM,
+                lab_id=None,
+                action=Action.AUDIT_QUERIED,
+                result=Result.SUCCESS,
+                target_type="",
+                target_id=None,
+                after_data={"returned_count": 0},
+                source_ip="203.0.113.10",
+                occurred_at=base_time + timedelta(seconds=index),
+                request_id=uuid4().hex,
+            )
+            seeded_ids.append(row.pk)
+
+        first = self.platform.get(PLATFORM_URL, {"action": Action.AUDIT_QUERIED})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(len(first.context["page_obj"]), 20)
+        snapshot = first.context["request"].GET["as_of"]
+
+        second = self.platform.get(PLATFORM_URL, {
+            "action": Action.AUDIT_QUERIED,
+            "page": 2,
+            "as_of": snapshot,
+        })
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(len(second.context["page_obj"]), 1)
+
+        first_ids = {row["id"] for row in first.context["page_obj"]}
+        second_ids = {row["id"] for row in second.context["page_obj"]}
+        self.assertFalse(first_ids & second_ids)
+        self.assertEqual(first_ids | second_ids, set(seeded_ids))
+        self.assertEqual(
+            AuditLog.objects.filter(
+                action=Action.AUDIT_QUERIED,
+                actor_id=self.admin.pk,
+                after_data__returned_count__in=(20, 1),
+            ).count(),
+            2,
+        )
+
     def test_lab_leader_is_scoped_to_current_lab(self):
         own = self.log(lab=self.lab1, actor=self.leader)
         self.log(lab=self.lab2, actor=self.other_leader)

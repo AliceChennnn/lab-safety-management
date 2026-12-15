@@ -1360,7 +1360,7 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 ## 2026-12-15 M3.B04 审计查询基础批（B，IN_PROGRESS）
 
-基于最新 `origin/main` `73ec421ec4892d0628463faa4c83818455eecfb6` 创建 `feature/audit-query`。M3.B01 基础批保留在独立本地分支 `feature/account-disable-restore`（`5cc695f`），未混入本分支；本批已推送并创建 PR [#44](https://github.com/AliceChennnn/lab-safety-management/pull/44)，初始实现提交 `ecabdeb`。
+基于最新 `origin/main` `73ec421ec4892d0628463faa4c83818455eecfb6` 创建 `feature/audit-query`。M3.B01 基础批保留在独立本地分支 `feature/account-disable-restore`（`5cc695f`），未混入本分支；本批已推送并创建 PR [#44](https://github.com/AliceChennnn/lab-safety-management/pull/44)，初始实现提交 `ecabdeb`，PR 状态文档补充提交 `9bd30a6`。A 已完成首轮评审：权限范围、字段投影、`AUDIT_QUERIED` 留痕和负责人侧排除访问审计的总体设计通过，同时提出 P2-01、P2-02 和 P3-01 整改项。
 
 关联 UC-24、BR-AUDIT-08～17、SEC-REQ-17/18/21。正式口径为：平台管理员全局查询；当地负责人仅查当前实验室授权业务日志，不查平台登录/账号/审计访问记录；普通成员无查询权；任何业务角色不能经应用接口修改、删除或导出日志；不返回 `detail` 自由文本等非必要字段；查询访问本身留痕且不递归。
 
@@ -1372,7 +1372,26 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - GET 查询在 `observed_outer_transaction` 读事务内追加访问审计；未使用要求全局写业务事务的 `business_savepoint()`。审计写入异常会使该次 GET 事务回滚并进入统一错误页，不返回未留痕结果。非法筛选、普通成员和跨实验室访问不产生 `AUDIT_QUERIED`，拒绝仍走统一 `PROTECTED_ACCESS` 审计。
 - 未新增迁移：`Action` 为字符串枚举，`AuditLog` 现有字段和索引可支持本批查询。未实现日志删除、导出、统计或定时清理；按 BR-AUDIT-14，课程项目期间不主动清理，90 天保留由只追加和部署/数据库备份策略承接。
 
-### 真实验收
+### 2026-12-15 首轮评审整改
+
+针对 PR #44 的评审意见完成本地整改，尚未推送请求复审：
+
+- P2-01：前台文档 GET 继续复用 Session 锁后的 `observed_outer_transaction`；HEAD 和带后台请求标记的非前台 GET 不进入前台 Session 续期事务时，`AUDIT_QUERIED` 改由审计服务自己的 `observed_outer_transaction` 写入，不再因缺少调用方事务返回 500，也不漏记允许请求的访问事件。
+- P2-02：分页查询先物化 `Paginator.count` 和当前页行，再写本次访问审计；首次查询生成并在分页链接保留 `as_of` 稳定时间快照，后续页不把翻页过程中新产生的 `AUDIT_QUERIED` 计入同一结果窗口，避免 offset 偏移、重复或遗漏。重新提交筛选表单会生成新快照。
+- P3-01：同步更新本文件、`docs/PLAN.md` 和 `docs/interfaces.md` 中的 PR/评审状态、事务边界与分页快照契约。
+
+整改后在同一独立 MySQL/InnoDB 环境执行：
+
+| 命令范围 | 结果 |
+| --- | --- |
+| `audit.test_query_pages_mysql` | 6/6 通过，71.430s |
+| `audit` 全应用 | 64/64 通过，87.103s |
+| `manage.py check` | 无问题 |
+| `git diff --check` | 无空白错误 |
+
+新增用例覆盖 HEAD/后台 GET 的审计独立事务，以及平台连续分页时 21 条预置访问日志与翻页新增审计不重叠、不遗漏。
+
+### 初始真实验收
 
 独立 MySQL/InnoDB（`127.0.0.1:3400`，一次性测试库 `test_lab_safety_pr30`）执行：
 
@@ -1386,6 +1405,6 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 ### 未完成边界
 
-- 本批只完成应用内只读查询、访问留痕和基础页面；PR #44 评审、完整人工走查、截图和课程报告归档仍待完成，当前不宣称已合并或最终验收通过。
+- 本批只完成应用内只读查询、访问留痕、基础页面和首轮评审整改；整改提交尚待推送并由 A 复审，完整人工走查、截图和课程报告归档仍待完成，当前不宣称已合并或最终验收通过。
 - 90 天以前日志的归档/清理部署任务、数据库备份恢复和超级权限下防篡改不属于本应用接口范围，未在本批虚构实现。
 - B01 的预约/使用/设备策略/账号通知跨模块依赖仍按原交接清单等待 C/A/B 其他批次；B04 不阻塞这些接口协调。

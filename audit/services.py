@@ -7,7 +7,7 @@ from django.db import Error, connection
 
 from common.context import AnonymousAuditContext, DeniedAuditContext, OperationContext
 from common.enums import ActorRole, Scope
-from common.transactions import business_savepoint
+from common.transactions import business_savepoint, observed_outer_transaction
 from org.models import LabRequestStatus
 
 from .models import AuditLog, Result
@@ -311,9 +311,14 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
             raise ValueError("Audit query access must use a successful event.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_query_payload(action, before_data, after_data)
-        if not connection.in_atomic_block:
-            raise ValueError("Audit query access requires the caller's read transaction.")
-        return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+        audit_fields = {**fields, "before_data": before_data, "after_data": after_data}
+        if connection.in_atomic_block:
+            return AuditLog.objects.create(**audit_fields)
+        # HEAD and non-document GET requests do not enter the foreground
+        # session-refresh transaction. The access event is the only write, so
+        # give it its own observed audit transaction instead of skipping it.
+        with observed_outer_transaction(request_id=ctx.request_id):
+            return AuditLog.objects.create(**audit_fields)
     if action in QUAL_ACTIONS:
         if result != Result.SUCCESS:
             raise ValueError("Unsuccessful qualification events must use record_denial.")

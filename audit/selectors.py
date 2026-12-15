@@ -70,6 +70,11 @@ def _apply_actor_filter(queryset: QuerySet, actor: str | None) -> QuerySet:
     return queryset.filter(actor__username__icontains=text)
 
 
+def parse_datetime(value: str | None):
+    """Parse a user-supplied filter or pagination snapshot timestamp."""
+    return _parse_datetime(value or "")
+
+
 def normalize_filters(
     *,
     occurred_from: str | None = None,
