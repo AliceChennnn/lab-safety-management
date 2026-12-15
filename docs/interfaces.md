@@ -336,6 +336,40 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 - 待审申请一律走人工交叉审批，单负责人例外只适用于直接授予，不得用于已有待审申请。旧成员关系下的历史申请在其关系结束后不能批准，重新加入后新申请绑定新成员关系，历史记录保留。
 - 合法 Session 续期与业务变更同保存点，业务、审计或通知任一写入失败都会连同续期一并回滚。预期拒绝、已确认回滚、提交结果未知和提交后异常沿用第 2 节：前两者独立写 `DENIED`/`FAILED`，后两者不补写、不重放。
 
+### QUAL 页面路由与 NOTICE 目标交接（B12，2026-12-15）
+
+B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualification`，页面层不重算事务、审批、审计、通知或 Session 续期。路由由 `qualification.urls` 提供（`app_name="qualification"`），并在 `config/urls.py` 以空前缀挂载。
+
+| URL name | 方法与路径 | 访问主体 |
+| --- | --- | --- |
+| `qualification:mine` | GET `/labs/<lab_id>/my-qualifications/` | 当前有效成员；仅本人当前有效资格摘要 |
+| `qualification:my_detail` | GET `/labs/<lab_id>/my-qualifications/<qualification_id>/` | 同一当前成员关系且资格仍在当前有效集合；含本人培训人、日期、证明 |
+| `qualification:my_history` | GET `/me/history/qualifications/` | 已登录 BUSINESS 账号；直接使用 `list_own_qualification_history`，仅跨实验室摘要，无证明/培训人字段、无详情链接 |
+| `qualification:request_create` | GET/POST `/labs/<lab_id>/qualification-requests/new/` | 当前有效成员，仅为本人提交；POST 走 B11 `submit_qualification_request` |
+| `qualification:request_list` | GET `/labs/<lab_id>/qualification-requests/` | 当前有效负责人；按实验室列出申请 |
+| `qualification:request_detail` | GET `/labs/<lab_id>/qualification-requests/<request_id>/` | 当前有效负责人（含已处理申请的审批职责只读访问）**或**申请受益成员关系与当前有效成员关系一致的本人；其他成员、退出后重新加入的新成员关系均 404 |
+| `qualification:request_approve` | POST `.../<request_id>/approve/` | 负责人；B11 强制非受益人交叉审批 |
+| `qualification:request_reject` | POST `.../<request_id>/reject/` | 负责人；原因表单校验后由 B11 校验状态与职责分离 |
+| `qualification:grant` | GET/POST `/labs/<lab_id>/qualifications/grant/` | 负责人；受益人/类别选项由服务端按当前实验室有效成员和需资格类别生成，单负责人自授例外由 B11 判定 |
+
+- 表单（`qualification.forms`）使用 `StrictForm` 拒绝额外字段；类别、受益成员均为服务端选项的 `TypedChoiceField`，伪造外实验室 ID 在表单层即 400，B11 锁内仍再次绑定真实对象。GET/HEAD 只读，POST 经 CSRF 与公共 `protected_page` 事务/异常映射；页面不自行写拒绝审计。
+- 培训证明（`training_evidence`）与培训人仅出现在：受益成员本人当前成员关系下的申请详情、负责人审批详情、受益人本人当前资格详情。负责人申请列表使用独立最小投影（编号、受益人、类别、状态、提交时间），不加载培训证明、驳回原因等详情字段；历史页、列表页和跨用户响应均不输出敏感字段；模板自动转义。
+- 申请详情的本人授权以申请单 `beneficiary_membership_id` 与当前 `LabMembership.pk` 相等为准，而非账号 ID：退出/被移除后旧成员关系 ENDED，页面统一 404；重新加入生成新成员关系，不恢复旧申请详情，新申请挂接新关系后可正常访问。当前有效负责人可在任一时点查看本实验室 PENDING/APPROVED/REJECTED 申请以履行审批与查询职责；降权为普通成员后该实验室范围访问立即按受益人绑定收敛，负责人路由（列表、审批、授予）返回 403。退出、被移除、实验室归档后 `get_lab_overview`/成员校验不通过，实验室范围页面统一 404。
+- `qualification:my_history` 是账号级已存资格快照摘要，包含既往成员关系记录，其“有效/失效”等存储状态不代表当前仍具备该资格；当前资格以 `mine`/`my_detail` 的实时有效集合为准。
+
+**给 A 的 NOTICE 目标绑定（B12 未改 `notice/targets.py`；QUAL 通知服务端绑定校验已随 PR #34 合入 `baca22b`，目标链接待 A 接入）：**
+
+| 事件 | `target_type` / `target_id` | 建议 reverse 与参数 | 接收人落地页 |
+| --- | --- | --- | --- |
+| `QUALIFICATION_SUBMITTED` | `QUALIFICATION_REQUEST` / 申请单 ID，`lab_id` 在事件数据 | `qualification:request_detail`，kwargs `lab_id, request_id` | 负责人审批详情；申请人不是审批人时不显示操作表单（B11 仍为最终权威） |
+| `QUALIFICATION_APPROVED` | 同上 | 同上 | 申请人查看结果；批准后页内可转 `qualification:my_detail`（`granted_qualification_id`） |
+| `QUALIFICATION_REJECTED` | 同上 | 同上 | 申请人查看驳回原因 |
+| `QUALIFICATION_GRANTED` | `QUALIFICATION` / 新资格 ID，`lab_id` 在事件数据 | `qualification:my_detail`，kwargs `lab_id, qualification_id` | 受益人本人当前资格详情；B12 无负责人资格管理详情（留 M3） |
+
+- 目标解析必须复用现有隐藏链接契约：接收人已退出/被移除、实验室归档、资格失效或对象跨实验室时，reverse 前的选择器/权限校验抛 `ResourceNotFound`/`AccessDenied`，`notice.targets` 返回 `None`，不新增通知直达权限。
+- `QUALIFICATION_REQUEST` 不提供申请人历史申请列表页（B12 范围外）；成员关系结束后的审批类通知没有合法页面入口，按隐藏链接处理，不为此恢复旧成员访问。
+- 本人历史资格通知（若 M3 产生）只有 `qualification:my_history` 摘要页，不支持定位到已离开实验室的单条详情。
+
 ## 6 leave / notice（A）
 
 | 函数候选 | 返回 | 约束 |
@@ -412,6 +446,8 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 
 - 数据库保证外键、`(recipient, event_key)` 唯一，以及目标字段同时为空或同时有效填值（非空类型和大于零的 ID）。服务另校验事件与目标类型的组合、ID 范围、固定文本长度及验证能力范围内的业务绑定。B/C 的 QUAL、RES、USAGE、FAULT 和 A 的 LEAVE workflow 须在锁内核对真实对象、状态、归属实验室和接收人。
 - B07 调用 `create_notifications(recipient_ids=..., ...)` 或 `create_notification(recipient_id=..., ...)`，传表中事件及目标类型、`ctx.scope=Scope.LAB`、`ctx.lab_id=request.lab_id`、`target_id=request.pk`、`data={}`。仅四个 EQUIP 事件强制键为 `equipment_policy_request:{request.pk}:` 加以下后缀。提交对应 PENDING / `1:submitted`，批准对应 APPROVED / `2:approved`，拒绝对应 REJECTED / `2:rejected`，失效对应 INVALIDATED / `2:invalidated`。新增接收人按真实 EquipmentPolicyRequest 状态及 requested_by_id 校验，历史重放沿用 A4。B07 负责账号及业务对象加锁、Session 重验、锁内确定完整接收人集合及业务、成功审计、必要通知原子提交。通知详情仅向当前有效当地负责人显示 `equipment:request_detail` 链接。按通知实验室及申请 ID 重查真实申请，提交事件排除申请人，结果事件限申请人。历史链接不要求申请仍处于原状态。失权或绑定不符时保留本人正文并隐藏链接，目标页独立授权。
+- B11 四事件沿用 LAB 范围及 `data={}`。新增接收人时，NOTICE 按目标主键查库，成员关系和设备类别均须属于 `ctx.lab_id`。申请的 `requested_by_id` 必须等于受益成员的用户 ID。提交绑定 PENDING 和 `qualification_request:{id}:1:submitted`，仅发给有效当地负责人，包含具备该身份的申请人。批准绑定 APPROVED 和 `qualification_request:{id}:2:approved`，驳回绑定 REJECTED 和 `qualification_request:{id}:2:rejected`，均仅发给实际申请人。
+- 直接授予绑定 ACTIVE 资格和 `qualification:{id}:1:granted`，仅发给资格所绑定的当前有效当地成员，重新加入产生的新成员关系不能替代原关系。四事件均先核对稳定键，已有同语义记录按 A4 原样返回，混合批次仅对新增接收人重验对象与权限。B11 workflow 继续负责锁内对象绑定、授权、完整接收人集合及原子提交。
 - 依据 BR-FAULT-25，C 的确认故障 workflow 仅在确认故障实际导致预约取消时使用 `RESERVATION_CANCELLED_BY_FAULT`，绑定受影响预约和预约者。首次疑似故障报告按 `FAULT_SUSPECTED` 通知当地负责人。通用被动取消事件 `RESERVATION_CANCELLED` 保留，故障确认的实验室公告独立实现。
 - 依据 BR-USAGE-18，两种使用异常模板均要求确认实际安全停止后，由有权人员完成结束登记。仍有权限的使用者可按规则自行登记，使用者失权后由有权负责人办理。实际占用按实际安全停止与结束登记流程释放。若实际使用者同时是当地负责人，同一异常对该用户使用本人模板，负责人批次排除该用户。
 - `event_key` 由可信调用方按 `实体类型:实体ID:发生版本或次数:用途` 生成，最长 191 字符。类型和用途以小写 ASCII 字母开头，只使用小写 ASCII 字母、数字及下划线。两个数字段为无前导零的正十进制数。示例 `reservation:42:2:expired`。服务拒绝大小写、空白等形式变体的非规范输入，调用方为同一业务事件保留同一键并复用已批准的实体及用途命名。批量结果按接收人首次出现顺序返回。
@@ -601,6 +637,29 @@ C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `
 快照排除故障描述、自由文本及额外对象标识。首报操作者与受影响使用者不同时，异常审计仍以首报操作者归因，受影响使用由目标记录体现。审计服务验证动作、角色范围、目标类型/ID及字段白名单，真实对象绑定与 `created` 门控由 C08 在同一锁内完成。重复报告跳过整组首报联动，首次报告遇到已有异常时只写首报审计。
 
 这两个动作本批只接受 `SUCCESS`。未认证及功能权限的页面前置拒绝沿用既有 PROTECTED_ACCESS 契约；其他业务拒绝和失败审计动作按后续明确的白名单接入。成功审计插入异常向外传播，调用方将首报及开放标记、设备停约、适用异常、成功审计和必要通知放在同一业务保存点内。代结束需要记录使用期间异常时，由 C 在写入 `ended_at` 和释放 ActiveUsage 前完成。当前 C06 可选 usage_id 的本人使用限制及 C09 代结束目标绑定分别由 C 维护。
+
+### C07/C09 普通预约与使用审计（B04/P04，2026-12-15）
+
+契约与 C 的 PR #36 `docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 实际调用逐字对齐，实现在 `audit/reservation_contract.py` 与新增 `audit/usage_contract.py`。全部只接受 `SUCCESS`、`LAB` 范围和已验证 `OperationContext`（`USAGE_OVERDUE` 为 `actor_id=None` 的 `SYSTEM` 上下文）；拒绝/失败仍走既有 `record_denial` 边界，本批不新增拒绝动作。目标主键、前后真实状态、取消原因、`end_method` 与异常去重门控由 C 触发 workflow 在锁内绑定，审计层不查询业务对象、不替代授权。
+
+| 动作 | `target_type` 与角色 | `before_data` | `after_data` / `reason_code` |
+| --- | --- | --- | --- |
+| `RESERVATION_SUBMITTED` | `RESERVATION`；实际 `MEMBER`/`LEADER` | `None` | 仅 `status`、`approval_method`；`PENDING` 必须配 `MANUAL`，`APPROVED` 仅配 `AUTO` 或 `SOLE_LEADER` |
+| `RESERVATION_APPROVED` | `RESERVATION`；当地 `LEADER` | `{"status":"PENDING"}` | 仅 `{"status":"APPROVED"}` |
+| `RESERVATION_REJECTED` | `RESERVATION`；当地 `LEADER` | `{"status":"PENDING"}` | 仅 `{"status":"REJECTED"}`；不写审批自由文本 |
+| `RESERVATION_CANCELLED`（扩展） | `RESERVATION`；原因码与角色见下 | `PENDING` 或 `APPROVED` | `{"status":"CANCELLED"}`；不写取消说明 |
+| `USAGE_STARTED` | `USAGE_RECORD`；`MEMBER`/`LEADER` | `None` | 仅 `{"start_condition":"NORMAL"}` |
+| `USAGE_ENDED` | `USAGE_RECORD`；`MEMBER`/`LEADER`（本人办理，负责人自结束同样用 `OWNER`） | `None` | 仅 `end_condition`（`NORMAL`/`FAULT`）与 `end_method=OWNER` |
+| `USAGE_ENDED_BY_LEADER` | `USAGE_RECORD`；当地 `LEADER`（代办） | `None` | 仅 `end_condition`（`NORMAL`/`FAULT`）与 `end_method=LEADER` |
+| `USAGE_OVERDUE` | `USAGE_RECORD`；`SYSTEM`、`actor_id=None`、无原因码 | `None` | 仅 `{"anomaly_type":"OVERDUE"}`；仅在实际新增超时异常时写 |
+
+`RESERVATION_CANCELLED` 原因码白名单（与 C `reservation.services._CANCELLATION_ROLES` 一致）：
+
+- `OWNER_CANCELLED`：`MEMBER`/`LEADER`，仅本人预约；
+- `LEADER_CANCELLED`：当地 `LEADER` 取消他人预约；
+- `LEAVE_APPROVED`：完整保留 M3 既有契约，仅当地 `LEADER`，状态转换仍为 `PENDING/APPROVED → CANCELLED`。
+
+`RESERVATION_EXPIRED` 与 C08 的 `FAULT_REPORTED`、`USAGE_ANOMALY_MARKED` 契约不变。快照禁止预约用途、取消/驳回/代结束自由文本、故障描述、凭证及额外对象标识。成功审计与业务变更、实际占用释放和必要通知处于 C 的同一业务保存点，审计写入异常向外传播并整体回滚；空结果、重复调用和未实际新增的超时异常不补写审计。C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审计增量及 A 的 NOTICE 绑定进入共同基线后由 C 集中执行，本批审计测试不宣称 C13 通过。
 
 ## 9 workflows 与实现顺序
 

@@ -1,0 +1,25 @@
+{% extends "workspace.html" %}
+{% block title %}我的资格详情{% endblock %}
+{% block content %}
+<h1>{{ item.category_name_snapshot }}</h1>
+<p><a href="{% url 'qualification:mine' lab.id %}">返回我的资格</a></p>
+<section class="card">
+    <dl>
+        <dt>所属实验室</dt><dd>{{ item.lab_name_snapshot }}</dd>
+        <dt>状态</dt><dd>
+            {% if item.status == 'ACTIVE' %}有效
+            {% elif item.status == 'EXPIRED' %}已到期
+            {% elif item.status == 'REVOKED' %}已撤销
+            {% elif item.status == 'INVALIDATED' %}已失效
+            {% else %}{{ item.status }}{% endif %}
+        </dd>
+        <dt>生效时间</dt><dd>{{ item.valid_from|date:"Y-m-d H:i" }}</dd>
+        <dt>到期时间</dt><dd>{% if item.expires_at %}{{ item.expires_at|date:"Y-m-d H:i" }}{% else %}永久{% endif %}</dd>
+        <dt>授予时间</dt><dd>{{ item.granted_at|date:"Y-m-d H:i" }}</dd>
+        <dt>培训版本</dt><dd>{{ item.training_version }}</dd>
+        <dt>培训人员／确认人</dt><dd>{{ item.trainer }}</dd>
+        <dt>培训完成日期</dt><dd>{{ item.training_date|date:"Y-m-d" }}</dd>
+        <dt>培训证明引用或确认信息</dt><dd>{{ item.training_evidence|linebreaksbr }}</dd>
+    </dl>
+</section>
+{% endblock %}

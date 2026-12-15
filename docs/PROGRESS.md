@@ -1,8 +1,28 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-14。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-15。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
+
+## 2026-12-15 M2.P07 配套 B11 QUAL 通知绑定（A，TESTED，分阶段验收）
+
+基于 `origin/main` 的 `a664df8`（PR #33），分支 `feature/qualification-notice-events`。关联 BR-QUAL-01/02、BR-NOTICE-11/24/26/27、UC-11、SEC-REQ-07/08/21/24。
+
+- `notice/services.py` 按接口 §6 校验四事件稳定键、目标、状态、成员与类别归属及新增接收人。沿用现有幂等和历史重放机制，B11 workflow、文案、模型和迁移保持原样。
+- 新增 `notice/test_qualification_notifications_mysql.py`，覆盖申请人兼负责人、结果接收人、错误目标与状态、跨实验室、成员关系错配、重新加入、键不符、混合批次与历史重放。`notice/test_notifications_mysql.py` 的授予用例改用真实资格和 B11 稳定键。
+- 三个 Python 文件通过 `compile()` 语法检查。最初在工具环境执行以下命令时，Django 加载设置时因缺少 `DJANGO_SECRET_KEY` 中止，未连接 MySQL，未执行测试。随后由 A 在本地执行，结果见下文。未跑全量回归。
+
+```powershell
+& ..\lab-safety-management\.venv\Scripts\python.exe -B manage.py test notice.test_qualification_notifications_mysql notice.test_notifications_mysql notice.test_equipment_notifications_mysql notice.tests workflows.test_qualification_mysql --keepdb
+```
+
+### 分阶段验收证据
+
+- 首轮由 A 本地执行上述 MySQL 联合回归，79 项，94.523 秒，`FAILED (errors=4)`。四个错误均来自 `notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data` 的 QUAL 子测试，其余测试未报告失败。事件键映射遗漏四项，回退到 `reservation:3:1:expired`，触发 `notice/services.py:113` 的键与目标不匹配校验。
+- 修复仅调整 `notice/tests.py` 的测试参数，补齐与 `target_id=3` 一致的四个 B11 稳定键，保留全部断言。生产代码和 MySQL 测试均未修改。
+- 第二轮在共享虚拟环境使用进程级离线占位配置执行 `python -B manage.py test notice.tests -v 2`，15/15 通过（0.078 秒），系统检查无问题，跳过数据库初始化。
+
+依据以上两轮证据，本批 QUAL 通知绑定标记为 TESTED（分阶段验收），待 PR 评审。修复后未重新执行完整的 79 项联合回归。
 
 ## 2026-12-15 M2.B11 QUAL 首次取得 workflow · B04/P04 QUAL 审计子批（B，TESTED）
 
@@ -1233,3 +1253,40 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - 基于 PR #31 合入后的 main `e47606c`。关联 UC-08/21、BR-ORG-10、BR-NOTICE-12/21/22/24/30、SEC-REQ-05/13/14/15。四类设备策略通知按当前负责人权限、申请所属实验室及实际申请人解析链接，历史状态变化不影响合法导航。B08 详情页独立授权，六类 ORG 链接保留。
 - `python manage.py test notice.test_page_urls -v 1` 14/14 通过，0.213 秒，系统检查通过。
 - 据 A 本地反馈，基于 `e47606c` 的未提交链接增量在现有真实 MySQL 环境执行 `python manage.py test notice.test_notification_pages_mysql equipment.test_pages_mysql -v 1`，20/20 通过（含新增 3 项），87.288 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。未运行全量回归，待人工评审及合入。
+
+### 2026-12-15 M2.B12 QUAL 资格管理页面（本地 TESTED，PR 待提交）
+
+基于最新 `origin/main` `a664df8`（PR #30/#31/#32/#33 已合入），分支 `feature/qualification-pages`。对应 UC-11、BR-QUAL-01～04、BR-ORG-10、SEC-REQ-03/05/07/13/14/15/20/21。PR #34 的 NOTICE 服务端绑定校验未合入，本批不修改 `notice/targets.py`，目标链接交接写入 `docs/interfaces.md` §5。
+
+- 新增本人当前资格列表/详情、账号级有限历史（仅 `list_own_qualification_history` 摘要）、首次申请页，负责人申请列表/详情、批准/驳回表单和首次直接授予页；新增 `qualification.urls`、`forms.py`、`views.py` 与 7 个模板，`config/urls.py` 挂载，公共侧栏增加“我的资格”入口。
+- 四个写入口全部调用 `workflows.qualification`，页面层不重算事务、审批、审计、通知和 Session 续期；受益人/类别/申请单均由服务端选项与 B11 锁内校验绑定，`StrictForm` 拒绝额外字段，培训证明仅申请人本人、审批负责人和资格受益人本人页面可见，历史页不输出。
+- 页面测试 `qualification.test_page_forms qualification.test_pages_mysql`：12/12 通过，28.930 秒（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED），覆盖正常申请/批准/驳回/直接授予、单负责人自授例外、非法自批、成员越权、跨实验室 404、伪造类别/受益人/额外字段、非法培训日期、历史字段边界、CSRF/GET 只读/匿名跳转/Session 撤权。
+- 受共享侧栏与路由挂载影响的定向回归 `equipment.test_pages_mysql notice.test_notification_pages_mysql org.test_lab_pages_mysql`：28/28 通过，52.823 秒。未重复运行 B11 已验收的 workflow/审计专项与全量测试。
+- `manage.py check` 0 问题，`makemigrations --check --dry-run` 无模型变更，`git diff --check` 无空白问题。人工浏览器布局检查尚未执行，记为待办。
+- 遗留：QUALIFICATION_REQUEST/QUALIFICATION 四类事件的 `notice.targets` 解析待 A 在 PR #34 之后按 interfaces §5 交接表接入；成员退出/移除、实验室归档及无历史申请列表期间按隐藏链接处理。B12 不含 M3 撤销、重新授予、续期、到期物化和跨模块失效。
+
+### 2026-12-15 PR #37 评审 P2-01 整改（本地 TESTED）
+
+按 A 的 CHANGES_REQUESTED 同步含 PR #34、#35 的最新 `main`（`f9c8919`），仅 `docs/PLAN.md` 表格冲突，已合并双方记录。
+
+- `qualification/views.py`：`request_detail` 本人授权由“账号 ID + 实验室成员”改为申请单 `beneficiary_membership_id` 与当前有效 `LabMembership.pk` 严格相等；`_member_scope` 暴露当前 membership。退出后访问 404，退出再加入（同账号、新成员关系）不恢复旧申请详情；当前有效负责人保留本实验室含已处理申请在内的审批职责只读访问，降权后按受益人边界收敛。`is_applicant` 改按受益成员的 user 判定。
+- `qualification/selectors.py`：负责人列表拆为最小投影（编号、受益人、类别、状态、时间及绑定 ID），不再加载培训证明、驳回原因等详情字段；详情字段集保持不变。
+- `qualification/test_pages_mysql.py` 新增 2 个真实 MySQL 用例：退出→重入后旧 REJECTED 申请详情持续 404 且不泄露证明/驳回文本、新申请绑定新 membership 并可访问、负责人历史访问保留；负责人降权后失去他人（含已处理）申请访问但本人申请仍可见。
+- 验证（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED）：`qualification.test_pages_mysql qualification.test_page_forms` **14/14 通过，35.423 秒**；`notice.test_qualification_notifications_mysql` **8/8 通过，0.870 秒**（确认 #34 合入后 QUAL 通知绑定无回归）；`manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更。未重复 B11 专项、C 线回归及全量测试。
+- P3 非阻塞项：列表最小投影本次一并完成；interfaces §5 补充历史快照状态与当前资格有效性区别、负责人历史访问边界；人工浏览器布局检查仍为待办。
+
+### 2026-12-15 B04/P04 C07/C09 RES 普通预约与 USAGE 审计增量（本地 TESTED）
+
+基于最新 `origin/main` `baca22b`（含 PR #34），分支 `feature/audit-reservation-usage`。依据 C 的 PR #36 `feature/m2-c-res-usage-fault`（HEAD `7bc359e`）`docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 真实调用实现；未合入 C 业务代码、未混入 B12（PR #37）页面。
+
+- 新增七个动作：`RESERVATION_SUBMITTED/APPROVED/REJECTED`、`USAGE_STARTED/ENDED/ENDED_BY_LEADER/OVERDUE`；扩展既有 `RESERVATION_CANCELLED` 原因码 `OWNER_CANCELLED`（MEMBER/LEADER 本人）与 `LEADER_CANCELLED`（LEADER 代取消），完整保留 `LEAVE_APPROVED` 仅 LEADER 契约及 `RESERVATION_EXPIRED` SYSTEM 契约。
+- 新增 `audit/usage_contract.py`，扩展 `audit/reservation_contract.py` 与 `audit/services.py` 枚举、目标映射、角色/范围/原因码/状态转换/字段白名单和 `record_event` 写入分支；USAGE_OVERDUE 强制 `actor_id=None` 的 SYSTEM 上下文。无模型与迁移变更，未改 NOTICE。
+- 新增 `audit/test_reservation_usage_contract_mysql.py`，并运行整个 `audit` 应用定向回归：`python manage.py test audit --noinput -v 1`，**55/55 通过，3.381 秒**（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED），覆盖七动作合法写入、本人/负责人取消、LEAVE 兼容、自动与单负责人审批组合、本人/代结束、SYSTEM 超时，以及非法角色/目标/范围/状态/审批方式/原因码/end_method/SYSTEM 身份/额外字段/敏感字段和审计写入失败传播回滚；AUTH、ORG、LEAVE、EQUIP、QUAL、RES 取消到期、FAULT/USAGE_ANOMALY 既有审计用例同批通过。
+- `manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更，`git diff --check` 通过。
+- 遗留与联调：C07/C09 真实 workflow 已按本契约以 `require_audit_actions` 和固定快照调用，但端到端成功链、通知绑定及 C13 须待 PR #35、#36、本审计 PR 与 A 的 NOTICE 增量进入共同基线后由 C 集中验收；本批不宣称 C13 通过，未重复 B11/B12 专项、C 的 122 项回归及全量测试。
+
+### 2026-12-15 PR #37 合并 main 增量验证
+
+在 B12 HEAD c59afef 上合入 main 3a41d37，docs/PROGRESS.md 冲突按两侧原记录合并；保留 #34 QUAL NOTICE 绑定、#35 预约取消与到期及 #38 RES/USAGE 审计。B12 页面、selector 与修复 P2 的测试相对 c59afef 无生产或测试差异。
+
+独立 MySQL 8.0.46/InnoDB 执行 qualification.test_pages_mysql、qualification.test_page_forms、notice.test_qualification_notifications_mysql，22/22 通过，35.896 秒，0 失败、错误或跳过；包含 P2 退出重入与负责人降权测试。测试库 authm2test172ee588f3d9591b 已销毁，临时实例已清理，开发库未迁移。未重复 B11 专项或全量。人工浏览器布局与 A 的 NOTICE 目标链接仍待跟进。

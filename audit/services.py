@@ -13,6 +13,7 @@ from org.models import LabRequestStatus
 from .models import AuditLog, Result
 from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
 from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
+from .usage_contract import USAGE_ACTIONS, validate_usage_fields, validate_usage_payload
 from .qualification_contract import QUAL_ACTIONS
 from .qualification_contract import target_for as qualification_target
 from .qualification_contract import validate_fields as validate_qualification_fields
@@ -57,8 +58,15 @@ class Action(StrEnum):
     LEAVE_EXPIRED = "LEAVE_EXPIRED"
     LEAVE_COMPLETED = "LEAVE_COMPLETED"
     LEAVE_TERMINATED = "LEAVE_TERMINATED"
+    RESERVATION_SUBMITTED = "RESERVATION_SUBMITTED"
+    RESERVATION_APPROVED = "RESERVATION_APPROVED"
+    RESERVATION_REJECTED = "RESERVATION_REJECTED"
     RESERVATION_CANCELLED = "RESERVATION_CANCELLED"
     RESERVATION_EXPIRED = "RESERVATION_EXPIRED"
+    USAGE_STARTED = "USAGE_STARTED"
+    USAGE_ENDED = "USAGE_ENDED"
+    USAGE_ENDED_BY_LEADER = "USAGE_ENDED_BY_LEADER"
+    USAGE_OVERDUE = "USAGE_OVERDUE"
     QUALIFICATION_SUBMITTED = "QUALIFICATION_SUBMITTED"
     QUALIFICATION_APPROVED = "QUALIFICATION_APPROVED"
     QUALIFICATION_REJECTED = "QUALIFICATION_REJECTED"
@@ -197,6 +205,9 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in RESERVATION_ACTIONS:
         validate_reservation_fields(ctx, action, result, reason_code)
         allowed_target = "RESERVATION"
+    elif action in USAGE_ACTIONS:
+        validate_usage_fields(ctx, action, result, reason_code)
+        allowed_target = "USAGE_RECORD"
     elif action in LIFECYCLE_ACTIONS:
         validate_fields(ctx, action, result, reason_code, target_id)
         allowed_target = target_for(action)
@@ -264,6 +275,11 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     if action in RESERVATION_ACTIONS:
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         validate_reservation_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in USAGE_ACTIONS:
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_usage_payload(action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in LIFECYCLE_ACTIONS:
