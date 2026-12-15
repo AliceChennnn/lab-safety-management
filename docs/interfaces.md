@@ -294,7 +294,7 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 
 - 由公共业务事务获取全局锁，再锁必要账号、当前 Session、实验室、成员及相关申请、设备和类别。新增时包含正式负责人，审批时从同实验室真实申请确定申请人。锁后采样、重验会话与当地角色。Session 续期、业务、成功审计及必要通知共同提交或回滚。
 - 新增进入待审时只通知其他有效当地负责人，锁后重查，不能追加账号锁。没有可审批人时返回 StateConflict，不创建无人可审的待办。审批结果只通知实际申请人。直接新增和普通编辑无待审、结果通知。
-- 以下为拟接入 A4 的事件，均使用 LAB、`target_type=EQUIPMENT_POLICY_REQUEST`、实际申请主键、空 `data={}`。键中的 id 为申请主键，文案不包含理由、设备详情或其他用户信息。
+- 以下为已接入 A4 的 EQUIP 事件，均使用 LAB、`target_type=EQUIPMENT_POLICY_REQUEST`、实际申请主键、空 `data={}`。键中的 id 为申请主键，文案不包含理由、设备详情或其他用户信息。
 
 | event_type | 接收人 | event_key |
 |---|---|---|
@@ -434,7 +434,7 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 | `QUALIFICATION_APPROVED`、`QUALIFICATION_REJECTED` | 资格申请人 | LAB | `QUALIFICATION_REQUEST` |
 | `QUALIFICATION_GRANTED` | 当前有效当地成员中的受益人 | LAB | `QUALIFICATION` |
 | `QUALIFICATION_REVOKED`、`QUALIFICATION_EXPIRED`、`QUALIFICATION_INVALIDATED` | 资格当事人 | LAB | `QUALIFICATION` |
-| `MANUAL_RESERVATION_SUBMITTED` | 有效当地负责人 | LAB | `RESERVATION` |
+| `MANUAL_RESERVATION_SUBMITTED` | 有效当地负责人，排除预约者 | LAB | `RESERVATION` |
 | `MANUAL_RESERVATION_APPROVED`、`MANUAL_RESERVATION_REJECTED`、`RESERVATION_CANCELLED`（被动取消）、`RESERVATION_EXPIRED` | 预约当事人 | LAB | `RESERVATION` |
 | `RESERVATION_CANCELLED_BY_FAULT`（确认故障导致实际取消） | 受影响预约的预约者 | LAB | `RESERVATION` |
 | `LEAVE_SUBMITTED` | 有效当地负责人 | LAB | `LEAVE_REQUEST` |
@@ -442,16 +442,25 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 | `FAULT_SUSPECTED`（首次报告） | 有效当地负责人 | LAB | `FAULT_REPORT` |
 | `FAULT_DISMISSED`（确认未发现故障） | 报告人及受影响用户 | LAB | `FAULT_REPORT` |
 | `USAGE_ANOMALY_USER` | 实际使用者 | LAB | `USAGE_RECORD` |
-| `USAGE_ANOMALY_LEADER` | 有效当地负责人 | LAB | `USAGE_RECORD` |
+| `USAGE_ANOMALY_LEADER` | 有效当地负责人，排除实际使用者 | LAB | `USAGE_RECORD` |
 
 - 数据库保证外键、`(recipient, event_key)` 唯一，以及目标字段同时为空或同时有效填值（非空类型和大于零的 ID）。服务另校验事件与目标类型的组合、ID 范围、固定文本长度及验证能力范围内的业务绑定。B/C 的 QUAL、RES、USAGE、FAULT 和 A 的 LEAVE workflow 须在锁内核对真实对象、状态、归属实验室和接收人。
-- B07 调用 `create_notifications(recipient_ids=..., ...)` 或 `create_notification(recipient_id=..., ...)`，传表中事件及目标类型、`ctx.scope=Scope.LAB`、`ctx.lab_id=request.lab_id`、`target_id=request.pk`、`data={}`。仅四个 EQUIP 事件强制键为 `equipment_policy_request:{request.pk}:` 加以下后缀。提交对应 PENDING / `1:submitted`，批准对应 APPROVED / `2:approved`，拒绝对应 REJECTED / `2:rejected`，失效对应 INVALIDATED / `2:invalidated`。新增接收人按真实 EquipmentPolicyRequest 状态及 requested_by_id 校验，历史重放沿用 A4。B07 负责账号及业务对象加锁、Session 重验、锁内确定完整接收人集合及业务、成功审计、必要通知原子提交。通知详情仅向当前有效当地负责人显示 `equipment:request_detail` 链接。按通知实验室及申请 ID 重查真实申请，提交事件排除申请人，结果事件限申请人。历史链接不要求申请仍处于原状态。失权或绑定不符时保留本人正文并隐藏链接，目标页独立授权。
+- B07 调用 `create_notifications(recipient_ids=..., ...)` 或 `create_notification(recipient_id=..., ...)`，传表中事件及目标类型、`ctx.scope=Scope.LAB`、`ctx.lab_id=request.lab_id`、`target_id=request.pk`、`data={}`。上述四个 EQUIP 事件的稳定键为 `equipment_policy_request:{request.pk}:` 加以下后缀。提交对应 PENDING / `1:submitted`，批准对应 APPROVED / `2:approved`，拒绝对应 REJECTED / `2:rejected`，失效对应 INVALIDATED / `2:invalidated`。新增接收人按真实 EquipmentPolicyRequest 状态及 requested_by_id 校验，历史重放沿用 A4。B07 负责账号及业务对象加锁、Session 重验、锁内确定完整接收人集合及业务、成功审计、必要通知原子提交。通知详情仅向当前有效当地负责人显示 `equipment:request_detail` 链接。按通知实验室及申请 ID 重查真实申请，提交事件排除申请人，结果事件限申请人。历史链接不要求申请仍处于原状态。失权或绑定不符时保留本人正文并隐藏链接，目标页独立授权。
 - B11 四事件沿用 LAB 范围及 `data={}`。新增接收人时，NOTICE 按目标主键查库，成员关系和设备类别均须属于 `ctx.lab_id`。申请的 `requested_by_id` 必须等于受益成员的用户 ID。提交绑定 PENDING 和 `qualification_request:{id}:1:submitted`，仅发给有效当地负责人，包含具备该身份的申请人。批准绑定 APPROVED 和 `qualification_request:{id}:2:approved`，驳回绑定 REJECTED 和 `qualification_request:{id}:2:rejected`，均仅发给实际申请人。
 - 直接授予绑定 ACTIVE 资格和 `qualification:{id}:1:granted`，仅发给资格所绑定的当前有效当地成员，重新加入产生的新成员关系不能替代原关系。四事件均先核对稳定键，已有同语义记录按 A4 原样返回，混合批次仅对新增接收人重验对象与权限。B11 workflow 继续负责锁内对象绑定、授权、完整接收人集合及原子提交。
 - 依据 BR-FAULT-25，C 的确认故障 workflow 仅在确认故障实际导致预约取消时使用 `RESERVATION_CANCELLED_BY_FAULT`，绑定受影响预约和预约者。首次疑似故障报告按 `FAULT_SUSPECTED` 通知当地负责人。通用被动取消事件 `RESERVATION_CANCELLED` 保留，故障确认的实验室公告独立实现。
 - 依据 BR-USAGE-18，两种使用异常模板均要求确认实际安全停止后，由有权人员完成结束登记。仍有权限的使用者可按规则自行登记，使用者失权后由有权负责人办理。实际占用按实际安全停止与结束登记流程释放。若实际使用者同时是当地负责人，同一异常对该用户使用本人模板，负责人批次排除该用户。
-- `event_key` 由可信调用方按 `实体类型:实体ID:发生版本或次数:用途` 生成，最长 191 字符。类型和用途以小写 ASCII 字母开头，只使用小写 ASCII 字母、数字及下划线。两个数字段为无前导零的正十进制数。示例 `reservation:42:2:expired`。服务拒绝大小写、空白等形式变体的非规范输入，调用方为同一业务事件保留同一键并复用已批准的实体及用途命名。批量结果按接收人首次出现顺序返回。
+- `event_key` 由可信调用方按 `实体类型:实体ID:发生版本或次数:用途` 生成，最长 191 字符。类型和用途以小写 ASCII 字母开头，只使用小写 ASCII 字母、数字及下划线。两个数字段为无前导零的正十进制数。示例 `reservation:42:1:expired`。服务拒绝大小写、空白等形式变体的非规范输入，调用方为同一业务事件保留同一键并复用已批准的实体及用途命名。批量结果按接收人首次出现顺序返回。
 - workflow 持有外层 `business_transaction` 的公共写锁，按顺序获取必要账号及其他行锁，完成身份与对象授权后构造 `OperationContext`。实验室范围和生成时间分别使用 `ctx.lab_id` 与 `ctx.now`。NOTICE 使用公开的 `business_savepoint()` 校验公共写事务并保护整个批次。数据库异常和 `NotificationContractError`（含冲突）须传出外层事务，使业务变更及必要写入共同回滚。调用方只捕获已约定的 `ExpectedBusinessError`。成功审计由对应 workflow 在同一事务协调。
+
+#### M2.P07 对接 C07、C08、C09
+
+八类事件使用 LAB 和空 `data={}`。NOTICE 先检查稳定键，再对新增接收人查询真实目标。预约的成员关系、设备及设备类别须同属 `ctx.lab_id`。当事人取预约成员关系对应的 BUSINESS 用户，允许保存失权或禁用后的结果通知。历史重放规则见下节。
+
+- RES 的目标为 `RESERVATION`，键为 `reservation:{reservation_id}:1:{purpose}`。人工提交、批准、驳回都要求 MANUAL，依次对应 PENDING / submitted、APPROVED / approved、REJECTED / rejected。提交排除预约者，结果仅发预约者。被动取消和过期分别对应 CANCELLED / cancelled、EXPIRED / expired，不限制审批方式。调用方判断是否为应通知的被动取消，包括 LEADER_CANCELLED 和 LEAVE_APPROVED。
+- FAULT 首报目标为 `FAULT_REPORT`，键为 `fault_report:{report_id}:1:reported`。报告须为 REPORTED，设备、类别和报告人成员关系均属当地。若关联使用记录，其预约须绑定同一设备及当地成员关系。报告人若是有效当地负责人，也接收首报通知。
+- USAGE 两种模板的目标均为 `USAGE_RECORD`，`target_id` 取使用记录主键。两批共用 `usage_anomaly:{anomaly_id}:1:{purpose}`，其中 ID 取 UsageAnomaly 主键。异常必须属于该使用记录，类型与用途分别为 EQUIPMENT_FAULT / equipment_fault 或 OVERDUE / overdue。通过使用记录的预约核对范围及本人身份，负责人批次排除本人。
+- C workflow 继续在锁内绑定对象、判断是否首次触发、核对完整收件集合并协调事务。此处仅覆盖 #36 `7bc359e` 的 M2 调用，其他异常和故障生命周期留待 M3 对接。本批不提供页面目标链接。
 
 #### 历史通知重放（A 提议，待 B/C 人工确认）
 

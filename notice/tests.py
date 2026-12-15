@@ -143,6 +143,13 @@ class NotificationContractTests(SimpleTestCase):
                 self.assertEqual(self.call_without_database(
                     event_type=event_type, ctx=ctx, target_type=target_type,
                     event_key={
+                        "MANUAL_RESERVATION_SUBMITTED": "reservation:3:1:submitted",
+                        "MANUAL_RESERVATION_APPROVED": "reservation:3:1:approved",
+                        "MANUAL_RESERVATION_REJECTED": "reservation:3:1:rejected",
+                        "RESERVATION_CANCELLED": "reservation:3:1:cancelled",
+                        "FAULT_SUSPECTED": "fault_report:3:1:reported",
+                        "USAGE_ANOMALY_USER": "usage_anomaly:7:1:overdue",
+                        "USAGE_ANOMALY_LEADER": "usage_anomaly:7:1:overdue",
                         "EQUIPMENT_POLICY_SUBMITTED": "equipment_policy_request:3:1:submitted",
                         "EQUIPMENT_POLICY_APPROVED": "equipment_policy_request:3:2:approved",
                         "EQUIPMENT_POLICY_REJECTED": "equipment_policy_request:3:2:rejected",
@@ -221,6 +228,7 @@ class NotificationContractTests(SimpleTestCase):
             self.call_without_database(event_type="LAB_CREATION_SUBMITTED")
 
     def test_event_key_has_canonical_components_and_length(self):
+        self.params.update(event_type="LEAVE_EXPIRED", target_type="LEAVE_REQUEST")
         for value in (
             None, "", "reservation:1:expired", "Reservation:1:1:expired",
             "reservation:01:1:expired", "reservation:1:0:expired", "reservation:1:1:expired ",
@@ -229,6 +237,21 @@ class NotificationContractTests(SimpleTestCase):
             with self.subTest(value=value), self.assertRaises(NotificationContractError):
                 self.call_without_database(event_key=value)
         self.assertEqual(self.call_without_database(event_key="foo:1:1:" + "x" * 183), [])
+
+    def test_c_event_keys_are_checked_even_for_empty_batches(self):
+        for event, target, key in (
+            ("MANUAL_RESERVATION_SUBMITTED", "RESERVATION", "reservation:3:1:approved"),
+            ("MANUAL_RESERVATION_APPROVED", "RESERVATION", "reservation:3:2:approved"),
+            ("MANUAL_RESERVATION_REJECTED", "RESERVATION", "reservation:4:1:rejected"),
+            ("RESERVATION_CANCELLED", "RESERVATION", "reservation:3:1:expired"),
+            ("RESERVATION_EXPIRED", "RESERVATION", "reservation:3:2:expired"),
+            ("FAULT_SUSPECTED", "FAULT_REPORT", "fault_report:3:1:review"),
+            ("USAGE_ANOMALY_LEADER", "USAGE_RECORD", "usage_record:3:1:overdue"),
+            ("USAGE_ANOMALY_USER", "USAGE_RECORD", "usage_anomaly:3:1:unknown"),
+            ("USAGE_ANOMALY_USER", "USAGE_RECORD", f"usage_anomaly:{2**63}:1:overdue"),
+        ):
+            with self.subTest(key=key), self.assertRaises(NotificationContractError):
+                self.call_without_database(event_type=event, target_type=target, event_key=key)
 
     def test_invalid_recipient_inputs_raise_internal_errors(self):
         for recipients in (None, 3, "", b"abc", [1, 0], [False], [2**63], ["3"]):

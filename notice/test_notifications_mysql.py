@@ -14,9 +14,11 @@ from common.context import system_context
 from common.enums import Scope
 from common.exceptions import ExpectedBusinessError
 from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
-from equipment.models import EquipmentCategory
+from equipment.models import Equipment, EquipmentCategory
+from fault.models import FaultReport
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
 from qualification.models import Qualification
+from reservation.models import Reservation
 from tests.mysql import BusinessMySQLTestCase, MySQLTransactionTestCase
 
 from .models import Notification
@@ -81,7 +83,7 @@ class NotificationMySQLConstraintsTests(MySQLTransactionTestCase):
         self.assertEqual(Notification.objects.count(), 1)
 
 
-class NotificationMySQLTests(BusinessMySQLTestCase):
+class NotificationWriteCase(BusinessMySQLTestCase):
     """Test NOTICE infrastructure with ORG data, before workflow integration."""
 
     def setUp(self):
@@ -93,7 +95,7 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         self.lab = Lab.objects.create(name="Materials", created_by=self.leader)
         self.other_lab = Lab.objects.create(name="Optics", created_by=self.outsider)
         LabMembership.objects.create(user=self.leader, lab=self.lab, role=LabMembership.Role.LEADER)
-        LabMembership.objects.create(user=self.member, lab=self.lab)
+        self.membership = LabMembership.objects.create(user=self.member, lab=self.lab)
         LabMembership.objects.create(
             user=self.outsider, lab=self.other_lab, role=LabMembership.Role.LEADER
         )
@@ -103,15 +105,45 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         self.platform_ctx = system_context(
             now=self.ctx.now, scope=Scope.PLATFORM, event_key="platform"
         )
-        # RES has no model in this branch. Its real target binding belongs to its workflow.
+        self.category = EquipmentCategory.objects.create(lab=self.lab, name="Tools")
+        self.equipment = Equipment.objects.create(
+            lab=self.lab, category=self.category, asset_code="E1", name="Scope",
+        )
         self.params = {
-            "event_type": "RESERVATION_EXPIRED",
-            "event_key": "reservation:1:1:expired",
-            "data": {},
-            "ctx": self.ctx,
-            "target_type": "RESERVATION",
-            "target_id": 1,
+            "data": {}, "ctx": self.ctx, **self.expired_params(),
         }
+
+    def reservation(self, status, **changes):
+        defaults = dict(
+            membership=self.membership, equipment=self.equipment, status=status,
+            approval_method=Reservation.ApprovalMethod.MANUAL,
+            start_at=self.ctx.now - timedelta(hours=1), end_at=self.ctx.now,
+            effective_end_at=self.ctx.now, lab_name_snapshot=self.lab.name,
+            equipment_name_snapshot=self.equipment.name,
+        )
+        return Reservation.objects.create(**(defaults | changes))
+
+    def expired_params(self):
+        row = self.reservation(Reservation.Status.EXPIRED)
+        return {
+            "event_type": "RESERVATION_EXPIRED", "event_key": f"reservation:{row.pk}:1:expired",
+            "target_type": "RESERVATION", "target_id": row.pk,
+        }
+
+    def fault_params(self, **changes):
+        defaults = dict(
+            equipment=self.equipment, reporter=self.membership, description="Test report",
+            occurrence_stage=FaultReport.OccurrenceStage.OTHER,
+        )
+        report = FaultReport.objects.create(**(defaults | changes))
+        return {
+            "event_type": "FAULT_SUSPECTED", "event_key": f"fault_report:{report.pk}:1:reported",
+            "target_type": "FAULT_REPORT", "target_id": report.pk,
+        }
+
+    def prepare_leader_batch(self):
+        LabMembership.objects.filter(pk=self.membership.pk).update(role=LabMembership.Role.LEADER)
+        self.params.update(self.fault_params())
 
     @contextmanager
     def locked(self):
@@ -125,6 +157,8 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
     def batch(self, ids, **overrides):
         return create_notifications(recipient_ids=ids, **(self.params | overrides))
 
+
+class NotificationMySQLTests(NotificationWriteCase):
     def creation_params(self, request, event_type, *, ctx):
         return {
             "event_type": event_type,
@@ -147,6 +181,7 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         self.assertIsNone(notice.read_at)
 
     def test_batch_deduplicates_preserves_first_occurrence_order_and_shares_key(self):
+        self.prepare_leader_batch()
         values = [self.member.pk, self.leader.pk, self.member.pk]
         with self.locked():
             rows = self.batch(iter(values))
@@ -172,10 +207,13 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(Notification.objects.count(), 1)
 
     def test_conflicting_type_scope_target_and_content_abort_business_transaction(self):
+        # Use a generic key so all conflicting inputs reach the stored-row comparison.
+        self.params.update(event_type="LEAVE_APPROVED", target_type="LEAVE_REQUEST",
+                           target_id=1, event_key="leave_request:1:1:result")
         with self.locked():
             row = self.notify(self.member)
         for changes in (
-            {"event_type": "RESERVATION_CANCELLED"},
+            {"event_type": "LEAVE_REJECTED"},
             {"ctx": replace(self.ctx, lab_id=self.other_lab.pk)},
             {"target_id": 2},
         ):
@@ -247,11 +285,7 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
             self.assertEqual(self.notify(self.outsider, **params).recipient_id, self.outsider.pk)
 
     def test_local_leader_notice_rejects_cross_lab_member_admin_and_disabled_leader(self):
-        params = {
-            "event_type": "FAULT_SUSPECTED",
-            "event_key": "fault_report:1:1:review",
-            "target_type": "FAULT_REPORT",
-        }
+        params = self.fault_params()
         with self.locked():
             self.notify(self.leader, **params)
         for user in (self.member, self.outsider, self.admin):
@@ -262,14 +296,10 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         with self.locked():
             self.assertEqual(self.notify(self.leader, **params).recipient_id, self.leader.pk)
         with self.assertRaises(NotificationContractError), self.locked():
-            self.notify(self.leader, **(params | {"event_key": "fault_report:2:1:review"}))
+            self.notify(self.leader, **self.fault_params())
 
     def assert_leader_notice_replays_after_membership_change(self, **membership_changes):
-        params = {
-            "event_type": "FAULT_SUSPECTED",
-            "event_key": "fault_report:1:1:review",
-            "target_type": "FAULT_REPORT",
-        }
+        params = self.fault_params()
         with self.locked():
             original = self.notify(self.leader, **params)
         with self.locked():
@@ -285,9 +315,7 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         with self.assertRaisesRegex(
             NotificationContractError, "Recipient lacks the required local role"
         ), self.locked():
-            self.notify(self.leader, **(params | {
-                "event_key": "fault_report:2:1:review", "target_id": 2,
-            }))
+            self.notify(self.leader, **self.fault_params())
         self.assertEqual(Notification.objects.count(), 1)
 
     def test_removed_leader_role_allows_replay_but_rejects_new_notification(self):
@@ -322,11 +350,7 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(Notification.objects.count(), 1)
 
     def test_mixed_replay_batch_rejects_ineligible_new_recipient_without_changes(self):
-        params = {
-            "event_type": "FAULT_SUSPECTED",
-            "event_key": "fault_report:1:1:review",
-            "target_type": "FAULT_REPORT",
-        }
+        params = self.fault_params()
         with self.locked():
             original = self.notify(self.leader, **params)
             LabMembership.objects.filter(user=self.member, lab=self.lab).update(
@@ -386,6 +410,7 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         self.assertFalse(Notification.objects.exists())
 
     def test_second_insert_database_error_rolls_back_partial_batch_and_existing_business_write(self):
+        self.prepare_leader_batch()
         manager = Notification.objects
         real_write = manager.get_or_create
 
@@ -421,8 +446,8 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
         User.objects.filter(pk=self.member.pk).update(is_active=False)
         with self.locked():
             unread = self.notify(self.member)
-            read = self.notify(self.member, event_key="reservation:2:1:expired", target_id=2)
-            self.notify(self.leader)
+            read = self.notify(self.member, **self.expired_params())
+            self.notify(self.leader, **self.fault_params())
         Notification.objects.filter(pk=read.pk).update(read_at=self.ctx.now)
         self.assertEqual(get_unread_count(self.member.pk), 0)
         self.assertEqual(get_unread_count(self.leader.pk), 1)
