@@ -14,7 +14,9 @@ from common.context import system_context
 from common.enums import Scope
 from common.exceptions import ExpectedBusinessError
 from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
+from equipment.models import EquipmentCategory
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
+from qualification.models import Qualification
 from tests.mysql import BusinessMySQLTestCase, MySQLTransactionTestCase
 
 from .models import Notification
@@ -343,9 +345,17 @@ class NotificationMySQLTests(BusinessMySQLTestCase):
             self.assertEqual(self.notify(self.member, **params).recipient_id, self.member.pk)
 
     def test_direct_grant_requires_current_local_membership(self):
+        category = EquipmentCategory.objects.create(lab=self.lab, name="Category")
+        grant = Qualification.objects.create(
+            membership=LabMembership.objects.get(user=self.member, lab=self.lab), category=category,
+            granted_by=self.leader, trainer="Trainer", training_date=timezone.localdate(),
+            training_evidence="Evidence", training_version=1,
+            category_name_snapshot=category.name, lab_name_snapshot=self.lab.name,
+        )
         params = {
             "event_type": "QUALIFICATION_GRANTED",
-            "event_key": "qualification:1:1:grant",
+            "target_id": grant.pk,
+            "event_key": f"qualification:{grant.pk}:1:granted",
             "target_type": "QUALIFICATION",
         }
         with self.locked():
