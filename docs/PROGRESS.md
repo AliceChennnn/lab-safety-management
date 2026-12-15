@@ -1314,3 +1314,11 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - `notice/test_qualification_notification_links_mysql.py` 新增 9 项，通过 B12 页面调用 B11，覆盖实际跳转、自批限制、降权、退出重入、归档、资格失效、错误绑定、通知归属与正文及已读状态保留。
 - 离线使用 Django 5.2.20 和进程内占位配置。`python -B manage.py check` 无问题，`python -B manage.py test notice.test_page_urls qualification.test_page_forms --noinput` 18/18 通过。临时替换查询与权限函数的导航断言 9/9 通过，仅验证分支与路由。
 - 据本地执行人反馈，真实 MySQL 联合回归 38/38 通过，耗时 118.769 秒，失败、错误、跳过均为 0。Django 系统检查正常，测试库正常创建及销毁。四组分别为 QUAL 通知链接 9 项、通知页面 11 项、QUAL 通知绑定 8 项、QUAL 页面 10 项。待人工评审。
+
+### 2026-12-15 M2.B13 最终归档核对（IN_PROGRESS，人工浏览器证据待补）
+
+B 基于最新 `origin/main` `af97600` 重新核对 Git 历史、PLAN/PROGRESS/interfaces 与公共符号，未仅沿用旧 PLAN 状态。#39 RES/USAGE/FAULT NOTICE 服务端绑定合并为 `15e6f3e`，#40 QUAL NOTICE 目标链接合并为 `ec8b4af`，#41 C 业务拒绝与确认失败审计契约合并为 `af97600`。完整 B01～B12 矩阵、PR/SHA、历史测试口径、P03～P06 消费证据、遗留责任和 B08/B12 人工浏览器手册见 [B13_ACCEPTANCE.md](B13_ACCEPTANCE.md)。
+
+本次为文档归档，未修改业务代码，未重复执行 B11、B12、audit 或 C 完整业务测试，未提前执行 P09。#41 最终分支提交 `3437c83` 的 B 侧定向结果为 `audit` 58/58、2.959 秒；该结果不冒充 `af97600` 合并后全组回归。C 分支 `feature/m2-c-res-usage-fault`（核对时远端 HEAD `8fe19dd`）记录的 18/18、201/201、30/30、34/34、5/5 等均为不同提交和合成范围的阶段性证据；#36 尚未合入 `af97600`，C 对 #41 的共同基线实际调用、独立落库、事务回执和失败回滚由 C13 最终发布。
+
+B08/B12 人工浏览器走查尚无 B 实际回填的操作记录、截图或缺陷处理结果，因此 B13 不标记 `TESTED`。待人工证据回收、必要缺陷复验和 C13 共同基线证据归档后，再更新最终验收结论并提交正式收尾 PR。
