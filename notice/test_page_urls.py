@@ -162,6 +162,19 @@ class NoticePageTests(SimpleTestCase):
             self.assertEqual(selector.call_count, 2)
             selector.assert_called_with(user_id=7, request_id=8)
 
+    def test_equipment_target_requires_current_leader_before_request_lookup(self):
+        self.binding.return_value = dict(event_type="EQUIPMENT_POLICY_APPROVED",
+                                         target_type="EQUIPMENT_POLICY_REQUEST", target_id=8, lab_id=42)
+        leader = self.mock("notice.targets.require_lab_leader")
+        lookup = self.mock("notice.targets.get_policy_request_in_lab", {"requested_by_id": 7})
+        leader.side_effect = AccessDenied()
+        self.assertNotContains(self.client.get(DETAIL), "查看关联申请")
+        leader.assert_called_once_with(7, 42)
+        lookup.assert_not_called()
+        leader.side_effect = None
+        self.assertContains(self.client.get(DETAIL), 'href="/labs/42/equipment/requests/8/">查看关联申请')
+        lookup.assert_called_once_with(lab_id=42, request_id=8)
+
     def test_lost_role_and_missing_target_keep_body(self):
         self.binding.return_value = dict(event_type="LAB_JOIN_SUBMITTED", target_type="LAB_JOIN_REQUEST",
                                          target_id=8, lab_id=42)

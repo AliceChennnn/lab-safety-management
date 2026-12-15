@@ -4,6 +4,7 @@ from django.urls import reverse
 
 from accounts.models import User
 from common.exceptions import AccessDenied, ResourceNotFound
+from equipment.selectors import get_policy_request_in_lab
 from org import selectors
 from org.permissions import require_lab_leader
 
@@ -38,6 +39,19 @@ def resolve_notification_target(*, account, notification_id):
         if event in ("LAB_JOIN_APPROVED", "LAB_JOIN_REJECTED"):
             selectors.get_my_join_request(user_id=account.pk, request_id=target)
             return reverse("org:my_join_request_detail", args=[target])
+        if lab_id and event in (
+            "EQUIPMENT_POLICY_SUBMITTED", "EQUIPMENT_POLICY_APPROVED",
+            "EQUIPMENT_POLICY_REJECTED", "EQUIPMENT_POLICY_INVALIDATED",
+        ):
+            require_lab_leader(account.pk, lab_id)
+            item = get_policy_request_in_lab(lab_id=lab_id, request_id=target)
+            is_applicant = item["requested_by_id"] == account.pk
+            if event == "EQUIPMENT_POLICY_SUBMITTED":
+                if is_applicant:
+                    return None
+            elif not is_applicant:
+                return None
+            return reverse("equipment:request_detail", kwargs={"lab_id": lab_id, "request_id": target})
         if event == "LAB_JOIN_SUBMITTED" and lab_id:
             require_lab_leader(account.pk, lab_id)
             selectors.get_join_review(lab_id=lab_id, request_id=target)

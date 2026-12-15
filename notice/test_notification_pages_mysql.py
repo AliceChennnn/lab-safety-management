@@ -13,6 +13,7 @@ from accounts.models import User
 from audit.models import AuditLog, Result
 from audit.services import Action
 from common.exceptions import PostCommitError, ServiceUnavailable
+from equipment.models import EquipmentPolicyRequest
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
 from tests.mysql import BusinessMySQLTestCase
 
@@ -160,6 +161,71 @@ class NotificationPagesMySQLTests(BusinessMySQLTestCase):
         self.assertContains(history, Notification.objects.get(recipient=owner, lab=lab, target_id=item.pk).content)
         self.assertNotContains(history, "查看关联申请")
         self.post(leader, url + "read/")
+
+    def equipment_request(self):
+        owner, client = self.login("equipment-owner")
+        lab = Lab.objects.create(name="Local", created_by=owner)
+        for user in (owner, self.user):
+            LabMembership.objects.create(user=user, lab=lab, role="LEADER")
+        response = self.post(
+            client, f"/labs/{lab.pk}/equipment/categories/new/", name="Category",
+            requires_qualification="false", approval_mode="AUTO", reason="needed",
+        )
+        item = EquipmentPolicyRequest.objects.get(lab=lab, requested_by=owner)
+        return item, client, response.url
+
+    def assert_history_only(self, client, row):
+        page = client.get(f"{INBOX}{row.pk}/")
+        self.assertContains(page, row.content)
+        self.assertNotContains(page, "查看关联申请")
+
+    def test_equipment_submission_after_approval_and_result_after_loss_of_access(self):
+        item, applicant, detail = self.equipment_request()
+        url = self.target(self.reader, self.user, "EQUIPMENT_POLICY_SUBMITTED", item.pk, detail)
+        self.assertEqual(applicant.get(url).status_code, 404)
+        self.post(self.reader, detail + "approve/")
+        self.target(self.reader, self.user, "EQUIPMENT_POLICY_SUBMITTED", item.pk, detail)
+        self.target(applicant, item.requested_by, "EQUIPMENT_POLICY_APPROVED", item.pk, detail)
+        result = Notification.objects.get(event_type="EQUIPMENT_POLICY_APPROVED", target_id=item.pk)
+        role = LabMembership.objects.filter(lab=item.lab, user=item.requested_by)
+        role.update(role="MEMBER")
+        self.assert_history_only(applicant, result)
+        self.assertEqual(applicant.get(detail).status_code, 403)
+        role.update(status="ENDED", ended_at=timezone.now(), active_marker=None)
+        self.assert_history_only(applicant, result)
+        self.assertEqual(applicant.get(detail).status_code, 404)
+        Lab.objects.filter(pk=item.lab_id).update(status="ARCHIVED", archived_at=timezone.now())
+        submitted = Notification.objects.get(event_type="EQUIPMENT_POLICY_SUBMITTED", target_id=item.pk)
+        self.assert_history_only(self.reader, submitted)
+
+    def test_equipment_rejection_target(self):
+        item, applicant, detail = self.equipment_request()
+        self.post(self.reader, detail + "reject/", reason="declined")
+        self.target(applicant, item.requested_by, "EQUIPMENT_POLICY_REJECTED", item.pk, detail)
+
+    def test_equipment_target_checks_applicant_scope_and_object(self):
+        item, applicant, detail = self.equipment_request()
+        EquipmentPolicyRequest.objects.filter(pk=item.pk).update(status="INVALIDATED")
+        foreign = Lab.objects.create(name="Other", created_by=self.user)
+        LabMembership.objects.create(user=self.user, lab=foreign, role="LEADER")
+
+        def history(recipient, action, **changes):
+            fields = dict(lab=item.lab, target_type="EQUIPMENT_POLICY_REQUEST", target_id=item.pk)
+            return Notification.objects.create(
+                recipient=recipient, event_key=uuid4().hex, event_type=f"EQUIPMENT_POLICY_{action}",
+                title="History", content="Policy history", **(fields | changes),
+            )
+
+        history(item.requested_by, "INVALIDATED")
+        self.target(applicant, item.requested_by, "EQUIPMENT_POLICY_INVALIDATED", item.pk, detail)
+        self.assert_history_only(applicant, history(item.requested_by, "SUBMITTED"))
+        for action in ("APPROVED", "REJECTED", "INVALIDATED"):
+            with self.subTest(action=action):
+                self.assert_history_only(self.reader, history(self.user, action))
+        for changes in ({"lab": foreign}, {"lab": None}, {"target_id": item.pk + 1},
+                        {"target_type": "EQUIPMENT"}):
+            with self.subTest(changes=changes):
+                self.assert_history_only(self.reader, history(self.user, "SUBMITTED", **changes))
 
     def test_rollback_at_page_boundary(self):
         row = self.add(self.user)
