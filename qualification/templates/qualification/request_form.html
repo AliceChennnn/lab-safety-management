@@ -1,0 +1,14 @@
+{% extends "workspace.html" %}
+{% block title %}首次资格申请{% endblock %}
+{% block content %}
+<h1>{{ lab.name }} · 首次资格申请</h1>
+<p>资格申请提交后须由其他有效负责人人工审批；线下培训证明不会作为附件上传。</p>
+<form method="post" class="card">
+    {% csrf_token %}
+    {% include "components/form_fields.html" %}
+    <div class="form-actions">
+        <button class="button" type="submit">提交申请</button>
+        <a class="button button--secondary" href="{% url 'qualification:mine' lab.id %}">返回我的资格</a>
+    </div>
+</form>
+{% endblock %}

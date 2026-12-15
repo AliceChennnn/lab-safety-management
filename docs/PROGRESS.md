@@ -1270,6 +1270,27 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - `python manage.py test notice.test_page_urls -v 1` 14/14 通过，0.213 秒，系统检查通过。
 - 据 A 本地反馈，基于 `e47606c` 的未提交链接增量在现有真实 MySQL 环境执行 `python manage.py test notice.test_notification_pages_mysql equipment.test_pages_mysql -v 1`，20/20 通过（含新增 3 项），87.288 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。未运行全量回归，待人工评审及合入。
 
+### 2026-12-15 M2.B12 QUAL 资格管理页面（本地 TESTED，PR 待提交）
+
+基于最新 `origin/main` `a664df8`（PR #30/#31/#32/#33 已合入），分支 `feature/qualification-pages`。对应 UC-11、BR-QUAL-01～04、BR-ORG-10、SEC-REQ-03/05/07/13/14/15/20/21。PR #34 的 NOTICE 服务端绑定校验未合入，本批不修改 `notice/targets.py`，目标链接交接写入 `docs/interfaces.md` §5。
+
+- 新增本人当前资格列表/详情、账号级有限历史（仅 `list_own_qualification_history` 摘要）、首次申请页，负责人申请列表/详情、批准/驳回表单和首次直接授予页；新增 `qualification.urls`、`forms.py`、`views.py` 与 7 个模板，`config/urls.py` 挂载，公共侧栏增加“我的资格”入口。
+- 四个写入口全部调用 `workflows.qualification`，页面层不重算事务、审批、审计、通知和 Session 续期；受益人/类别/申请单均由服务端选项与 B11 锁内校验绑定，`StrictForm` 拒绝额外字段，培训证明仅申请人本人、审批负责人和资格受益人本人页面可见，历史页不输出。
+- 页面测试 `qualification.test_page_forms qualification.test_pages_mysql`：12/12 通过，28.930 秒（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED），覆盖正常申请/批准/驳回/直接授予、单负责人自授例外、非法自批、成员越权、跨实验室 404、伪造类别/受益人/额外字段、非法培训日期、历史字段边界、CSRF/GET 只读/匿名跳转/Session 撤权。
+- 受共享侧栏与路由挂载影响的定向回归 `equipment.test_pages_mysql notice.test_notification_pages_mysql org.test_lab_pages_mysql`：28/28 通过，52.823 秒。未重复运行 B11 已验收的 workflow/审计专项与全量测试。
+- `manage.py check` 0 问题，`makemigrations --check --dry-run` 无模型变更，`git diff --check` 无空白问题。人工浏览器布局检查尚未执行，记为待办。
+- 遗留：QUALIFICATION_REQUEST/QUALIFICATION 四类事件的 `notice.targets` 解析待 A 在 PR #34 之后按 interfaces §5 交接表接入；成员退出/移除、实验室归档及无历史申请列表期间按隐藏链接处理。B12 不含 M3 撤销、重新授予、续期、到期物化和跨模块失效。
+
+### 2026-12-15 PR #37 评审 P2-01 整改（本地 TESTED）
+
+按 A 的 CHANGES_REQUESTED 同步含 PR #34、#35 的最新 `main`（`f9c8919`），仅 `docs/PLAN.md` 表格冲突，已合并双方记录。
+
+- `qualification/views.py`：`request_detail` 本人授权由“账号 ID + 实验室成员”改为申请单 `beneficiary_membership_id` 与当前有效 `LabMembership.pk` 严格相等；`_member_scope` 暴露当前 membership。退出后访问 404，退出再加入（同账号、新成员关系）不恢复旧申请详情；当前有效负责人保留本实验室含已处理申请在内的审批职责只读访问，降权后按受益人边界收敛。`is_applicant` 改按受益成员的 user 判定。
+- `qualification/selectors.py`：负责人列表拆为最小投影（编号、受益人、类别、状态、时间及绑定 ID），不再加载培训证明、驳回原因等详情字段；详情字段集保持不变。
+- `qualification/test_pages_mysql.py` 新增 2 个真实 MySQL 用例：退出→重入后旧 REJECTED 申请详情持续 404 且不泄露证明/驳回文本、新申请绑定新 membership 并可访问、负责人历史访问保留；负责人降权后失去他人（含已处理）申请访问但本人申请仍可见。
+- 验证（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED）：`qualification.test_pages_mysql qualification.test_page_forms` **14/14 通过，35.423 秒**；`notice.test_qualification_notifications_mysql` **8/8 通过，0.870 秒**（确认 #34 合入后 QUAL 通知绑定无回归）；`manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更。未重复 B11 专项、C 线回归及全量测试。
+- P3 非阻塞项：列表最小投影本次一并完成；interfaces §5 补充历史快照状态与当前资格有效性区别、负责人历史访问边界；人工浏览器布局检查仍为待办。
+
 ### 2026-12-15 B04/P04 C07/C09 RES 普通预约与 USAGE 审计增量（本地 TESTED）
 
 基于最新 `origin/main` `baca22b`（含 PR #34），分支 `feature/audit-reservation-usage`。依据 C 的 PR #36 `feature/m2-c-res-usage-fault`（HEAD `7bc359e`）`docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 真实调用实现；未合入 C 业务代码、未混入 B12（PR #37）页面。
@@ -1279,3 +1300,9 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - 新增 `audit/test_reservation_usage_contract_mysql.py`，并运行整个 `audit` 应用定向回归：`python manage.py test audit --noinput -v 1`，**55/55 通过，3.381 秒**（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED），覆盖七动作合法写入、本人/负责人取消、LEAVE 兼容、自动与单负责人审批组合、本人/代结束、SYSTEM 超时，以及非法角色/目标/范围/状态/审批方式/原因码/end_method/SYSTEM 身份/额外字段/敏感字段和审计写入失败传播回滚；AUTH、ORG、LEAVE、EQUIP、QUAL、RES 取消到期、FAULT/USAGE_ANOMALY 既有审计用例同批通过。
 - `manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更，`git diff --check` 通过。
 - 遗留与联调：C07/C09 真实 workflow 已按本契约以 `require_audit_actions` 和固定快照调用，但端到端成功链、通知绑定及 C13 须待 PR #35、#36、本审计 PR 与 A 的 NOTICE 增量进入共同基线后由 C 集中验收；本批不宣称 C13 通过，未重复 B11/B12 专项、C 的 122 项回归及全量测试。
+
+### 2026-12-15 PR #37 合并 main 增量验证
+
+在 B12 HEAD c59afef 上合入 main 3a41d37，docs/PROGRESS.md 冲突按两侧原记录合并；保留 #34 QUAL NOTICE 绑定、#35 预约取消与到期及 #38 RES/USAGE 审计。B12 页面、selector 与修复 P2 的测试相对 c59afef 无生产或测试差异。
+
+独立 MySQL 8.0.46/InnoDB 执行 qualification.test_pages_mysql、qualification.test_page_forms、notice.test_qualification_notifications_mysql，22/22 通过，35.896 秒，0 失败、错误或跳过；包含 P2 退出重入与负责人降权测试。测试库 authm2test172ee588f3d9591b 已销毁，临时实例已清理，开发库未迁移。未重复 B11 专项或全量。人工浏览器布局与 A 的 NOTICE 目标链接仍待跟进。
