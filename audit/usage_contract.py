@@ -6,7 +6,7 @@ never part of the audit snapshot; the triggering workflow owns binding the
 real usage record, delegation and anomaly creation/dedup.
 """
 
-from common.context import OperationContext
+from common.context import DeniedAuditContext, OperationContext
 from common.enums import ActorRole, Scope
 from .models import Result
 
@@ -17,11 +17,30 @@ USAGE_ACTIONS = frozenset({
     "USAGE_OVERDUE",
 })
 
+# Overdue is a SYSTEM-created anomaly; it has no user refusal path.
+_DENIABLE_ACTIONS = USAGE_ACTIONS - {"USAGE_OVERDUE"}
+_DENIED_REASONS = frozenset({
+    "AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT",
+    "STATE_CONFLICT", "RESERVATION_CONFLICT",
+})
+_FAILED_REASONS = frozenset({"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"})
+
 _OWNER_USAGE_ACTIONS = frozenset({"USAGE_STARTED", "USAGE_ENDED"})
 _END_CONDITIONS = frozenset({"NORMAL", "FAULT"})
 
 
 def validate_usage_fields(ctx, action, result, reason_code):
+    if result != Result.SUCCESS:
+        if action not in _DENIABLE_ACTIONS:
+            raise ValueError("Usage overdue does not accept a denial or failure record.")
+        allowed = _DENIED_REASONS if result == Result.DENIED else _FAILED_REASONS
+        if (not isinstance(ctx, DeniedAuditContext) or ctx.scope is not Scope.PLATFORM
+                or ctx.lab_id is not None or ctx.actor_id is None
+                or ctx.actor_role not in (ActorRole.BUSINESS_USER, ActorRole.MEMBER, ActorRole.LEADER)
+                or reason_code not in allowed):
+            raise ValueError("Invalid independent usage denial metadata.")
+        return
+
     if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
             or result != Result.SUCCESS):
         raise ValueError("Usage events require a verified LAB success context.")

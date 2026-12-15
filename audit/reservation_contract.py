@@ -6,7 +6,7 @@ validates verified context and fixed snapshots; ownership, delegation and
 real state transitions are bound by the triggering workflow under its locks.
 """
 
-from common.context import OperationContext
+from common.context import DeniedAuditContext, OperationContext
 from common.enums import ActorRole, Scope
 from .models import Result
 
@@ -17,6 +17,16 @@ RESERVATION_ACTIONS = frozenset({
     "RESERVATION_CANCELLED",
     "RESERVATION_EXPIRED",
 })
+
+# User-triggered actions may have an independently persisted refusal after the
+# business savepoint rolls back. Expiry is a SYSTEM fact/pre-pass, not a user
+# denial action; unknown commit outcomes must not synthesize a failure row.
+_DENIABLE_ACTIONS = RESERVATION_ACTIONS - {"RESERVATION_EXPIRED"}
+_DENIED_REASONS = frozenset({
+    "AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT",
+    "STATE_CONFLICT", "RESERVATION_CONFLICT",
+})
+_FAILED_REASONS = frozenset({"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"})
 
 _HUMAN_ROLES = frozenset({ActorRole.MEMBER, ActorRole.LEADER})
 
@@ -36,6 +46,17 @@ _REVIEW_TRANSITIONS = {
 
 
 def validate_reservation_fields(ctx, action, result, reason_code):
+    if result != Result.SUCCESS:
+        if action not in _DENIABLE_ACTIONS:
+            raise ValueError("Reservation expiry does not accept a denial or failure record.")
+        allowed = _DENIED_REASONS if result == Result.DENIED else _FAILED_REASONS
+        if (not isinstance(ctx, DeniedAuditContext) or ctx.scope is not Scope.PLATFORM
+                or ctx.lab_id is not None or ctx.actor_id is None
+                or ctx.actor_role not in (ActorRole.BUSINESS_USER, ActorRole.MEMBER, ActorRole.LEADER)
+                or reason_code not in allowed):
+            raise ValueError("Invalid independent reservation denial metadata.")
+        return
+
     if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
             or result != Result.SUCCESS):
         raise ValueError("Reservation events require a verified LAB success context.")
