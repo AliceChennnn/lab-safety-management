@@ -25,6 +25,7 @@
 | QUAL 专项 | `audit.test_qualification_contract` + `workflows.test_qualification_mysql`（28 真实 workflow + 5 契约） | 33/33 通过，87.2s |
 | 相邻回归 | `audit`、`qualification`、`workflows.test_equipment_mysql`、`workflows.test_notice_mysql` | 94/94 通过，76.7s |
 | 轻量单测 | `common.test_context`、`audit.tests`、`org.test_permissions`、`accounts.test_inputs` | 48/48 通过，0.05s（不访问数据库） |
+| 合并 main 后复验 | 合入 `e47606c`（PR #31 B08 页面）无冲突；`audit`、`qualification`、`workflows.test_qualification_mysql`、`workflows.test_equipment_mysql` | 111/111 通过，87.3s |
 
 覆盖场景：正常申请/批准/驳回/直接授予；单负责人例外（正式与有效负责人数分别判定，含“正式 2 人但有效 1 人”仍拒绝自授）；待审申请强制人工交叉审批；普通成员越权、跨实验室、伪造受益关系/类别/角色/审批结论；培训版本变化、期限无效（含永久与临时、日期类型）、重复取得；旧成员关系与重新加入后的历史申请；并发审批（双连接仅一授予）；Session 撤权与等锁期间负责人降级；成功审计写入失败、必要通知写入失败的整体回滚（含 Session 续期回滚）；通知接收人集合与真实对象绑定；重复通知/事件键冲突/历史重放保留已读；`CommitOutcomeUnknown` 与 `PostCommitError` 不重放不补写；审计白名单不含培训证明确认、培训人、培训日期、驳回理由与期限。
 
