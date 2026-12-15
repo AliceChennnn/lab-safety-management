@@ -1351,3 +1351,11 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 在 B12 HEAD c59afef 上合入 main 3a41d37，docs/PROGRESS.md 冲突按两侧原记录合并；保留 #34 QUAL NOTICE 绑定、#35 预约取消与到期及 #38 RES/USAGE 审计。B12 页面、selector 与修复 P2 的测试相对 c59afef 无生产或测试差异。
 
 独立 MySQL 8.0.46/InnoDB 执行 qualification.test_pages_mysql、qualification.test_page_forms、notice.test_qualification_notifications_mysql，22/22 通过，35.896 秒，0 失败、错误或跳过；包含 P2 退出重入与负责人降权测试。测试库 authm2test172ee588f3d9591b 已销毁，临时实例已清理，开发库未迁移。未重复 B11 专项或全量。人工浏览器布局与 A 的 NOTICE 目标链接仍待跟进。
+
+### 2026-12-15 M2.P08 配套 B12 的 QUAL 通知链接（A，TESTED）
+
+- 独立分支 `feature/qualification-notice-links` 基于 `origin/main` `fe3c7c7`（含 #34、#37）。此处记录 NOTICE 查询侧配套，不改变 C 的 P08 公共能力验收状态。关联 UC-11/21、BR-ORG-10、BR-NOTICE-21/22/30、SEC-REQ-05/13/14/15。
+- `notice/targets.py` 按 interfaces §5 接入提交、批准、驳回、直接授予。负责人可看自己的提交通知；结果绑定原成员关系；授予复用本人当前资格查询。未扩展 M3 事件。
+- `notice/test_qualification_notification_links_mysql.py` 新增 9 项，通过 B12 页面调用 B11，覆盖实际跳转、自批限制、降权、退出重入、归档、资格失效、错误绑定、通知归属与正文及已读状态保留。
+- 离线使用 Django 5.2.20 和进程内占位配置。`python -B manage.py check` 无问题，`python -B manage.py test notice.test_page_urls qualification.test_page_forms --noinput` 18/18 通过。临时替换查询与权限函数的导航断言 9/9 通过，仅验证分支与路由。
+- 据本地执行人反馈，真实 MySQL 联合回归 38/38 通过，耗时 118.769 秒，失败、错误、跳过均为 0。Django 系统检查正常，测试库正常创建及销毁。四组分别为 QUAL 通知链接 9 项、通知页面 11 项、QUAL 通知绑定 8 项、QUAL 页面 10 项。待人工评审。
