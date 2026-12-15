@@ -1245,3 +1245,13 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - 基于 PR #31 合入后的 main `e47606c`。关联 UC-08/21、BR-ORG-10、BR-NOTICE-12/21/22/24/30、SEC-REQ-05/13/14/15。四类设备策略通知按当前负责人权限、申请所属实验室及实际申请人解析链接，历史状态变化不影响合法导航。B08 详情页独立授权，六类 ORG 链接保留。
 - `python manage.py test notice.test_page_urls -v 1` 14/14 通过，0.213 秒，系统检查通过。
 - 据 A 本地反馈，基于 `e47606c` 的未提交链接增量在现有真实 MySQL 环境执行 `python manage.py test notice.test_notification_pages_mysql equipment.test_pages_mysql -v 1`，20/20 通过（含新增 3 项），87.288 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。未运行全量回归，待人工评审及合入。
+
+### 2026-12-15 B04/P04 C07/C09 RES 普通预约与 USAGE 审计增量（本地 TESTED）
+
+基于最新 `origin/main` `baca22b`（含 PR #34），分支 `feature/audit-reservation-usage`。依据 C 的 PR #36 `feature/m2-c-res-usage-fault`（HEAD `7bc359e`）`docs/interfaces.md` §7 及 `workflows/reservation.py`、`workflows/usage.py` 真实调用实现；未合入 C 业务代码、未混入 B12（PR #37）页面。
+
+- 新增七个动作：`RESERVATION_SUBMITTED/APPROVED/REJECTED`、`USAGE_STARTED/ENDED/ENDED_BY_LEADER/OVERDUE`；扩展既有 `RESERVATION_CANCELLED` 原因码 `OWNER_CANCELLED`（MEMBER/LEADER 本人）与 `LEADER_CANCELLED`（LEADER 代取消），完整保留 `LEAVE_APPROVED` 仅 LEADER 契约及 `RESERVATION_EXPIRED` SYSTEM 契约。
+- 新增 `audit/usage_contract.py`，扩展 `audit/reservation_contract.py` 与 `audit/services.py` 枚举、目标映射、角色/范围/原因码/状态转换/字段白名单和 `record_event` 写入分支；USAGE_OVERDUE 强制 `actor_id=None` 的 SYSTEM 上下文。无模型与迁移变更，未改 NOTICE。
+- 新增 `audit/test_reservation_usage_contract_mysql.py`，并运行整个 `audit` 应用定向回归：`python manage.py test audit --noinput -v 1`，**55/55 通过，3.381 秒**（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED），覆盖七动作合法写入、本人/负责人取消、LEAVE 兼容、自动与单负责人审批组合、本人/代结束、SYSTEM 超时，以及非法角色/目标/范围/状态/审批方式/原因码/end_method/SYSTEM 身份/额外字段/敏感字段和审计写入失败传播回滚；AUTH、ORG、LEAVE、EQUIP、QUAL、RES 取消到期、FAULT/USAGE_ANOMALY 既有审计用例同批通过。
+- `manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更，`git diff --check` 通过。
+- 遗留与联调：C07/C09 真实 workflow 已按本契约以 `require_audit_actions` 和固定快照调用，但端到端成功链、通知绑定及 C13 须待 PR #35、#36、本审计 PR 与 A 的 NOTICE 增量进入共同基线后由 C 集中验收；本批不宣称 C13 通过，未重复 B11/B12 专项、C 的 122 项回归及全量测试。
