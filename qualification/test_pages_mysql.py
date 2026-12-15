@@ -202,6 +202,71 @@ class QualificationPagesMySQLTests(BusinessMySQLTestCase):
         self.assertNotContains(history, "线下签到与操作确认")
         self.assertNotContains(history, "王老师")
 
+    def test_exit_and_rejoin_does_not_restore_old_request_detail(self):
+        response = self.submit_request()
+        old_url = response.url
+        # Close the first request so a new-membership first request is allowed.
+        rejected = self.post(
+            self.other_client, old_url + "reject/", review_reason="培训日期存疑")
+        self.assertEqual(rejected.status_code, 302)
+        self.assertEqual(self.member_client.get(old_url).status_code, 200)
+
+        old_membership = LabMembership.objects.get(user=self.member, lab=self.lab)
+        old_membership.status = LabMembership.Status.ENDED
+        old_membership.active_marker = None
+        old_membership.ended_at = timezone.now()
+        old_membership.end_reason = "LEFT"
+        old_membership.save()
+
+        # Ended membership has no page access at all.
+        ended_response = self.member_client.get(old_url)
+        self.assertEqual(ended_response.status_code, 404)
+        self.assertNotContains(
+            ended_response, "线下签到与操作确认", status_code=404)
+
+        # Rejoin creates a new membership row; the unchanged account id must not
+        # rebind the old request to the new membership.
+        new_membership = LabMembership.objects.create(
+            lab=self.lab, user=self.member, role=LabMembership.Role.MEMBER)
+        rejoined_response = self.member_client.get(old_url)
+        self.assertEqual(rejoined_response.status_code, 404)
+        self.assertNotContains(
+            rejoined_response, "培训日期存疑", status_code=404)
+
+        new_response = self.submit_request()
+        self.assertEqual(new_response.status_code, 302)
+        new_url = new_response.url
+        self.assertNotEqual(new_url, old_url)
+        self.assertEqual(self.member_client.get(new_url).status_code, 200)
+        new_request = QualificationRequest.objects.get(pk=new_url.rstrip("/").split("/")[-1])
+        self.assertEqual(new_request.beneficiary_membership_id, new_membership.pk)
+
+        # Current leaders retain approval-duty read access to processed history.
+        self.assertEqual(self.other_client.get(old_url).status_code, 200)
+        self.assertEqual(self.other_client.get(new_url).status_code, 200)
+
+    def test_demoted_leader_loses_lab_wide_access_but_keeps_own_request(self):
+        response = self.submit_request()
+        member_url = response.url
+        self.assertEqual(
+            self.post(self.other_client, member_url + "reject/",
+                      review_reason="培训日期存疑").status_code, 302)
+        self.assertEqual(self.other_client.get(member_url).status_code, 200)
+
+        other_membership = LabMembership.objects.get(user=self.other, lab=self.lab)
+        other_membership.role = LabMembership.Role.MEMBER
+        other_membership.save(update_fields=["role"])
+
+        # Demotion removes approval-duty access to another member's request,
+        # including the already processed historical request.
+        self.assertEqual(self.other_client.get(member_url).status_code, 404)
+
+        # The demoted account's own current-membership request stays visible.
+        own_response = self.submit_request(client=self.other_client)
+        self.assertEqual(own_response.status_code, 302)
+        self.assertEqual(self.other_client.get(own_response.url).status_code, 200)
+        self.assertEqual(self.other_client.get(member_url).status_code, 404)
+
     def test_csrf_get_only_anonymous_and_revoked_session(self):
         response = self.submit_request()
         url = response.url

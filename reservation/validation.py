@@ -11,19 +11,33 @@ _MAX_DURATION = timedelta(hours=4)
 _SUBMISSION_HORIZON = timedelta(days=14)
 
 
+def _validate_id(value: int) -> int:
+    if type(value) is not int or not 0 < value < 2**63:
+        raise InvalidInput()
+    return value
+
+
+def _normalize_time(value: datetime) -> datetime:
+    try:
+        if not isinstance(value, datetime) or not is_aware(value):
+            raise InvalidInput("预约时间须包含时区。")
+        return value.astimezone(UTC)
+    except (OverflowError, ValueError) as error:
+        raise InvalidInput("预约时间无效。") from error
+
+
+def _normalize_range(start_at: datetime, end_at: datetime) -> tuple[datetime, datetime]:
+    start_at, end_at = _normalize_time(start_at), _normalize_time(end_at)
+    if end_at <= start_at:
+        raise InvalidInput("结束时间须晚于开始时间。")
+    return start_at, end_at
+
+
 def _normalize_interval(
     start_at: datetime, end_at: datetime, now: datetime,
 ) -> tuple[datetime, datetime, datetime]:
-    try:
-        times = (start_at, end_at, now)
-        if any(not isinstance(value, datetime) or not is_aware(value) for value in times):
-            raise InvalidInput("预约时间须包含时区。")
-        start_at, end_at, now = (value.astimezone(UTC) for value in times)
-    except (OverflowError, ValueError) as error:
-        raise InvalidInput("预约时间无效。") from error
-    if end_at <= start_at:
-        raise InvalidInput("结束时间须晚于开始时间。")
-    return start_at, end_at, now
+    start_at, end_at = _normalize_range(start_at, end_at)
+    return start_at, end_at, _normalize_time(now)
 
 
 def validate_reservation_interval(*, start_at: datetime, end_at: datetime, now: datetime) -> None:

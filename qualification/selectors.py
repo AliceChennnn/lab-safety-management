@@ -128,7 +128,15 @@ def list_own_qualification_history(*, user_id: int) -> list[QualificationSummary
 # M2.B12 page read models. These only project fields the calling page is
 # authorized to show; write authorization and object binding stay in workflows.
 
-_REQUEST_PAGE_FIELDS = (
+# Leader list rows only render identity, category and status; proof text and
+# review reasons stay on the detail projection to keep list payloads minimal.
+_REQUEST_LIST_FIELDS = (
+    "id", "status", "created_at", "category__name",
+    "beneficiary_membership_id", "beneficiary_membership__user_id",
+    "beneficiary_membership__user__username",
+)
+
+_REQUEST_DETAIL_FIELDS = (
     "id", "status", "created_at", "category_id", "category__name",
     "beneficiary_membership_id", "beneficiary_membership__user_id",
     "beneficiary_membership__user__username",
@@ -140,26 +148,26 @@ _REQUEST_PAGE_FIELDS = (
 
 
 def list_qualification_requests_in_lab(*, lab_id: int):
-    """Leader review list for one laboratory; caller has verified LEADER scope."""
+    """Leader review list for one laboratory; caller has verified current LEADER scope."""
     _validate_id(lab_id)
     return (
         QualificationRequest.objects.filter(
             beneficiary_membership__lab_id=lab_id, category__lab_id=lab_id,
         )
         .order_by("-created_at", "-pk")
-        .values(*_REQUEST_PAGE_FIELDS)
+        .values(*_REQUEST_LIST_FIELDS)
     )
 
 
 def get_qualification_request_in_lab(*, lab_id: int, request_id: int) -> dict:
-    """Load one request within a lab; the view decides leader or applicant access."""
+    """Load one request within a lab; the view decides leader or beneficiary access."""
     _validate_id(lab_id)
     _validate_id(request_id)
     row = (
         QualificationRequest.objects.filter(
             pk=request_id, beneficiary_membership__lab_id=lab_id, category__lab_id=lab_id,
         )
-        .values(*_REQUEST_PAGE_FIELDS)
+        .values(*_REQUEST_DETAIL_FIELDS)
         .first()
     )
     if row is None:

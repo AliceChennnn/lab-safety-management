@@ -28,7 +28,10 @@ def _member_scope(*, user_id, lab_id):
         # Do not reveal the lab or object to accounts outside the membership.
         raise ObjectAccessDenied()
     member = require_lab_member(user_id, lab_id)
-    return {"lab": lab, "role": member.role, "leader": member.role == "LEADER"}
+    return {
+        "lab": lab, "role": member.role, "leader": member.role == "LEADER",
+        "membership_id": member.pk,
+    }
 
 
 def _leader_scope(*, user_id, lab_id, request_id=None):
@@ -104,7 +107,10 @@ def request_list(request, *, user_id, lab_id):
 
 def _detail_context(scope, item, actor_id):
     is_leader = scope["leader"]
-    is_applicant = item["requested_by_id"] == actor_id
+    # The beneficiary membership, not the account id, identifies the applicant
+    # relationship; an exit/rejoin creates a new membership and does not inherit
+    # access to requests filed under the ended one.
+    is_applicant = item["beneficiary_membership__user_id"] == actor_id
     return {
         **scope, "item": item, "is_leader": is_leader, "is_applicant": is_applicant,
         "actor_id": actor_id, "form": QualificationRejectForm(),
@@ -115,8 +121,11 @@ def _detail_context(scope, item, actor_id):
 def request_detail(request, *, user_id, lab_id, request_id):
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
     item = selectors.get_qualification_request_in_lab(lab_id=lab_id, request_id=request_id)
-    if not scope["leader"] and item["requested_by_id"] != user_id:
-        # Other members must not discover requests or training confirmations.
+    if not scope["leader"] and item["beneficiary_membership_id"] != scope["membership_id"]:
+        # A current non-leader may only open a request bound to their current
+        # membership. This also denies old requests after exit and rejoin.
+        # Current leaders retain lab-wide read access to pending and processed
+        # requests for their approval duty; demotion/exit removes it via scope.
         raise ObjectAccessDenied()
     return _detail_context(scope, item, user_id)
 

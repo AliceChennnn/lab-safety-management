@@ -3,10 +3,33 @@ from datetime import datetime
 from django.db.models import DateTimeField, ExpressionWrapper, F, Q
 from django.utils import timezone
 
-from common.exceptions import InvalidInput
-
 from .models import Reservation, ReservationSlot
-from .validation import SLOT_DURATION, START_GRACE_PERIOD, _normalize_interval
+from .validation import SLOT_DURATION, START_GRACE_PERIOD, _normalize_interval, _normalize_range, _validate_id
+
+
+_UNSTARTED_STATUSES = (Reservation.Status.PENDING, Reservation.Status.APPROVED)
+
+
+def _reservations_in_lab(lab_id: int):
+    return Reservation.objects.filter(
+        membership__lab_id=lab_id, equipment__lab_id=lab_id, equipment__category__lab_id=lab_id,
+    )
+
+
+def list_unstarted_reservation_ids(
+    *, lab_id: int, membership_id: int | None = None, equipment_id: int | None = None,
+    start_at: datetime | None = None, end_at: datetime | None = None,
+) -> list[int]:
+    """Find candidates in an already authorized scope, including unsynchronized due rows."""
+    rows = _reservations_in_lab(_validate_id(lab_id)).filter(status__in=_UNSTARTED_STATUSES)
+    if membership_id is not None:
+        rows = rows.filter(membership_id=_validate_id(membership_id))
+    if equipment_id is not None:
+        rows = rows.filter(equipment_id=_validate_id(equipment_id))
+    if start_at is not None or end_at is not None:
+        start_at, end_at = _normalize_range(start_at, end_at)
+        rows = rows.filter(start_at__lt=end_at, end_at__gt=start_at)
+    return list(rows.order_by("pk").values_list("pk", flat=True))
 
 
 def has_reservation_conflict(
@@ -17,8 +40,7 @@ def has_reservation_conflict(
     A write workflow supplies its lock-time now and synchronizes due expiry before
     allocating slots. Actual equipment use is tracked separately.
     """
-    if type(equipment_id) is not int or not 0 < equipment_id < 2**63:
-        raise InvalidInput()
+    _validate_id(equipment_id)
     start_at, end_at, now = _normalize_interval(
         start_at, end_at, now if now is not None else timezone.now(),
     )

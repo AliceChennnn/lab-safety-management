@@ -1,8 +1,28 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-14。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-15。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
+
+## 2026-12-15 M2.P07 配套 B11 QUAL 通知绑定（A，TESTED，分阶段验收）
+
+基于 `origin/main` 的 `a664df8`（PR #33），分支 `feature/qualification-notice-events`。关联 BR-QUAL-01/02、BR-NOTICE-11/24/26/27、UC-11、SEC-REQ-07/08/21/24。
+
+- `notice/services.py` 按接口 §6 校验四事件稳定键、目标、状态、成员与类别归属及新增接收人。沿用现有幂等和历史重放机制，B11 workflow、文案、模型和迁移保持原样。
+- 新增 `notice/test_qualification_notifications_mysql.py`，覆盖申请人兼负责人、结果接收人、错误目标与状态、跨实验室、成员关系错配、重新加入、键不符、混合批次与历史重放。`notice/test_notifications_mysql.py` 的授予用例改用真实资格和 B11 稳定键。
+- 三个 Python 文件通过 `compile()` 语法检查。最初在工具环境执行以下命令时，Django 加载设置时因缺少 `DJANGO_SECRET_KEY` 中止，未连接 MySQL，未执行测试。随后由 A 在本地执行，结果见下文。未跑全量回归。
+
+```powershell
+& ..\lab-safety-management\.venv\Scripts\python.exe -B manage.py test notice.test_qualification_notifications_mysql notice.test_notifications_mysql notice.test_equipment_notifications_mysql notice.tests workflows.test_qualification_mysql --keepdb
+```
+
+### 分阶段验收证据
+
+- 首轮由 A 本地执行上述 MySQL 联合回归，79 项，94.523 秒，`FAILED (errors=4)`。四个错误均来自 `notice.tests.NotificationContractTests.test_all_templates_use_bounded_fixed_plain_text_and_no_data` 的 QUAL 子测试，其余测试未报告失败。事件键映射遗漏四项，回退到 `reservation:3:1:expired`，触发 `notice/services.py:113` 的键与目标不匹配校验。
+- 修复仅调整 `notice/tests.py` 的测试参数，补齐与 `target_id=3` 一致的四个 B11 稳定键，保留全部断言。生产代码和 MySQL 测试均未修改。
+- 第二轮在共享虚拟环境使用进程级离线占位配置执行 `python -B manage.py test notice.tests -v 2`，15/15 通过（0.078 秒），系统检查无问题，跳过数据库初始化。
+
+依据以上两轮证据，本批 QUAL 通知绑定标记为 TESTED（分阶段验收），待 PR 评审。修复后未重新执行完整的 79 项联合回归。
 
 ## 2026-12-15 M2.B11 QUAL 首次取得 workflow · B04/P04 QUAL 审计子批（B，TESTED）
 
@@ -959,6 +979,14 @@ A 完成三项收尾工作，本轮整改状态为 TESTED。
 - 在 macOS arm64、Python 3.13.12、Django 5.2.20 和独立 MySQL 8.0.46/InnoDB 上，`python manage.py check --database default` 和 `python manage.py makemigrations --check --dry-run` 通过。空库应用 28/28 条迁移，建立 28 张 InnoDB 表。
 - `python manage.py test --noinput --verbosity 2 reservation usage fault tests.test_c_foundation_mysql` 专项 **30/30** 通过，其中 7 项普通测试和 23 项真实 MySQL 测试，耗时 4.741 秒。全量 `python manage.py test --noinput --verbosity 2` **506/506** 通过，耗时 25.437 秒。两次均无失败、错误或跳过，测试库已销毁。
 
+### P08 预约取消与到期接口
+
+2026-12-14，`feature/reservation-cancellation-expiry` 基于 `main`（`fc05de5`），内部接口为 TESTED。关联 UC-14、BR-RES-19～26、BR-LEAVE-17/20、BR-ORG-08/16、BR-FAULT-14/25 和 SEC-REQ-09/10。已实现已授权范围内的未执行预约筛选、批量取消、SYSTEM 到期和相应时段释放。触发流程负责按实际变更 ID 组合审计与通知。完整 LEAVE、ORG、FAULT 及统一调度联调待接入。
+
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。执行 `python manage.py check --database default` 和 `python manage.py makemigrations --check --dry-run`，系统检查无问题且迁移一致。空库 `python manage.py migrate --noinput` 应用 28/28 条迁移。
+- 执行 `python manage.py test --noinput --verbosity 2 reservation.test_reservation_lifecycle_mysql`，专项 9/9 通过，耗时 0.288 秒。覆盖半开区间、跨实验室、到期边界、实际占用保留、幂等、批量回滚和独立到期保存点。
+- 执行 `python manage.py test --noinput --verbosity 2`，全量 637/637 通过，耗时 35.859 秒。专项与全量均无失败、错误或跳过，测试库已销毁。Git 空白检查和改动 Python 文件的 Bandit 扫描通过。
+
 ## M2.A6.2 / A7.2 共享事务协调基础
 
 2026-12-12，`feature/org-workflows`，起点 `16a98b2`。共享基础 `TESTED`，两项完整 workflow 均为 `IN_PROGRESS`。关联 UC-03/04、BR-ORG-01～04/11/13、BR-AUTH-02～05/08、SEC-REQ-03～06/17/19/20/21/24。[接口及锁顺序](interfaces.md#a62--a72-共享事务协调基础)
@@ -1228,3 +1256,13 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - 受共享侧栏与路由挂载影响的定向回归 `equipment.test_pages_mysql notice.test_notification_pages_mysql org.test_lab_pages_mysql`：28/28 通过，52.823 秒。未重复运行 B11 已验收的 workflow/审计专项与全量测试。
 - `manage.py check` 0 问题，`makemigrations --check --dry-run` 无模型变更，`git diff --check` 无空白问题。人工浏览器布局检查尚未执行，记为待办。
 - 遗留：QUALIFICATION_REQUEST/QUALIFICATION 四类事件的 `notice.targets` 解析待 A 在 PR #34 之后按 interfaces §5 交接表接入；成员退出/移除、实验室归档及无历史申请列表期间按隐藏链接处理。B12 不含 M3 撤销、重新授予、续期、到期物化和跨模块失效。
+
+### 2026-12-15 PR #37 评审 P2-01 整改（本地 TESTED）
+
+按 A 的 CHANGES_REQUESTED 同步含 PR #34、#35 的最新 `main`（`f9c8919`），仅 `docs/PLAN.md` 表格冲突，已合并双方记录。
+
+- `qualification/views.py`：`request_detail` 本人授权由“账号 ID + 实验室成员”改为申请单 `beneficiary_membership_id` 与当前有效 `LabMembership.pk` 严格相等；`_member_scope` 暴露当前 membership。退出后访问 404，退出再加入（同账号、新成员关系）不恢复旧申请详情；当前有效负责人保留本实验室含已处理申请在内的审批职责只读访问，降权后按受益人边界收敛。`is_applicant` 改按受益成员的 user 判定。
+- `qualification/selectors.py`：负责人列表拆为最小投影（编号、受益人、类别、状态、时间及绑定 ID），不再加载培训证明、驳回原因等详情字段；详情字段集保持不变。
+- `qualification/test_pages_mysql.py` 新增 2 个真实 MySQL 用例：退出→重入后旧 REJECTED 申请详情持续 404 且不泄露证明/驳回文本、新申请绑定新 membership 并可访问、负责人历史访问保留；负责人降权后失去他人（含已处理）申请访问但本人申请仍可见。
+- 验证（独立 MySQL 8.0.46/InnoDB、READ-COMMITTED）：`qualification.test_pages_mysql qualification.test_page_forms` **14/14 通过，35.423 秒**；`notice.test_qualification_notifications_mysql` **8/8 通过，0.870 秒**（确认 #34 合入后 QUAL 通知绑定无回归）；`manage.py check` 0 问题，`makemigrations --check --dry-run` 无变更。未重复 B11 专项、C 线回归及全量测试。
+- P3 非阻塞项：列表最小投影本次一并完成；interfaces §5 补充历史快照状态与当前资格有效性区别、负责人历史访问边界；人工浏览器布局检查仍为待办。
