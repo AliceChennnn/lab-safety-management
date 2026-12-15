@@ -1169,3 +1169,9 @@ A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新�
 - 离线测试 equipment.test_page_forms、org.test_page_forms、org.test_page_urls、org.test_join_pages、notice.test_page_urls，58/58 通过，0.561 秒。
 - 独立 MySQL 8.0.46/InnoDB 运行 equipment.test_pages_mysql、equipment.test_page_forms、workflows.test_equipment_mysql，34/34 通过，64.698 秒；随后收窄申请列表字段并增强 Session 检查，独立重跑 equipment.test_pages_mysql，9/9 通过，34.686 秒。两组测试范围重叠，不累计。无失败、错误或跳过。临时库 authm2testc310b05fb94a0eb7、authm2test3ef816c1a9380c85 已销毁，实例已清理，未迁移开发库。
 - 系统检查、迁移一致性和 Git 检查通过。浏览器人工布局检查尚未完成。NOTICE 目标解析属于 A 负责的 notice.targets，四类设备策略通知仍沿用隐藏未实现目标链接的行为；需 A 接入 EQUIPMENT_POLICY_REQUEST 目标和各事件访问权限重验后做联调。申请人失去当地负责人权限后，本批无单独的有限历史入口。
+
+### 2026-12-15 M2.B08 NOTICE 设备策略申请链接（TESTED）
+
+- 基于 PR #31 合入后的 main `e47606c`。关联 UC-08/21、BR-ORG-10、BR-NOTICE-12/21/22/24/30、SEC-REQ-05/13/14/15。四类设备策略通知按当前负责人权限、申请所属实验室及实际申请人解析链接，历史状态变化不影响合法导航。B08 详情页独立授权，六类 ORG 链接保留。
+- `python manage.py test notice.test_page_urls -v 1` 14/14 通过，0.213 秒，系统检查通过。
+- 据 A 本地反馈，基于 `e47606c` 的未提交链接增量在现有真实 MySQL 环境执行 `python manage.py test notice.test_notification_pages_mysql equipment.test_pages_mysql -v 1`，20/20 通过（含新增 3 项），87.288 秒，0 失败、0 错误、0 跳过。Django 系统检查通过，测试数据库正常创建及销毁。未运行全量回归，待人工评审及合入。
