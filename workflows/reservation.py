@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from audit import services as audit
 from audit.models import Result
+from audit.services import Action
 from audit.reservation_contract import validate_reservation_fields
 from common.exceptions import ServiceUnavailable, StateConflict
 from common.transactions import business_savepoint
@@ -16,7 +17,7 @@ from reservation.models import Reservation
 from reservation.selectors import _UNSTARTED_STATUSES, _reservations_in_lab
 
 from .c_context import (
-    LockPlan, expire_in_scope, lab_operation, require_audit_actions, require_planned_users, valid_id,
+    AuditAttempt, LockPlan, expire_in_scope, lab_operation, require_audit_actions, require_planned_users, valid_id,
 )
 
 
@@ -69,7 +70,10 @@ def submit_reservation(*, request_ctx, lab_id, equipment_id, start_at, end_at) -
             reservation_ids=tuple(pk for pk, _ in candidates),
         )
 
-    with lab_operation(request_ctx=request_ctx, lab_id=lab_id, plan=plan) as ctx:
+    with lab_operation(
+        request_ctx=request_ctx, lab_id=lab_id, plan=plan,
+        attempt=AuditAttempt(Action.RESERVATION_SUBMITTED),
+    ) as ctx:
         get_equipment_in_lab(ctx.lab_id, equipment_id)
         expire_in_scope(ctx=ctx, reservation_ids=tuple(pk for pk, _ in candidates))
         with business_savepoint():
@@ -114,12 +118,21 @@ def _existing_write(request_ctx, lab_id, reservation_id, *, operation, reason=No
         return LockPlan(user_ids=tuple(sorted(user_ids)), equipment_ids=(equipment_id,),
                         reservation_ids=tuple(sorted(reservation_ids)))
 
-    with lab_operation(request_ctx=request_ctx, lab_id=lab_id, plan=plan) as ctx:
+    action = {
+        "approve": Action.RESERVATION_APPROVED,
+        "reject": Action.RESERVATION_REJECTED,
+        "cancel": Action.RESERVATION_CANCELLED,
+    }[operation]
+    attempt = AuditAttempt(action)
+    with lab_operation(
+        request_ctx=request_ctx, lab_id=lab_id, plan=plan, attempt=attempt,
+    ) as ctx:
         target = services.require_reservation_access(reservation_id, ctx=ctx, review=review)
         owner_id = target.membership.user_id
         if (target.equipment_id, target.membership_id, owner_id) != planned_target:
             raise ServiceUnavailable()
         require_planned_users(owner_id)
+        attempt.target_type, attempt.target_id = "RESERVATION", target.pk
         expired_ids = expire_in_scope(ctx=ctx, reservation_ids=tuple(pk for pk, _ in candidates))
         with business_savepoint():
             allowed = (Reservation.Status.PENDING,) if review else _UNSTARTED_STATUSES

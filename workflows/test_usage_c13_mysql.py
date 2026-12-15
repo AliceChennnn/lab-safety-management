@@ -200,7 +200,10 @@ class C13UsageAuditMySQLTests(BusinessMySQLTestCase):
                 ("USAGE_ANOMALY_LEADER", self.leader.pk, "USAGE_RECORD", usage.pk, event_key),
             ],
         )
-        self.assertFalse(AuditLog.objects.filter(action__in=("USAGE_ENDED", "USAGE_ENDED_BY_LEADER")).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action__in=("USAGE_ENDED", "USAGE_ENDED_BY_LEADER"),
+            result=Result.SUCCESS,
+        ).exists())
 
     def test_failed_finish_audit_rolls_back_fault_notice_and_stop_together(self):
         usage, _ = self.start()
@@ -234,6 +237,7 @@ class C13UsageAuditMySQLTests(BusinessMySQLTestCase):
         self.assertFalse(Notification.objects.exists())
         self.assertFalse(AuditLog.objects.filter(
             action__in=("FAULT_REPORTED", "USAGE_ANOMALY_MARKED", "USAGE_ENDED_BY_LEADER"),
+            result=Result.SUCCESS,
         ).exists())
         self.assertEqual(self.activity(leader_login), now - timedelta(minutes=2))
 

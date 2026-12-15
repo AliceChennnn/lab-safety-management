@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
-from audit.models import AuditLog
+from audit.models import AuditLog, Result
 from audit.services import Action
 from common.context import RequestContext
 from common.exceptions import AccessDenied, AuthRequired, InvalidInput, ResourceNotFound
@@ -165,7 +165,8 @@ class FirstFaultWorkflowMySQLTests(BusinessMySQLTestCase):
         for model in (FaultReport, ActiveFault, UsageAnomaly, Notification):
             self.assertFalse(model.objects.exists())
         self.assertFalse(AuditLog.objects.filter(
-            action__in=(Action.FAULT_REPORTED, Action.USAGE_ANOMALY_MARKED)
+            action__in=(Action.FAULT_REPORTED, Action.USAGE_ANOMALY_MARKED),
+            result=Result.SUCCESS,
         ).exists())
 
     def test_proxy_association_requires_exact_active_usage_and_current_leader(self):

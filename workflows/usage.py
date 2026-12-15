@@ -19,7 +19,7 @@ from usage.models import UsageAnomaly, UsageRecord
 from usage.selectors import get_active_usage
 
 from .c_context import (
-    LockPlan, expire_in_scope, lab_operation, require_audit_actions, require_planned_users, valid_id,
+    AuditAttempt, LockPlan, expire_in_scope, lab_operation, require_audit_actions, require_planned_users, valid_id,
 )
 from .fault import plan_fault_report, report_fault_in_transaction
 
@@ -107,6 +107,8 @@ def start_usage(
     with lab_operation(
         request_ctx=request_ctx, lab_id=lab_id,
         plan=lambda actor_id: _start_plan(lab_id, reservation_id, actor_id),
+        attempt=AuditAttempt(audit.Action.FAULT_REPORTED if fault_description is not None
+                             else audit.Action.USAGE_STARTED),
     ) as ctx:
         reservation = services.get_own_usage_reservation(reservation_id=reservation_id, ctx=ctx)
         expired_ids = expire_in_scope(ctx=ctx, reservation_ids=(reservation.pk,))
@@ -144,21 +146,26 @@ def finish_usage(
             raise InvalidInput()
         _validate_fault_description(fault_description)
 
+    attempt = AuditAttempt(audit.Action.USAGE_ENDED)
     with lab_operation(
         request_ctx=request_ctx, lab_id=lab_id, plan=lambda _actor_id: _finish_plan(lab_id, usage_id),
+        attempt=attempt,
     ) as ctx:
         usage, method = services.get_finish_usage_target(usage_id=usage_id, ctx=ctx)
+        delegated = method == UsageRecord.EndMethod.LEADER
+        if delegated:
+            attempt.action = audit.Action.USAGE_ENDED_BY_LEADER
+        attempt.target_type, attempt.target_id = "USAGE_RECORD", usage.pk
         _record_overdue(usage=usage, ctx=ctx)
 
         with business_savepoint():
             if not confirmed_stopped:
                 raise StateConflict("请先确认设备已实际安全停止。")
-            delegated = method == UsageRecord.EndMethod.LEADER
             if delegated and not reason.strip():
                 raise InvalidInput("负责人代结束必须填写原因。")
             if usage.ended_at is not None:
                 raise StateConflict("实际使用已结束。")
-            action_name = "USAGE_ENDED_BY_LEADER" if delegated else "USAGE_ENDED"
+            action_name = attempt.action.value
             require_audit_actions(action_name)
             if condition == services.FAULT_CONDITION:
                 equipment_id = usage.reservation.equipment_id

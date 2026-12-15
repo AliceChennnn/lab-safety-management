@@ -1,30 +1,45 @@
 """Shared authorization and expiry coordination for the C write workflows."""
 
-from contextlib import contextmanager, suppress
+import logging
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 
+from django.db import IntegrityError, InterfaceError, OperationalError
+from django.db.transaction import TransactionManagementError
 from django.utils import timezone
 
 from accounts.models import User
 from accounts.permissions import lock_session, revalidate_session
 from accounts.services import refresh_locked_session
-from audit.models import Result
+from audit.models import AuditLog, Result
 from audit.services import Action, record_denial, record_event
 from common.context import DeniedAuditContext, OperationContext, RequestContext, system_context
 from common.enums import ActorRole, Scope
 from common.exceptions import (
-    AccessDenied, AuthRequired, ExpectedBusinessError, InvalidInput, ResourceNotFound, ServiceUnavailable,
+    AccessDenied, AuthRequired, CommitOutcomeUnknown, ExpectedBusinessError, InvalidInput,
+    PostCommitError, ResourceNotFound, ServiceUnavailable,
 )
 from common.transactions import TransactionOutcome, business_transaction, lock_users
 from equipment.models import Equipment, EquipmentCategory
 from fault.models import ActiveFault
-from notice.services import create_notification
+from notice.models import Notification
+from notice.services import NotificationContractError, create_notification
 from org.models import Lab, LabMembership
 from org.permissions import require_lab_member
 from reservation.models import Reservation
 from reservation.services import expire_reservations
 from usage.models import ActiveUsage, UsageRecord
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(slots=True)
+class AuditAttempt:
+    action: Action
+    target_type: str | None = None
+    target_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -36,6 +51,7 @@ class LockPlan:
 
 
 _planned_users = ContextVar("c_workflow_planned_users", default=None)
+_DEPENDENCY_FAILURES = (IntegrityError, InterfaceError, OperationalError, ServiceUnavailable, NotificationContractError)
 
 
 def valid_id(value: int) -> int:
@@ -68,19 +84,53 @@ def _lock_lab_rows(lab_id, plan, user_ids):
     _lock_rows(ActiveFault.objects.filter(equipment__in=equipment))
 
 
-def _record_access_denial(request_ctx, error, actor):
-    if isinstance(error, AuthRequired):
+def _record_refusal(request_ctx, actor, action, result, reason_code, *, target_type=None, target_id=None):
+    if actor is None:
         actor_id, role = None, ActorRole.ANONYMOUS
-    elif actor is not None:
+    else:
         actor_id = actor.pk
         role = ActorRole.PLATFORM_ADMIN if actor.account_type == User.AccountType.ADMIN else ActorRole.BUSINESS_USER
+    try:
+        context = DeniedAuditContext(
+            actor_id, role, Scope.PLATFORM, None, timezone.now(), request_ctx.request_id, request_ctx.source_ip,
+        )
+        fields = {} if target_id is None else {"target_type": target_type, "target_id": target_id}
+        record_denial(ctx=context, action=action, result=result, reason_code=reason_code, **fields)
+    except Exception:
+        # An unavailable audit write or a yet-unregistered action must not hide the original result.
+        logger.warning("C_INDEPENDENT_AUDIT_FAILED action=%s result=%s request_id=%s",
+                       action, result, request_ctx.request_id)
+
+
+def _record_operation_error(request_ctx, actor, attempt, receipt, error):
+    if receipt is None:
+        return
+    outcome = receipt.outcome
+    if isinstance(error, ExpectedBusinessError):
+        if outcome not in (TransactionOutcome.COMMITTED, TransactionOutcome.ROLLED_BACK):
+            return
+        if isinstance(error, (AuthRequired, AccessDenied)):
+            if isinstance(error, AuthRequired):
+                actor = None
+            _record_refusal(request_ctx, actor, Action.PROTECTED_ACCESS, Result.DENIED, error.code)
+        elif attempt is not None and actor is not None:
+            _record_refusal(
+                request_ctx, actor, attempt.action, Result.DENIED, error.code,
+                target_type=attempt.target_type, target_id=attempt.target_id,
+            )
+        return
+    if attempt is None or actor is None or outcome is not TransactionOutcome.ROLLED_BACK:
+        return
+    if isinstance(error, TransactionManagementError):
+        reason = "TRANSACTION_MANAGEMENT_ERROR"
+    elif isinstance(error, _DEPENDENCY_FAILURES):
+        reason = "SERVICE_UNAVAILABLE"
     else:
         return
-    context = DeniedAuditContext(
-        actor_id, role, Scope.PLATFORM, None, timezone.now(), request_ctx.request_id, request_ctx.source_ip,
+    _record_refusal(
+        request_ctx, actor, attempt.action, Result.FAILED, reason,
+        target_type=attempt.target_type, target_id=attempt.target_id,
     )
-    with suppress(Exception):
-        record_denial(ctx=context, action=Action.PROTECTED_ACCESS, result=Result.DENIED, reason_code=error.code)
 
 
 def require_audit_actions(*actions: str) -> None:
@@ -90,7 +140,7 @@ def require_audit_actions(*actions: str) -> None:
 
 
 @contextmanager
-def lab_operation(*, request_ctx: RequestContext, lab_id: int, plan=None):
+def lab_operation(*, request_ctx: RequestContext, lab_id: int, plan=None, attempt: AuditAttempt | None = None):
     """Own the transaction. Callers preflight, synchronize due facts, then write in a savepoint."""
     valid_id(lab_id)
     if not isinstance(request_ctx, RequestContext):
@@ -129,9 +179,10 @@ def lab_operation(*, request_ctx: RequestContext, lab_id: int, plan=None):
                 _planned_users.reset(token)
         if refusal is not None:
             raise refusal
-    except (AuthRequired, AccessDenied) as error:
-        if receipt is not None and receipt.outcome in (TransactionOutcome.COMMITTED, TransactionOutcome.ROLLED_BACK):
-            _record_access_denial(request_ctx, error, actor)
+    except (CommitOutcomeUnknown, PostCommitError):
+        raise
+    except (ExpectedBusinessError, TransactionManagementError, *_DEPENDENCY_FAILURES) as error:
+        _record_operation_error(request_ctx, actor, attempt, receipt, error)
         raise
 
 
@@ -153,19 +204,41 @@ def expire_in_scope(*, ctx: OperationContext, reservation_ids) -> list[int]:
     )
     try:
         actual = expire_reservations(now=ctx.now, reservation_ids=rows.keys() & ids, ctx=system)
+        for reservation_id in actual:
+            status, recipient_id = rows[reservation_id]
+            _record_expiry_effects(system, reservation_id, recipient_id, status)
     except ExpectedBusinessError as error:
         # A failed SYSTEM pre-pass is a failed outer operation.
         raise ServiceUnavailable() from error
-    for reservation_id in actual:
-        status, recipient_id = rows[reservation_id]
-        event = replace(system, event_key=f"reservation:{reservation_id}:1:expired")
-        record_event(
-            ctx=event, action=Action.RESERVATION_EXPIRED, result=Result.SUCCESS,
-            target_type="RESERVATION", target_id=reservation_id,
-            before_data={"status": status}, after_data={"status": Reservation.Status.EXPIRED},
-        )
-        create_notification(
-            recipient_id=recipient_id, event_type="RESERVATION_EXPIRED", event_key=event.event_key,
-            data={}, ctx=event, target_type="RESERVATION", target_id=reservation_id,
-        )
     return actual
+
+
+def _record_expiry_effects(system, reservation_id, recipient_id, status):
+    event = replace(system, event_key=f"reservation:{reservation_id}:1:expired")
+    action = Action.RESERVATION_EXPIRED
+    before = {"status": status}
+    after = {"status": Reservation.Status.EXPIRED}
+    audit = record_event(
+        ctx=event, action=action, result=Result.SUCCESS, target_type="RESERVATION",
+        target_id=reservation_id, before_data=before, after_data=after,
+    )
+    if (
+        not isinstance(audit, AuditLog) or audit.pk is None
+        or (audit.action, audit.result, audit.scope, audit.lab_id) != (action, Result.SUCCESS, Scope.LAB, event.lab_id)
+        or (audit.actor_id, audit.actor_role) != (None, ActorRole.SYSTEM)
+        or (audit.target_type, audit.target_id) != ("RESERVATION", reservation_id)
+        or (audit.before_data, audit.after_data) != (before, after)
+    ):
+        raise ServiceUnavailable()
+
+    notification = create_notification(
+        recipient_id=recipient_id, event_type=action.value, event_key=event.event_key,
+        data={}, ctx=event, target_type="RESERVATION", target_id=reservation_id,
+    )
+    if (
+        not isinstance(notification, Notification) or notification.pk is None
+        or (notification.recipient_id, notification.lab_id) != (recipient_id, event.lab_id)
+        or (notification.target_type, notification.target_id) != ("RESERVATION", reservation_id)
+        or (notification.event_type, notification.event_key) != (action.value, event.event_key)
+    ):
+        raise ServiceUnavailable()

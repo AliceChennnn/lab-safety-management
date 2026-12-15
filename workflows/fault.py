@@ -18,7 +18,7 @@ from usage.models import ActiveUsage, UsageAnomaly
 from usage.selectors import get_active_usage
 from usage.services import record_usage_anomaly_state
 
-from .c_context import LockPlan, lab_operation, require_planned_users, valid_id
+from .c_context import AuditAttempt, LockPlan, lab_operation, require_planned_users, valid_id
 
 
 def plan_fault_report(*, lab_id: int, equipment_id: int) -> LockPlan:
@@ -132,6 +132,7 @@ def report_fault(
     with lab_operation(
         request_ctx=request_ctx, lab_id=lab_id,
         plan=lambda _actor_id: plan_fault_report(lab_id=lab_id, equipment_id=equipment_id),
+        attempt=AuditAttempt(Action.FAULT_REPORTED),
     ) as ctx:
         return report_fault_in_transaction(
             equipment_id=equipment_id, description=description, occurrence_stage=occurrence_stage, ctx=ctx,
