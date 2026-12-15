@@ -1015,6 +1015,22 @@ python manage.py test --noinput --verbosity 2 \
   org.test_lab_pages_mysql equipment.test_pages_mysql notice.test_notification_pages_mysql
 ```
 
+### M2.C13 PR #36 独立审计与到期回执整改
+
+2026-12-15，C 代码和测试提交 `f808cfd`，基于 `main` `fe3c7c7`。业务拒绝及确认回滚的失败在事务退出后独立审计，预约自然到期校验实际审计和通知回执。三项原回归将断言精确到成功审计，以便同时保留本次新增的拒绝或失败记录。
+
+- 独立 MySQL 8.0.46/InnoDB、macOS arm64、Python 3.13.12、Django 5.2.20。C 分支定向 **30/30** 通过（3.615 秒）。与 #39 `c0485ae`、#41 初版 `a4032f6` 的临时合成定向 **34/34** 通过（3.795 秒）。#41 更新到 `3437c83` 后，临时合成中新增的 5 项真实 AUDIT 契约预验 **5/5** 通过（0.222 秒），覆盖 SYSTEM 到期先提交、必要通知故障下的事务回滚、代结束归因、首报拒绝以及权限拒绝仅写 `PROTECTED_ACCESS`。
+- 三轮均无失败、错误或跳过。Django check、迁移一致性、空库首次迁移 30/30、Git 空白检查和本次 C 生产文件 Bandit 检查通过，Django 测试库销毁，独立实例已停止。
+- C13 保持 IN_PROGRESS。#39、#41 合入后在共同基线验收。C 线 NOTICE 目标链接归 P09 验收，本轮未运行 P09 全量回归。
+
+```sh
+python manage.py test --noinput --verbosity 2 \
+  workflows.test_c_operation_audit_mysql workflows.test_c_expiry_receipts_mysql \
+  workflows.test_reservation_m2_mysql workflows.test_fault_mysql workflows.test_usage_c13_mysql
+# 临时合成预验使用相同定向范围，并增加各动作实际写入的契约测试。
+python manage.py test --noinput --verbosity 2 workflows.test_c_independent_audit_contract_mysql
+```
+
 ## M2.A6.2 / A7.2 共享事务协调基础
 
 2026-12-12，`feature/org-workflows`，起点 `16a98b2`。共享基础 `TESTED`，两项完整 workflow 均为 `IN_PROGRESS`。关联 UC-03/04、BR-ORG-01～04/11/13、BR-AUTH-02～05/08、SEC-REQ-03～06/17/19/20/21/24。[接口及锁顺序](interfaces.md#a62--a72-共享事务协调基础)

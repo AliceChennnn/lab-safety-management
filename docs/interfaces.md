@@ -513,6 +513,12 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 | `USAGE_ENDED` / `USAGE_ENDED_BY_LEADER` | USAGE_RECORD，本人 MEMBER/LEADER 或代办 LEADER | None | 仅 `end_condition=NORMAL/FAULT` 和 `end_method=OWNER/LEADER`，动作与办理方式匹配 |
 | `USAGE_OVERDUE` | USAGE_RECORD，SYSTEM | None | 仅 `anomaly_type=OVERDUE` |
 
+#### C 写流程拒绝、失败与到期回执
+
+- 调用方在公共外层事务退出后使用 `audit.services.record_denial`。已核实的非授权类业务拒绝记录 `DENIED`；如果同一请求先处理了独立 SYSTEM 到期，用户业务拒绝也可在 `COMMITTED` 回执后记录。已确认失败仅凭 `ROLLED_BACK` 回执记录 `FAILED`，原因码为 `SERVICE_UNAVAILABLE` 或 `TRANSACTION_MANAGEMENT_ERROR`。`UNKNOWN` 和 `PostCommitError` 均按 §2 处理。
+- 认证、权限拒绝仅写 `PROTECTED_ACCESS`。其他拒绝或失败使用该入口的业务动作、已核实的基础身份、PLATFORM 范围和空快照。可选目标限已授权的真实预约或使用记录。提交新预约、开始使用和首报没有相应的已持久化目标时省略目标。代结束动作取锁内核实的办理方式。
+- `expire_in_scope` 按每个实际过期的预约核对 SYSTEM 成功审计和必要通知回执。任一回执缺失、对象或接收人不符，或必要写入异常，整批回滚预约状态、时段、审计和通知。
+
 #### NOTICE 的目标与收件范围
 
 - 人工预约待审目标为实际 RESERVATION，通知有权审批的有效当地负责人，排除申请人。`reservation:<id>:1:submitted`。审批结果、负责人取消他人的预约和自然过期通知预约人，目标仍为实际 RESERVATION，稳定用途分别为 `approved`、`rejected`、`cancelled`、`expired`。本人取消以操作结果反馈。
