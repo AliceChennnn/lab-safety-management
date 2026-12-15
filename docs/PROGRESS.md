@@ -4,6 +4,30 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-15 M2.P07 对接 C07/C08/C09 的通知绑定（A，TESTED，分阶段验收）
+
+`feature/c-notice-events` 基于 `origin/main` 的 `3a41d37`（含 #34、#35、#38）。关联 BR-RES-21、BR-FAULT-03/05、BR-USAGE-18、BR-NOTICE-11/21/23～27，UC-13/14/15/16/18，SEC-REQ-07/15/21/24。
+
+- `notice/services.py` 按接口 §6 校验五种预约事件、疑似故障及两种使用异常通知。区分异常主键与使用记录目标，保留历史回执及新增接收人校验。修正 §6 EQUIP 键的限定措辞和预约过期示例。
+- 只读核对 #36 `7bc359e` 的 reservation、usage、fault、c_context 四个 workflow，未发现本批调用冲突。被动取消兼容 LEADER_CANCELLED、LEAVE_APPROVED。未引入 #36 代码，M3 事件和页面目标链接未扩展。
+- 新增 `notice/test_c_notifications_mysql.py` 11 项，覆盖范围、状态、接收人、键与目标错配、异常 ID 混淆、失权、重放和混合批次。`notice/test_notifications_mysql.py` 保留原 22 项，用真实预约、故障和多负责人验证写入与回滚，通用语义冲突使用请假事件。`notice/tests.py` 更新键样例并补空批次反例。
+
+### IMPLEMENTED 阶段的离线验证
+
+进程内离线占位配置下执行 `python -B manage.py test notice.tests`，16/16 通过（0.054 秒），系统检查无问题。四个 Python 文件通过 `compile()`，离线生成三类 ORM 查询，未连接数据库。五个模块共发现 63 项。测试环境需人工输入 MySQL 密码，当时未执行 47 项 MySQL 用例，未跑全量。
+
+### TESTED 阶段的真实 MySQL 联合回归
+
+A 随后在本地执行 NOTICE 联合回归，63/63 通过（16 项普通测试、47 项真实 MySQL 测试），耗时 18.347 秒，失败、错误、跳过均为 0。Django 系统检查正常，测试库正常创建并销毁。
+
+本次验收仅覆盖 NOTICE 写服务及事件绑定。#36 正式 workflow 联合验收待共同基线后由 C 执行，C13 仍待验收。
+
+以下保留实现阶段提供的联合回归参考命令（使用 --keepdb 保留测试库）。
+
+```powershell
+& ..\lab-safety-management\.venv\Scripts\python.exe -B manage.py test notice.test_c_notifications_mysql notice.test_notifications_mysql notice.test_equipment_notifications_mysql notice.test_qualification_notifications_mysql notice.tests --keepdb
+```
+
 ## 2026-12-15 M2.P07 配套 B11 QUAL 通知绑定（A，TESTED，分阶段验收）
 
 基于 `origin/main` 的 `a664df8`（PR #33），分支 `feature/qualification-notice-events`。关联 BR-QUAL-01/02、BR-NOTICE-11/24/26/27、UC-11、SEC-REQ-07/08/21/24。
