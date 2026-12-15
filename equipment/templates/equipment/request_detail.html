@@ -1,0 +1,19 @@
+{% extends "workspace.html" %}
+{% block title %}设备新增申请{% endblock %}
+{% block content %}<h1>设备新增申请 #{{ item.id }}</h1>
+<p><a href="{% url 'equipment:request_list' lab.id %}">返回申请列表</a></p>
+<section class="card"><p>申请人：{{ item.requested_by__username }}</p><p>状态：{{ item.status }}</p>
+<p>名称：{{ item.proposed_changes.name }}</p><p>新增理由：{{ item.reason|linebreaksbr }}</p>
+{% if item.target_type == 'CATEGORY' %}<p>类型：新增不要求资格的类别</p><p>预约审核：{{ item.proposed_changes.approval_mode }}</p><p>培训要求：{{ item.proposed_changes.training_requirement|default:"无"|linebreaksbr }}</p>
+{% else %}<p>类型：向不要求资格的类别新增设备</p>
+{% if item.proposed_category %}<p>目标类别：<a href="{% url 'equipment:category_detail' lab.id item.proposed_category.id %}">{{ item.proposed_category.name }}</a></p>
+<p>申请时策略版本：{{ item.expected_category_version }} · 当前版本：{{ item.proposed_category.policy_version }}</p>
+{% else %}<p>目标类别不可用，审批时将重新核验。</p>{% endif %}
+<p>资产编号：{{ item.proposed_changes.asset_code }}</p><p>型号：{{ item.proposed_changes.model }}</p><p>位置：{{ item.proposed_changes.location }}</p>{% endif %}
+<p>描述：{{ item.proposed_changes.description|default:"无"|linebreaksbr }}</p>
+{% if item.review_reason %}<p>驳回意见：{{ item.review_reason|linebreaksbr }}</p>{% endif %}
+{% if item.status == 'APPROVED' %}{% if item.target_type == 'CATEGORY' %}<p><a href="{% url 'equipment:category_detail' lab.id item.target_id %}">查看已建类别</a></p>{% else %}<p><a href="{% url 'equipment:equipment_detail' lab.id item.target_id %}">查看已建设备</a></p>{% endif %}{% endif %}</section>
+{% if item.status == 'PENDING' and item.requested_by_id != actor_id %}
+<form method="post" action="{% url 'equipment:request_approve' lab.id item.id %}">{% csrf_token %}<button class="button" type="submit">批准</button></form>
+<form class="card" method="post" action="{% url 'equipment:request_reject' lab.id item.id %}">{% csrf_token %}{% include "components/form_fields.html" %}<button class="button button--secondary" type="submit">驳回</button></form>
+{% endif %}{% endblock %}

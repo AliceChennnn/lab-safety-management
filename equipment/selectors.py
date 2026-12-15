@@ -5,7 +5,7 @@ from django.db.models import F
 from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
 from org.models import Lab
 
-from .models import Equipment, EquipmentCategory
+from .models import Equipment, EquipmentCategory, EquipmentPolicyRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,3 +66,66 @@ def get_equipment_policy(equipment_id: int) -> PolicySnapshot:
         policy_version=(equipment.policy_version, category.policy_version),
         training_version=category.training_version,
     )
+
+
+def list_categories_in_lab(*, lab_id):
+    _validate_id(lab_id)
+    return EquipmentCategory.objects.filter(lab_id=lab_id).order_by("name", "pk").values(
+        "id", "name", "description", "requires_qualification", "approval_mode", "training_requirement",
+    )
+
+
+def get_category_in_lab(*, lab_id, category_id):
+    _validate_id(lab_id)
+    _validate_id(category_id)
+    row = list_categories_in_lab(lab_id=lab_id).filter(pk=category_id).first()
+    if row is None:
+        raise ResourceNotFound()
+    return row
+
+
+def list_equipment_in_lab(*, lab_id, category_id=None):
+    _validate_id(lab_id)
+    rows = Equipment.objects.filter(lab_id=lab_id, category__lab_id=lab_id)
+    if category_id is not None:
+        _validate_id(category_id)
+        rows = rows.filter(category_id=category_id)
+    return rows.order_by("name", "pk").values(
+        "id", "name", "asset_code", "model", "location", "description", "status", "booking_open",
+        "category_id", "category__name",
+    )
+
+
+def get_equipment_details(*, lab_id, equipment_id):
+    _validate_id(equipment_id)
+    row = list_equipment_in_lab(lab_id=lab_id).filter(pk=equipment_id).first()
+    if row is None:
+        raise ResourceNotFound()
+    return row
+
+
+def list_policy_requests_in_lab(*, lab_id):
+    _validate_id(lab_id)
+    return EquipmentPolicyRequest.objects.filter(lab_id=lab_id).order_by("-created_at", "-pk").values(
+        "id", "status", "created_at", "requested_by__username",
+    )
+
+
+def get_policy_request_in_lab(*, lab_id, request_id):
+    _validate_id(request_id)
+    _validate_id(lab_id)
+    row = EquipmentPolicyRequest.objects.filter(pk=request_id, lab_id=lab_id).values(
+        "id", "request_type", "status", "created_at", "requested_by_id", "requested_by__username",
+        "reason", "target_type", "target_id", "proposed_changes", "expected_category_version",
+        "reviewed_at", "review_reason",
+    ).first()
+    if row is None:
+        raise ResourceNotFound()
+    if row["target_type"] == EquipmentPolicyRequest.Target.EQUIPMENT:
+        changes = row["proposed_changes"]
+        category_id = changes.get("category_id") if isinstance(changes, dict) else None
+        if type(category_id) is int and 0 < category_id < 2**63:
+            row["proposed_category"] = EquipmentCategory.objects.filter(lab_id=lab_id, pk=category_id).values(
+                "id", "name", "requires_qualification", "policy_version",
+            ).first()
+    return row

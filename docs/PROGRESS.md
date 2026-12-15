@@ -1161,3 +1161,11 @@ A 反馈本地技术验收通过。核对 `feature/org-security-tests` 的候选
 | P3-02 | Session 断言输出 | 留待后续测试维护时处理。 |
 
 A9 保持 TESTED，待人工评审及合并。P09 保持 TODO。本次仅更新工程记录，未修改代码或重跑测试。
+
+### 2026-12-15 M2.B08 EQUIP 页面（本地 TESTED，通知目标链接待联调）
+
+基于 main 1c7b63f，分支 feature/equipment-pages。交付当前成员限定的类别、设备列表与详情，以及负责人新增、普通编辑、免资格新增申请及交叉审批页面。写入口调用 B07 workflow；分页及必要只读 selector 限定 lab、category 关系和字段投影。对应 UC-08、BR-EQUIP-01/04/05/10/13/14、SEC-REQ-03/05/07/13/14/15/20/21。
+
+- 离线测试 equipment.test_page_forms、org.test_page_forms、org.test_page_urls、org.test_join_pages、notice.test_page_urls，58/58 通过，0.561 秒。
+- 独立 MySQL 8.0.46/InnoDB 运行 equipment.test_pages_mysql、equipment.test_page_forms、workflows.test_equipment_mysql，34/34 通过，64.698 秒；随后收窄申请列表字段并增强 Session 检查，独立重跑 equipment.test_pages_mysql，9/9 通过，34.686 秒。两组测试范围重叠，不累计。无失败、错误或跳过。临时库 authm2testc310b05fb94a0eb7、authm2test3ef816c1a9380c85 已销毁，实例已清理，未迁移开发库。
+- 系统检查、迁移一致性和 Git 检查通过。浏览器人工布局检查尚未完成。NOTICE 目标解析属于 A 负责的 notice.targets，四类设备策略通知仍沿用隐藏未实现目标链接的行为；需 A 接入 EQUIPMENT_POLICY_REQUEST 目标和各事件访问权限重验后做联调。申请人失去当地负责人权限后，本批无单独的有限历史入口。

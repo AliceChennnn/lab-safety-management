@@ -1,0 +1,8 @@
+{% extends "workspace.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}<h1>{{ title }}</h1>
+<p>不要求资格的类别或设备在多负责人实验室中需要其他负责人审批。</p>
+<form method="post" class="card">{% csrf_token %}{% include "components/form_fields.html" %}
+<div class="form-actions"><button class="button" type="submit">提交</button>
+<a class="button button--secondary" href="{% url 'equipment:category_list' lab.id %}">返回类别</a></div></form>
+{% endblock %}
