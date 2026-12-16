@@ -6,6 +6,7 @@ from common.context import OperationContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, StateConflict
 from common.transactions import business_savepoint
+from org.models import LabMembership
 from org.permissions import require_lab_leader
 
 from .models import Qualification
@@ -36,11 +37,29 @@ def _result(row: Qualification, *, changed: bool) -> QualificationRevocationResu
 
 
 def revoke_qualification(*, ctx: OperationContext, qualification_id: int) -> QualificationRevocationResult:
-    """Revoke an ACTIVE local qualification; due grants are materialized as EXPIRED instead.
+    """Revoke an ACTIVE qualification bound to an ACTIVE membership.
 
-    Caller owns the public business transaction, planned User/membership/category
-    locks, Session revalidation and success audit/notification writes. This
-    restricted entry never opens a business workflow or touches RES/USAGE.
+    The future active-revocation workflow owns this SDD §4.2 transaction order:
+      1. Open the public transaction and acquire planned locks.
+      2. Revalidate Session, actual local-leader authority and target binding.
+      3. Before any rejectable user business savepoint, independently call
+         ``qualification.lifecycle.expire_membership_qualifications`` for the
+         target membership, then write SYSTEM/LAB ``QUALIFICATION_EXPIRED``
+         success audits and required notifications for returned actual IDs.
+      4. Enter the user business savepoint and call this restricted function
+         plus related revocation links.
+      5. A rejected user operation rolls back only that savepoint; independent
+         expiry facts follow the outer transaction's actual commit outcome.
+
+    The due-ACTIVE branch here is a defensive fallback only. It must not replace
+    step 3, and its EXPIRED outcome must never be recorded as
+    ``QUALIFICATION_REVOKED``. Callers write ``QUALIFICATION_REVOKED`` only when
+    ``changed`` is true and the returned status is REVOKED.
+
+    A legacy ACTIVE row whose original membership already ended is rejected;
+    a later membership created by rejoining never substitutes for that original
+    membership. Disabling the target account does not end its membership, and a
+    current local leader may revoke their own qualification without cross-approval.
     """
     if not isinstance(ctx, OperationContext) or type(qualification_id) is not int or not 0 < qualification_id < 2**63:
         raise InvalidInput()
@@ -63,8 +82,11 @@ def revoke_qualification(*, ctx: OperationContext, qualification_id: int) -> Qua
             return _result(row, changed=False)
         if row.status != Qualification.Status.ACTIVE:
             raise StateConflict("仅有效资格可以主动撤销。")
+        if (row.membership.status != LabMembership.Status.ACTIVE
+                or row.membership.active_marker != 1):
+            raise StateConflict("原成员关系已结束，不能主动撤销其遗留资格。")
         if row.expires_at is not None and row.expires_at <= ctx.now:
-            # Natural expiry wins and must never be reported as a leader revocation.
+            # Defensive fallback only; normal workflow expires before the user savepoint.
             row.status = Qualification.Status.EXPIRED
             row.active_marker = None
             row.invalidated_at = row.expires_at
