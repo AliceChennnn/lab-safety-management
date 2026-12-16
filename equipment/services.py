@@ -193,6 +193,12 @@ def _invalidate(request):
     return request
 
 
+def _created_during_membership(request, membership, now) -> bool:
+    if request.created_at < membership.joined_at or request.created_at > now:
+        return False
+    return membership.ended_at is None or request.created_at <= membership.ended_at
+
+
 def _review_creation(ctx, request_id, *, rejection_reason):
     _leader_context(ctx)
     if type(request_id) is not int or not 0 < request_id < 2**63:
@@ -209,10 +215,13 @@ def _review_creation(ctx, request_id, *, rejection_reason):
         action = ReviewAction.ADD_EQUIPMENT_TO_NO_QUALIFICATION_CATEGORY
     else:
         raise InvalidInput()
-    # Only the requester's loss of authority invalidates a pending application.
+    # Only a request created during the requester's current leader membership can
+    # be reviewed. A row left PENDING across exit/rejoin is an authority-loss row.
     try:
-        require_lab_leader(request.requested_by_id, ctx.lab_id)
+        membership = require_lab_leader(request.requested_by_id, ctx.lab_id)
     except (AccessDenied, ResourceNotFound):
+        return _invalidate(request)
+    if not _created_during_membership(request, membership, ctx.now):
         return _invalidate(request)
     require_cross_approval(
         lab_id=ctx.lab_id, reviewer_user_id=ctx.actor_id, requester_user_id=request.requested_by_id, action=action,
