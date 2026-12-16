@@ -4,6 +4,44 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3.B03 资格自然到期公共能力（B，首批 TESTED，待评审）
+
+- 基于 `origin/main=be04823517afde3c729d9d718723520de560ef1e` 创建独立分支 `feature/qualification-expiry`。本批仅新增 C03 统一调度所需的候选查询和批量物化接口，复用既有 `expire_membership_qualifications` 的核心状态转换；不实现 C03 定时任务、不写审计或通知、不联动 RES/USAGE，不改变 PR #51 主动撤销分支及历史证据。
+- 新增 `qualification.selectors.list_due_qualification_ids(*, now, lab_id=None, after_id=0, limit=100)`：只读，仅筛选 ACTIVE 且非空 `expires_at <= now` 的记录，按主键升序并支持 `lab_id`、`after_id` 游标与 `limit`；不过滤归档实验室、已结束成员关系或禁用账号，排除永久资格及终态历史。
+- 新增 `qualification.lifecycle.expire_qualifications(*, ctx, qualification_ids) -> list[int]`：要求公共事务内 SYSTEM/LAB 上下文与显式真实资格 ID，按主键升序锁定本实验室行，仅物化尚未处理的到期临时 ACTIVE 资格；缺失、跨实验室、未到期、永久和终态跳过，类别实验室不一致在任何写入前抛 `StateConflict`。实际变化置 `EXPIRED`、清 `active_marker`、`invalidated_at=原 expires_at`、`invalidated_reason=EXPIRED`，保留原授权与快照历史，返回实际变化 ID 升序列表，重复调用返回空列表。抽取 `_materialize_expired_rows` 供成员范围入口和批量入口共用。
+- 职责边界：QUAL 服务只写资格状态，不写审计通知、不释放 `ActiveUsage`、不恢复旧预约或已终止授权；C03/触发 workflow 负责外层事务、锁与授权重验、在可拒绝用户保存点之前调用，并按实际变化 ID 写 SYSTEM/LAB `QUALIFICATION_EXPIRED` 审计和既有通知。用户操作拒绝只回滚用户保存点，独立到期按外层提交结果生效；外层整体回滚可重试。完整 workflow 和 RES/USAGE 联动待后续。
+- 一次性独立 MySQL 8.0.46/InnoDB 运行 `qualification.test_expiry_mysql`：**10/10 通过，0.747 秒，0 失败/错误/跳过**，测试库 `authm2test33c40dd1f6dcd92a` 与临时目录已清理。覆盖到期边界、永久资格、终态与范围隔离、游标与批次限制、重复调用、归档实验室/历史成员关系/禁用账号、错误上下文与非法 ID、类别不一致无部分写入、外层回滚、拒绝保存点后到期事实保留，以及双连接真实并发仅一次状态变化。
+- 同批重构后直接受影响的既有成员生命周期回归 `qualification.test_membership_lifecycle_mysql`：**9/9 通过，0.686 秒，0 失败/错误/跳过**，测试库 `authm2test6b571d0e2349ccab` 与临时目录已清理。未重复已完成的历史 PR 定向测试，未运行 QUAL 全量、AUDIT 全量、M2 全量或 P09；Django check 与 `git diff --check` 通过。M3.B03 整体继续保持 IN_PROGRESS。
+
+## 2026-12-16 M3.B02 故障相关设备受限接口（待评审）
+
+- PR #53 P2 整改：设备状态变化绑定本次确认/关闭时间、实际操作者与按 `(reported_at, pk)` 全序的最新故障；独立开放可使用最新历史关闭事实和其他有效负责人。开放及报废归档同时检查 ActiveUsage、未结束 UsageRecord、IN_USE 预约；测试安全停止夹具构造完整终态，不代表 C workflow 联合验收。
+- 独立 MySQL 8.0.46/InnoDB `equipment.test_fault_lifecycle_mysql`：14/14 通过，2.471 秒，0 失败、错误或跳过；`.venv/Scripts/python.exe -B ../run_b02_fault_lifecycle_mysql.py`，一次性库及实例已清理。系统检查通过，未运行全量或 P09。原 9/9、1.104 秒为整改前历史证据，不与整改后结果累加。
+
+- 基于最新 `origin/main=be04823517afde3c729d9d718723520de560ef1e` 创建独立分支 `feature/equipment-fault-lifecycle`，不等待 #44/#51/#52 合并，不重复实现 #52 解散设备预约关闭。
+- 在 `equipment/services.py` 新增五个受限入口，均只接受有效 LAB 当地 LEADER、真实同实验室设备/故障和同一外层公共业务事务；不提供任意状态写入口，不修改故障报告、恢复记录、预约、使用记录或 `ActiveUsage`，不写审计/通知、不提交事务。
+  - `confirm_equipment_fault`：真实 `CONFIRMED` 故障且绑定 `ActiveFault`，`SUSPECTED_FAULT → FAULTED`，预约保持关闭。
+  - `dismiss_equipment_fault`：真实 `DISMISSED` 故障且无开放标记，`SUSPECTED_FAULT → AVAILABLE`，预约保持关闭。
+  - `complete_equipment_repair`：真实 `RESOLVED` 故障且无开放标记，`FAULTED → AVAILABLE`，预约保持关闭；允许实际占用保留且不恢复终止授权。
+  - `reopen_equipment_booking`：最新真实 `RESOLVED`/`DISMISSED` 故障、无任何未解决故障/开放标记、设备 `AVAILABLE` 未归档且无 `ActiveUsage`，仅实际打开预约；返回实际变化设备 ID 供 C workflow 创建恢复记录。
+  - `archive_scrapped_equipment`：真实 `SCRAPPED` 故障、无未解决故障/开放标记及实际占用，`FAULTED → ARCHIVED` 且预约关闭；归档后不可恢复开放或以普通编辑绕过。
+- 所有入口返回实际变化设备 ID，重复合法调用返回 `None`；非法入参、跨实验室、错误角色、伪造故障状态/操作者/时间/标记、非法设备状态转换及门禁阻断分别拒绝。
+- 新增 `equipment/test_fault_lifecycle_mysql.py`（9 项），覆盖五种合法状态转换、健康恢复与预约开放分离、实际占用阻止开放/归档且不被释放、未解决故障阻止开放、归档终态与普通编辑拒绝、跨实验室/错误角色/伪造事实拒绝、重复幂等、外层事务回滚及预约/授权历史不变。
+- 实际执行：仓库 `.venv` 下一次性独立 MySQL 8.0.46/InnoDB runner `..\run_b02_fault_lifecycle_mysql.py`（测试标签 `equipment.test_fault_lifecycle_mysql`），**9/9 通过，1.104 秒，0 失败/错误/跳过**；测试库 `authm2test177ff76935d58f22` 已确认删除，临时数据目录已清理。Django `manage.py check` 与 `git diff --check` 通过；未重复历史无关测试，未运行 M2 全量或 P09。
+- 已更新 `docs/interfaces.md`、`docs/PLAN.md`。审计动作与原因码仍待 A/C 确认，未注册新白名单；`FAULT_CLOSED` 尚待 A/C 确认，C 的故障解散关闭生产服务仍由 C 负责。A01 三项公共依赖在 #52，B03 主动撤销在 #51，均保持独立待评审。
+
+## 2026-12-16 M3.A01 最终公共契约（B，待评审）
+
+- 基于 `origin/main=be04823517afde3c729d9d718723520de560ef1e`（PR #50 已合入）创建独立分支 `feature/a01-final-public-contracts`，交付 A 已确认的三项 A01 P0 公共依赖，不等待 #44/#51 合并或完整 B02/B03 完成。
+- 扩展 `audit/reservation_contract.py`：`RESERVATION_CANCELLED` 新增 `MEMBER_EXIT → MEMBER`、`MEMBER_REMOVED → LEADER`、`LAB_DISSOLVED → PLATFORM_ADMIN`；统一要求 LAB、RESERVATION、实际预约 ID、SUCCESS、独立 `reason_code` 及 `PENDING/APPROVED → CANCELLED` 状态快照。保留 `LEAVE_APPROVED`、`OWNER_CANCELLED`、`LEADER_CANCELLED`、自然到期 `RESERVATION_EXPIRED` 及其他预约动作和 `DENIED/FAILED` 契约，不修改 C 的预约生产服务。
+- 新增 `equipment.lifecycle.close_dissolved_lab_booking(*, ctx: OperationContext, lab_id: int) -> list[int]`：仅接受启用 PLATFORM_ADMIN 的 LAB 上下文并核验 `ctx.lab_id == lab_id`、真实 `ARCHIVED` 且 `archived_at == ctx.now`；在调用方公共事务/锁/Session 重验/实际占用门禁之后，按主键升序锁定设备并仅将 `booking_open=True` 置为 `False`，返回实际变化 ID 升序列表；不改设备状态/类别/策略版本、故障、预约、使用或 `ActiveUsage`，不追加 User 锁。该服务在业务保存点内为每台实际变化设备逐台写 `EQUIPMENT_BOOKING_CLOSED` 成功审计，不提交事务，失败时整批回滚；A01 不重复写审计，本接口不生成逐台通知。
+- `audit/services.py` 注册并严格校验 `EQUIPMENT_BOOKING_CLOSED`（PLATFORM_ADMIN/LAB、EQUIPMENT、实际变化设备 ID、SUCCESS、`reason_code=LAB_DISSOLVED`、布尔快照 `{"booking_open":true} → {"booking_open":false}`）与 `LAB_JOIN_INVALIDATED`（PLATFORM_ADMIN/LAB、LAB_JOIN_REQUEST、实际失效申请 ID、SUCCESS、空原因码、`{"status":"PENDING"} → {"status":"INVALIDATED","invalidated_reason":"LAB_DISSOLVED"}`）；拒绝错误角色、范围、目标、原因、字段、状态转换及非布尔快照。原 `LAB_JOIN_APPROVED`/`LAB_JOIN_REJECTED` 保持兼容；不修改 A 的 ORG/NOTICE 生产代码。
+- 新增定向 MySQL 测试 `audit.test_a01_final_contracts_mysql`（5 项）与 `equipment.test_dissolution_booking_mysql`（5 项），覆盖三种新增取消原因合法契约与错误表兼容性、加入申请失效合法/拒绝表与原审批兼容、真实解散关闭设备与逐台审计、审计单台失败整批回滚、外层解散事务回滚、重复调用幂等及伪造归档事实/时间/角色/跨实验室拒绝。
+- 实际执行：在仓库 `.venv` 下运行一次性独立 MySQL 8.0.46/InnoDB runner `..\run_a01_contracts_mysql.py`（测试标签 `audit.test_a01_final_contracts_mysql equipment.test_dissolution_booking_mysql`），**10/10 通过，0.837 秒，0 失败/错误/跳过**；测试库 `authm2test3f537aa66ce043d5` 已确认删除，临时数据目录已清理。未重复已通过的 #44/#46/#48/#49/#50 测试，未运行 M2 全量或 P09；真实 A01 完整 workflow 联合验收由 A 负责。
+- 已更新 `docs/interfaces.md` 与 `docs/PLAN.md`。故障解散关闭审计待 A/C 确认提案已记录在接口文档：现有 `FAULT_REPORTED`/`USAGE_ANOMALY_MARKED` 不覆盖 `LAB_CLOSED`，本批未新增未确认白名单，不阻塞上述三项公共能力；B03 #51 保持独立原范围。
+
+
+
 ## 2026-12-16 M3 公告审计契约独立增量（B，PR #49，A/C P2 整改）
 
 - 基于 `origin/main=5235ad8`（PR #48 已合入）创建 `feature/announcement-audit-contract`，PR [#49](https://github.com/AliceChennnn/lab-safety-management/pull/49) 初始提交 `2218a4e`；本批只交付审计动作注册、白名单校验、版本转换、系统事件同保存点重放校验与定向测试，不开放公告业务写入口，不实现标题/正文持久化或公告 workflow。

@@ -43,10 +43,12 @@ class Action(StrEnum):
     LAB_JOIN_SUBMITTED = "LAB_JOIN_SUBMITTED"
     LAB_JOIN_APPROVED = "LAB_JOIN_APPROVED"
     LAB_JOIN_REJECTED = "LAB_JOIN_REJECTED"
+    LAB_JOIN_INVALIDATED = "LAB_JOIN_INVALIDATED"
     EQUIPMENT_CATEGORY_CREATED = "EQUIPMENT_CATEGORY_CREATED"
     EQUIPMENT_CREATED = "EQUIPMENT_CREATED"
     EQUIPMENT_CATEGORY_EDITED = "EQUIPMENT_CATEGORY_EDITED"
     EQUIPMENT_EDITED = "EQUIPMENT_EDITED"
+    EQUIPMENT_BOOKING_CLOSED = "EQUIPMENT_BOOKING_CLOSED"
     EQUIPMENT_POLICY_SUBMITTED = "EQUIPMENT_POLICY_SUBMITTED"
     EQUIPMENT_POLICY_APPROVED = "EQUIPMENT_POLICY_APPROVED"
     EQUIPMENT_POLICY_REJECTED = "EQUIPMENT_POLICY_REJECTED"
@@ -101,6 +103,7 @@ _EQUIP_TARGETS = {
     Action.EQUIPMENT_CATEGORY_EDITED: "EQUIPMENT_CATEGORY",
     Action.EQUIPMENT_CREATED: "EQUIPMENT",
     Action.EQUIPMENT_EDITED: "EQUIPMENT",
+    Action.EQUIPMENT_BOOKING_CLOSED: "EQUIPMENT",
     **{action: "EQUIPMENT_POLICY_REQUEST" for action in _POLICY_STATUS},
 }
 
@@ -245,9 +248,20 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
           and isinstance(ctx, OperationContext) and ctx.scope is Scope.LAB
           and ctx.actor_role in (ActorRole.MEMBER, ActorRole.PLATFORM_ADMIN) and reason_code in (None, "")):
         allowed_target = "EQUIPMENT_POLICY_REQUEST"
+    elif action is Action.LAB_JOIN_INVALIDATED:
+        if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
+                or ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.PLATFORM_ADMIN
+                or ctx.actor_id is None or reason_code not in (None, "")):
+            raise ValueError("LAB_JOIN_INVALIDATED requires a platform admin in LAB scope.")
+        allowed_target = "LAB_JOIN_REQUEST"
     elif action in _EQUIP_TARGETS:
         allowed_target = _EQUIP_TARGETS[action]
-        if result == Result.SUCCESS:
+        if action is Action.EQUIPMENT_BOOKING_CLOSED:
+            if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
+                    or ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.PLATFORM_ADMIN
+                    or ctx.actor_id is None or reason_code != "LAB_DISSOLVED"):
+                raise ValueError("EQUIPMENT_BOOKING_CLOSED requires a platform admin and LAB_DISSOLVED.")
+        elif result == Result.SUCCESS:
             if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
                     or ctx.actor_role is not ActorRole.LEADER or reason_code not in (None, "")):
                 raise ValueError("EQUIP requires an authorized local leader.")
@@ -356,6 +370,13 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         validate_qualification_payload(action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action is Action.LAB_JOIN_INVALIDATED:
+        if result != Result.SUCCESS:
+            raise ValueError("LAB_JOIN_INVALIDATED only accepts verified success.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_lab_join_invalidated_payload(before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _EQUIP_TARGETS:
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_equipment_payload(action, before_data, after_data)
@@ -453,7 +474,19 @@ def record_denial(*, ctx, action, result, reason_code, target_type=None, target_
     return _write_independent(fields)
 
 
+def _validate_lab_join_invalidated_payload(before_data, after_data):
+    if (type(before_data) is not dict or before_data != {"status": "PENDING"}
+            or type(after_data) is not dict
+            or after_data != {"status": "INVALIDATED", "invalidated_reason": "LAB_DISSOLVED"}):
+        raise ValueError("Invalid lab join invalidation snapshot.")
+
+
 def _validate_equipment_payload(action, before, after):
+    if action is Action.EQUIPMENT_BOOKING_CLOSED:
+        if (type(before) is not dict or set(before) != {"booking_open"} or before["booking_open"] is not True
+                or type(after) is not dict or set(after) != {"booking_open"} or after["booking_open"] is not False):
+            raise ValueError("Equipment booking closure requires boolean booking_open true to false.")
+        return
     status = _POLICY_STATUS.get(action)
     expected = {"status": "PENDING"} if status and status != "PENDING" else None
     if (before is not None and type(before) is not dict) or before != expected or type(after) is not dict:

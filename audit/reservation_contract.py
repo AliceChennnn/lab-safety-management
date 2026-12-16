@@ -34,6 +34,9 @@ _HUMAN_ROLES = frozenset({ActorRole.MEMBER, ActorRole.LEADER})
 # recording the leave-approval-driven cancellation.
 _CANCEL_REASON_ROLES = {
     "LEAVE_APPROVED": frozenset({ActorRole.LEADER}),
+    "MEMBER_EXIT": frozenset({ActorRole.MEMBER}),
+    "MEMBER_REMOVED": frozenset({ActorRole.LEADER}),
+    "LAB_DISSOLVED": frozenset({ActorRole.PLATFORM_ADMIN}),
     "OWNER_CANCELLED": frozenset({ActorRole.MEMBER, ActorRole.LEADER}),
     "LEADER_CANCELLED": frozenset({ActorRole.LEADER}),
 }
