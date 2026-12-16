@@ -6,8 +6,9 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from accounts.models import User
+from audit.models import AuditLog, Result
 from common.context import OperationContext
-from common.enums import Scope
+from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound
 from common.transactions import business_savepoint
 from equipment.models import EquipmentPolicyRequest
@@ -122,6 +123,11 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         raise NotificationContractError("Invalid scope for notification event.")
     if not isinstance(target_type, str) or target_type != event.target_type or not _is_id(target_id):
         raise NotificationContractError("Invalid target for notification event.")
+    if target_type == "USER":
+        purpose = event_type.removeprefix("ACCOUNT_").lower()
+        audit_id = int(event_key.split(":")[2])
+        if not _is_id(audit_id) or event_key != f"user:{target_id}:{audit_id}:{purpose}":
+            raise NotificationContractError("Invalid account event key.")
     if target_type == "EQUIPMENT_POLICY_REQUEST":
         action = event_type.removeprefix("EQUIPMENT_POLICY_").lower()
         version = 1 if action == "submitted" else 2
@@ -254,7 +260,33 @@ def _validate_m3_target(ids, fields, ctx):
         raise NotificationContractError("Leave event or recipient mismatch.")
 
 
+def _validate_account_event(fields, event_key, ctx):
+    uid = fields["target_id"]
+    if (ctx.actor_role is not ActorRole.PLATFORM_ADMIN or not _is_id(ctx.actor_id)
+            or ctx.actor_id == uid or not User.objects.filter(
+                pk=ctx.actor_id, account_type=User.AccountType.ADMIN, is_active=True,
+            ).exists()):
+        raise NotificationContractError("Invalid account event operator.")
+    restoring = fields["event_type"] == "ACCOUNT_RESTORED"
+    if not User.objects.filter(
+        pk=uid, account_type__in=(User.AccountType.ADMIN, User.AccountType.BUSINESS),
+        is_active=restoring,
+    ).exists():
+        raise NotificationContractError("Account state does not match event.")
+    before, after = ("DISABLED", "ACTIVE") if restoring else ("ACTIVE", "DISABLED")
+    audit = AuditLog.objects.filter(pk=int(event_key.split(":")[2])).first()
+    if (audit is None or audit.result != Result.SUCCESS or audit.scope != Scope.PLATFORM
+            or audit.lab_id is not None or audit.target_type != "USER" or audit.target_id != uid
+            or audit.actor_id != ctx.actor_id or audit.actor_role != ctx.actor_role
+            or audit.request_id != ctx.request_id or audit.occurred_at != ctx.now
+            or audit.action != fields["event_type"] or audit.reason_code != ""
+            or audit.before_data != {"status": before} or audit.after_data != {"status": after}):
+        raise NotificationContractError("Account audit binding mismatch.")
+
+
 def _validate_new_recipients(ids, event, fields, event_key, ctx):
+    if event.target_type == "USER":
+        return _validate_account_event(fields, event_key, ctx)
     lab_id = fields["lab_id"]
     if lab_id is not None and not Lab.objects.filter(pk=lab_id).exists():
         raise NotificationContractError("Notification laboratory does not exist.")
@@ -353,6 +385,8 @@ def create_notifications(
     with business_savepoint():
         ids = _recipient_ids(recipient_ids)
         event, fields = _event_fields(event_type, event_key, data, ctx, target_type, target_id)
+        if target_type == "USER" and (ids != [target_id] or ctx.event_key != event_key):
+            raise NotificationContractError("Account recipient or context key mismatch.")
         if not ids:
             return []
         if target_type in {"LAB_MEMBERSHIP", "LEAVE_REQUEST"}:

@@ -26,6 +26,12 @@ class Event:
 
 # All A4 templates have an empty data allowlist and require the listed target ID.
 EVENTS = MappingProxyType({
+    "ACCOUNT_DISABLED": Event(
+        RecipientKind.SUBJECT, "USER", "账号已禁用", "你的账号已被禁用。", scope=Scope.PLATFORM,
+    ),
+    "ACCOUNT_RESTORED": Event(
+        RecipientKind.SUBJECT, "USER", "账号已恢复", "你的账号已恢复使用。", scope=Scope.PLATFORM,
+    ),
     "LAB_CREATION_SUBMITTED": Event(
         RecipientKind.PLATFORM_ADMIN, "LAB_CREATION_REQUEST",
         "实验室创建申请待审", "有一项实验室创建申请等待审核。",
