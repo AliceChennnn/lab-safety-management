@@ -7,7 +7,8 @@ from org.permissions import (
     ReviewAction, SoleLeaderAction, is_sole_leader_exception_applicable,
     require_cross_approval, require_lab_leader, require_lab_member,
 )
-from usage.models import ActiveUsage
+from usage.models import ActiveUsage, UsageRecord
+from reservation.models import Reservation
 
 from .models import Equipment, EquipmentCategory, EquipmentPolicyRequest
 from .selectors import get_equipment_in_lab
@@ -131,8 +132,16 @@ def _require_no_open_fault_reports(equipment: Equipment, *, exclude_fault_id: in
 
 
 def _require_no_active_usage(equipment: Equipment) -> None:
-    if ActiveUsage.objects.filter(equipment_id=equipment.pk).exists():
+    if (ActiveUsage.objects.filter(equipment_id=equipment.pk).exists()
+            or UsageRecord.objects.filter(reservation__equipment_id=equipment.pk, ended_at__isnull=True).exists()
+            or Reservation.objects.filter(equipment_id=equipment.pk, status=Reservation.Status.IN_USE).exists()):
         raise StateConflict("存在未结束实际使用。")
+
+
+def _require_latest_fault(equipment, fault):
+    latest = FaultReport.objects.filter(equipment_id=equipment.pk).order_by("-reported_at", "-pk").values_list("pk", flat=True).first()
+    if latest != fault.pk:
+        raise StateConflict("只能使用设备最新故障事实。")
 
 
 def _require_current_actor_closure(fault: FaultReport, ctx) -> None:
@@ -152,6 +161,7 @@ def confirm_equipment_fault(*, ctx: OperationContext, equipment_id: int, fault_i
         _leader_context(ctx)
         equipment = _locked_lab_equipment(ctx, equipment_id)
         fault = _bound_fault(ctx, equipment, fault_id, (FaultReport.Status.CONFIRMED,))
+        _require_latest_fault(equipment, fault)
         if fault.confirmed_by_id != ctx.actor_id or fault.confirmed_at is None:
             raise StateConflict("故障确认事实无效。")
         _require_no_open_fault_reports(equipment, exclude_fault_id=fault.pk)
@@ -162,6 +172,8 @@ def confirm_equipment_fault(*, ctx: OperationContext, equipment_id: int, fault_i
             raise StateConflict("已归档设备不能确认故障。")
         if equipment.status == Equipment.Status.FAULTED:
             return None
+        if fault.confirmed_at != ctx.now:
+            raise StateConflict("故障确认时间不匹配。")
         if equipment.status != Equipment.Status.SUSPECTED_FAULT:
             raise StateConflict("仅疑似故障设备可确认正式故障。")
         equipment.status = Equipment.Status.FAULTED
@@ -177,6 +189,7 @@ def dismiss_equipment_fault(*, ctx: OperationContext, equipment_id: int, fault_i
         _leader_context(ctx)
         equipment = _locked_lab_equipment(ctx, equipment_id)
         fault = _bound_fault(ctx, equipment, fault_id, (FaultReport.Status.DISMISSED,))
+        _require_latest_fault(equipment, fault)
         _require_current_actor_closure(fault, ctx)
         _require_no_open_fault_reports(equipment)
         _require_no_active_fault(equipment)
@@ -184,6 +197,8 @@ def dismiss_equipment_fault(*, ctx: OperationContext, equipment_id: int, fault_i
             raise StateConflict("已归档设备不能恢复健康状态。")
         if equipment.status == Equipment.Status.AVAILABLE:
             return None
+        if fault.closed_at != ctx.now:
+            raise StateConflict("故障关闭时间不匹配。")
         if equipment.status != Equipment.Status.SUSPECTED_FAULT:
             raise StateConflict("仅疑似故障设备可按误报恢复健康状态。")
         equipment.status = Equipment.Status.AVAILABLE
@@ -199,6 +214,7 @@ def complete_equipment_repair(*, ctx: OperationContext, equipment_id: int, fault
         _leader_context(ctx)
         equipment = _locked_lab_equipment(ctx, equipment_id)
         fault = _bound_fault(ctx, equipment, fault_id, (FaultReport.Status.RESOLVED,))
+        _require_latest_fault(equipment, fault)
         _require_current_actor_closure(fault, ctx)
         _require_no_open_fault_reports(equipment)
         _require_no_active_fault(equipment)
@@ -206,6 +222,8 @@ def complete_equipment_repair(*, ctx: OperationContext, equipment_id: int, fault
             raise StateConflict("已归档设备不能恢复健康状态。")
         if equipment.status == Equipment.Status.AVAILABLE:
             return None
+        if fault.closed_at != ctx.now:
+            raise StateConflict("故障关闭时间不匹配。")
         if equipment.status != Equipment.Status.FAULTED:
             raise StateConflict("仅正式故障设备可完成维修恢复健康状态。")
         equipment.status = Equipment.Status.AVAILABLE
@@ -230,12 +248,7 @@ def reopen_equipment_booking(*, ctx: OperationContext, equipment_id: int, fault_
         )
         if fault.closed_by_id is None or fault.closed_at is None:
             raise StateConflict("故障关闭事实无效。")
-        if FaultReport.objects.filter(
-            equipment_id=equipment.pk, reported_at__gt=fault.reported_at,
-        ).exists() or FaultReport.objects.filter(
-            equipment_id=equipment.pk, reported_at=fault.reported_at, pk__gt=fault.pk,
-        ).exists():
-            raise StateConflict("只能依据该设备最新的已关闭故障恢复预约。")
+        _require_latest_fault(equipment, fault)
         _require_no_open_fault_reports(equipment)
         _require_no_active_fault(equipment)
         if equipment.status == Equipment.Status.ARCHIVED:
@@ -257,12 +270,15 @@ def archive_scrapped_equipment(*, ctx: OperationContext, equipment_id: int, faul
         _leader_context(ctx)
         equipment = _locked_lab_equipment(ctx, equipment_id)
         fault = _bound_fault(ctx, equipment, fault_id, (FaultReport.Status.SCRAPPED,))
+        _require_latest_fault(equipment, fault)
         _require_current_actor_closure(fault, ctx)
         _require_no_open_fault_reports(equipment)
         _require_no_active_fault(equipment)
         _require_no_active_usage(equipment)
         if equipment.status == Equipment.Status.ARCHIVED:
             return None
+        if fault.closed_at != ctx.now:
+            raise StateConflict("故障关闭时间不匹配。")
         if equipment.status != Equipment.Status.FAULTED:
             raise StateConflict("仅正式故障设备可报废归档。")
         equipment.status = Equipment.Status.ARCHIVED

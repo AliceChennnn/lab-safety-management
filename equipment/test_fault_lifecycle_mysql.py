@@ -27,6 +27,75 @@ from usage.models import ActiveUsage, UsageRecord
 
 
 class EquipmentFaultLifecycleMySQLTests(BusinessMySQLTestCase):
+    def test_old_confirmation_and_equal_time_newer_fault_rejected(self):
+        fault = self.suspect()
+        fault.status, fault.confirmed_by, fault.confirmed_at = "CONFIRMED", self.leader_user, self.now - timedelta(seconds=1)
+        fault.save(update_fields=["status", "confirmed_by", "confirmed_at"])
+        with business_transaction(), self.assertRaises(StateConflict):
+            confirm_equipment_fault(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        fault.confirmed_at = self.now
+        fault.save(update_fields=["confirmed_at"])
+        FaultReport.objects.create(equipment=self.equipment, reporter=self.reporter_membership, description="later",
+                                   occurrence_stage="BEFORE", status="DISMISSED", reported_at=fault.reported_at,
+                                   closed_by=self.leader_user, closed_at=self.now)
+        with business_transaction(), self.assertRaises(StateConflict):
+            confirm_equipment_fault(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+
+    def test_old_closure_rejected_but_another_leader_can_reopen(self):
+        fault = self.confirmed_fault()
+        self.close_fault(fault, status="RESOLVED", at=self.now - timedelta(seconds=1))
+        with business_transaction(), self.assertRaises(StateConflict):
+            complete_equipment_repair(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        fault.closed_at = self.now
+        fault.save(update_fields=["closed_at"])
+        with business_transaction():
+            complete_equipment_repair(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        ctx = replace(self.ctx, actor_id=self.other_leader_user.pk, now=self.now + timedelta(minutes=1))
+        with business_transaction():
+            self.assertEqual(reopen_equipment_booking(ctx=ctx, equipment_id=self.equipment.pk, fault_id=fault.pk), self.equipment.pk)
+
+    def test_missing_marker_does_not_prove_safe_stop(self):
+        fault = self.confirmed_fault()
+        reservation = self.make_reservation()
+        usage = self.make_usage(reservation)
+        self.close_fault(fault, status="RESOLVED")
+        with business_transaction():
+            complete_equipment_repair(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        ActiveUsage.objects.filter(usage=usage).delete()
+        with business_transaction(), self.assertRaises(StateConflict):
+            reopen_equipment_booking(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        UsageRecord.objects.filter(pk=usage.pk).update(ended_at=self.now, ended_by=self.reporter_user,
+                                                       end_method="OWNER", end_condition="NORMAL")
+        with business_transaction(), self.assertRaises(StateConflict):
+            reopen_equipment_booking(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        self.equipment.refresh_from_db()
+        reservation.refresh_from_db()
+        self.assertFalse(self.equipment.booking_open)
+        self.assertEqual(reservation.status, "IN_USE")
+
+    def test_scrap_rejects_unfinished_usage_without_marker(self):
+        fault = self.confirmed_fault()
+        reservation = self.make_reservation()
+        usage = self.make_usage(reservation)
+        self.close_fault(fault, status="SCRAPPED")
+        ActiveUsage.objects.filter(usage=usage).delete()
+        with business_transaction(), self.assertRaises(StateConflict):
+            archive_scrapped_equipment(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        self.equipment.refresh_from_db()
+        usage.refresh_from_db()
+        fault.refresh_from_db()
+        self.assertEqual((self.equipment.status, usage.ended_at, fault.status), ("FAULTED", None, "SCRAPPED"))
+
+    def test_old_closed_fault_cannot_change_new_fault_state(self):
+        fault = self.confirmed_fault()
+        self.close_fault(fault, status="RESOLVED")
+        FaultReport.objects.create(equipment=self.equipment, reporter=self.reporter_membership,
+                                   description="newer", occurrence_stage="BEFORE", status="RESOLVED",
+                                   reported_at=fault.reported_at, closed_by=self.leader_user, closed_at=self.now)
+        with business_transaction(), self.assertRaises(StateConflict):
+            complete_equipment_repair(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk)
+        self.equipment.refresh_from_db()
+        self.assertEqual(self.equipment.status, "FAULTED")
     def setUp(self):
         super().setUp()
         self.now = timezone.now().replace(microsecond=123456)
@@ -225,9 +294,11 @@ class EquipmentFaultLifecycleMySQLTests(BusinessMySQLTestCase):
         self.assertFalse(self.equipment.booking_open)
         self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
 
-        # Simulate only the separate safe-stop flow releasing ActiveUsage; this
-        # service never releases it or restores the terminated authorization.
+        # Construct a complete safe-stop fixture; C's finish workflow is not exercised here.
         ActiveUsage.objects.filter(equipment=self.equipment).delete()
+        UsageRecord.objects.filter(pk=usage.pk).update(ended_at=self.now, ended_by=self.reporter_user,
+                                                       end_method="OWNER", end_condition="NORMAL")
+        Reservation.objects.filter(pk=reservation.pk).update(status=Reservation.Status.COMPLETED)
         with business_transaction():
             self.assertEqual(
                 reopen_equipment_booking(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk),
@@ -239,7 +310,7 @@ class EquipmentFaultLifecycleMySQLTests(BusinessMySQLTestCase):
         self.assertTrue(self.equipment.booking_open)
         self.assertEqual(usage.authorization_end_reason, "EQUIPMENT_FAULT")
         self.assertEqual(usage.authorization_ended_at, self.now - timedelta(minutes=15))
-        self.assertEqual(reservation.status, Reservation.Status.IN_USE)
+        self.assertEqual(reservation.status, Reservation.Status.COMPLETED)
 
     def test_reopen_rejects_open_fault_unhealthy_or_archived_equipment_and_nonhealthy_fault(self):
         fault = self.confirmed_fault()
@@ -296,6 +367,9 @@ class EquipmentFaultLifecycleMySQLTests(BusinessMySQLTestCase):
         self.assertTrue(ActiveUsage.objects.filter(usage=older_active).exists())
 
         ActiveUsage.objects.filter(usage=older_active).delete()
+        UsageRecord.objects.filter(pk=older_active.pk).update(ended_at=self.now, ended_by=self.reporter_user,
+                                                              end_method="OWNER", end_condition="NORMAL")
+        Reservation.objects.filter(pk=older_active.reservation_id).update(status=Reservation.Status.COMPLETED)
         with business_transaction():
             self.assertEqual(
                 archive_scrapped_equipment(ctx=self.ctx, equipment_id=self.equipment.pk, fault_id=fault.pk),

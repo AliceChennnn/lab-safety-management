@@ -6,6 +6,9 @@
 
 ## 2026-12-16 M3.B02 故障相关设备受限接口（待评审）
 
+- PR #53 P2 整改：设备状态变化绑定本次确认/关闭时间、实际操作者与按 `(reported_at, pk)` 全序的最新故障；独立开放可使用最新历史关闭事实和其他有效负责人。开放及报废归档同时检查 ActiveUsage、未结束 UsageRecord、IN_USE 预约；测试安全停止夹具构造完整终态，不代表 C workflow 联合验收。
+- 独立 MySQL 8.0.46/InnoDB `equipment.test_fault_lifecycle_mysql`：14/14 通过，2.471 秒，0 失败、错误或跳过；`.venv/Scripts/python.exe -B ../run_b02_fault_lifecycle_mysql.py`，一次性库及实例已清理。系统检查通过，未运行全量或 P09。原 9/9、1.104 秒为整改前历史证据，不与整改后结果累加。
+
 - 基于最新 `origin/main=be04823517afde3c729d9d718723520de560ef1e` 创建独立分支 `feature/equipment-fault-lifecycle`，不等待 #44/#51/#52 合并，不重复实现 #52 解散设备预约关闭。
 - 在 `equipment/services.py` 新增五个受限入口，均只接受有效 LAB 当地 LEADER、真实同实验室设备/故障和同一外层公共业务事务；不提供任意状态写入口，不修改故障报告、恢复记录、预约、使用记录或 `ActiveUsage`，不写审计/通知、不提交事务。
   - `confirm_equipment_fault`：真实 `CONFIRMED` 故障且绑定 `ActiveFault`，`SUSPECTED_FAULT → FAULTED`，预约保持关闭。

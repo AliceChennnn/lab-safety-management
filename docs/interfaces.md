@@ -581,6 +581,8 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 
 ### EQUIP 故障相关受限状态与归档接口（M3.B02，待评审）
 
+PR #53 整改：设备状态实际变化要求对应本次确认/关闭操作者与 `ctx.actor_id` 一致、时间等于 `ctx.now`，并按 `(reported_at, pk)` 核对设备最新故障；重复合法调用不产生变化。单独重新开放使用最新历史关闭事实，允许其他有效当地负责人操作，不要求历史关闭时间等于当前时间。开放及报废归档均拒绝 ActiveUsage、未结束 UsageRecord 或仍处于 IN_USE 的预约；维修完成仅恢复设备健康，不释放实际占用或自动开放预约。
+
 `equipment.services` 新增五个受限写入口，均不提供任意状态写入，也不修改 `FaultReport`、`FaultBookingRecovery`、预约、`UsageRecord` 或 `ActiveUsage`。共同前置：调用方持公共写事务及必要锁并重验 Session/账号；`ctx` 为有效 `LAB` 范围且当前有效当地 `LEADER`；设备及类别同属 `ctx.lab_id`；`fault_id` 为该设备同实验室的真实故障记录，状态、确认/关闭操作者与时间字段及 `ActiveFault` 标记必须一致。C workflow 须在同一外层事务/保存点先持久化故障目标状态及关闭字段（确认后保留 `ActiveFault`，进入 `DISMISSED`/`RESOLVED`/`SCRAPPED` 时删除开放标记）再调用；服务内部只读锁定核验故障事实，不反调 workflow。跨实验室、缺失或越界对象抛 `ResourceNotFound`，错误角色/范围抛 `AccessDenied`，伪造事实、非法状态转换或门禁阻断抛 `StateConflict`，非法 ID/参数抛 `InvalidInput`。每个入口返回实际变化设备 ID；已处于目标状态的重复调用返回 `None`，不新增或恢复历史事实。
 
 - `confirm_equipment_fault(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `CONFIRMED` 且 `confirmed_by=ctx.actor_id`、`confirmed_at` 非空，存在绑定同一故障的 `ActiveFault`，无其他开放故障报告；仅 `SUSPECTED_FAULT → FAULTED`，保持 `booking_open=False`。
