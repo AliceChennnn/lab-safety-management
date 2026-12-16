@@ -48,6 +48,9 @@ EXPECTED_EVENT_CONTRACTS = {
     "RESERVATION_CANCELLED": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
     "RESERVATION_CANCELLED_BY_FAULT": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
     "RESERVATION_EXPIRED": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
+    "LAB_LEADER_APPOINTED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_MEMBERSHIP"),
+    "LAB_LEADER_REMOVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_MEMBERSHIP"),
+    "LAB_DISSOLVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB"),
     "MEMBER_REMOVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_MEMBERSHIP"),
     "LEAVE_ENDED_EARLY": (RecipientKind.LAB_LEADER, Scope.LAB, "LEAVE_REQUEST"),
     "LEAVE_TERMINATED": (RecipientKind.SUBJECT, Scope.LAB, "LEAVE_REQUEST"),
@@ -129,7 +132,7 @@ class NotificationContractTests(SimpleTestCase):
             return create_notifications(**(self.params | overrides))
 
     def test_all_templates_use_bounded_fixed_plain_text_and_no_data(self):
-        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 38)
+        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 41)
         self.assertEqual(EVENTS.keys(), EXPECTED_EVENT_CONTRACTS.keys())
         for event_type, (recipient_kind, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             with self.subTest(event_type=event_type):
@@ -161,9 +164,26 @@ class NotificationContractTests(SimpleTestCase):
                         event_key=key, ctx=replace(ctx, event_key=context_key),
                     )
 
+    def test_governance_events_require_canonical_target_and_recipients(self):
+        for kind, target, key in (
+            ("LAB_LEADER_APPOINTED", "LAB_MEMBERSHIP", "lab_membership:3:7:appointed"),
+            ("LAB_LEADER_REMOVED", "LAB_MEMBERSHIP", "lab_membership:3:8:removed"),
+            ("LAB_DISSOLVED", "LAB", "lab:3:1:dissolved"),
+        ):
+            ctx = replace(self.ctx, lab_id=3, actor_id=1, actor_role=ActorRole.PLATFORM_ADMIN, event_key=key)
+            params = dict(ctx=ctx, event_type=kind, target_type=target, event_key=key, recipient_ids=[5])
+            bad = [{"recipient_ids": []}, {"event_key": key.upper()}, {"target_id": 6},
+                   {"ctx": replace(ctx, event_key="other")}, {"data": {"title": "untrusted"}}]
+            if target == "LAB_MEMBERSHIP":
+                bad.append({"recipient_ids": [5, 6]})
+            for change in bad:
+                with self.subTest(kind=kind, change=change), self.assertRaises(NotificationContractError):
+                    self.call_without_database(**(params | change))
+
     def test_non_account_event_empty_batch_contracts(self):
         for event_type, (_, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
-            if event_type in {"ACCOUNT_DISABLED", "ACCOUNT_RESTORED"}:
+            if event_type in {"ACCOUNT_DISABLED", "ACCOUNT_RESTORED", "LAB_LEADER_APPOINTED",
+                              "LAB_LEADER_REMOVED", "LAB_DISSOLVED"}:
                 continue
             with self.subTest(event=event_type):
                 ctx = self.ctx if scope is Scope.LAB else system_context(

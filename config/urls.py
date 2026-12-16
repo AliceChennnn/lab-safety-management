@@ -4,6 +4,7 @@ urlpatterns = [
     path("", include("reservation.urls")),
     path("", include("usage.urls")),
     path("", include("fault.urls")),
+    path("", include("notice.announcement_urls")),
     path("", include("leave.urls")),
     path("labs/<int:lab_id>/equipment/", include("equipment.urls")),
     path("", include("qualification.urls")),
