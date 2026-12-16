@@ -279,8 +279,8 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 |---|---|
 | `create_category(*, ctx, name, requires_qualification, reason, approval_mode="AUTO", description="", training_requirement="")` | 资格要求须为布尔值，审核模式仅 AUTO/MANUAL。直接创建返回 EquipmentCategory，待审返回 EquipmentPolicyRequest。 |
 | `add_equipment(*, ctx, category_id, name, asset_code, reason, model="", location="", description="")` | 同实验室类别。直接创建返回 Equipment，待审返回 EquipmentPolicyRequest。编号不能为空或含首尾空白，按精确值查重，包含已归档设备。 |
-| `approve_creation_request(*, ctx, request_id)` | 返回处理后的申请。APPROVED 时 target_id 指向同一保存点内新建的目标。 |
-| `reject_creation_request(*, ctx, request_id, reason)` | 返回处理后的申请。REJECTED 要求非空驳回理由，不建目标。 |
+| `approve_creation_request(*, ctx, request_id)` | 返回处理后的申请。APPROVED 时 target_id 指向同一保存点内新建的目标；若申请人当前成员关系与申请创建时间不匹配，则按 INVALIDATED 返回。 |
+| `reject_creation_request(*, ctx, request_id, reason)` | 与批准共享审批前核验。正常 REJECTED 要求非空驳回理由且不建目标；若申请属于上一段已结束成员关系，则优先转换为 INVALIDATED，不产生新的驳回理由或审批人。 |
 | `invalidate_creation_requests(*, lab_id, requester_user_id)` | 仅供受信任的撤权流程在权限变更后、同事务内逐实验室调用。重查已失权才失效该申请人的待审记录，返回更新行数。 |
 
 M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审）：
@@ -294,7 +294,8 @@ M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审�
 
 - 新增理由非空，最多 500 字。要求资格时直接创建。免资格时仅正式且有效负责人均为一人且为本人可直接执行，其他场景仅写 PENDING。直接执行不造审批单，由 B07 携带理由、审批方式及安全属性写审计。
 - 待审记录保存明确字段白名单，新设备的类别 ID 在 proposed_changes.category_id，原类别策略版本在 expected_category_version。待审不占用编号。人工处理始终要求另一有效当地负责人，即便之后只剩一位负责人也不可自批。批准前重验字段及编号，重号抛 StateConflict，不自动驳回。
-- 审批发现申请人失权、类别不再属于本实验室、资格要求变化或策略版本不匹配时返回 INVALIDATED，无人工审批结果。调用方须按实际状态处理，不能当作批准或驳回成功，也不能通过抛错撤销失效。恢复权限不复活旧单。审批时的检查无法感知已经恢复的历史失权，撤权入口必须同步接入失效服务。
+- 批准和驳回共用 `equipment.services._review_creation`。锁内先验证审批人，再锁定 PENDING 申请并解析申请人当前有效 LEADER 成员关系；除当前失权外，还必须满足 `membership.joined_at <= request.created_at <= ctx.now`（若成员记录带 `ended_at`，同时不得晚于该结束时间）。退出后重新加入会产生新的成员关系区间，上一段区间遗留的 PENDING 申请在批准或驳回入口均直接转为 `INVALIDATED`，不进入交叉审批、驳回写入或实际设备/类别创建。已终态申请仍先由状态检查拒绝，不被覆盖。
+- 审批发现申请人失权、申请不属于当前成员关系区间、类别不再属于本实验室、资格要求变化或策略版本不匹配时返回 INVALIDATED，无人工审批结果。调用方须按实际状态处理，不能当作批准或驳回成功，也不能通过抛错撤销失效。恢复权限、重新任命负责人或重新加入均不复活旧申请。撤权 lifecycle 入口仍负责成员终止、免职和解散时的批量失效，审批兜底不替代这些主动入口。
 - B07 负责绑定实际对象、Session 重验、成功审计和必要通知的原子性，B08 接入页面。此批不开放存量设备或类别安全策略变更。
 
 ### QUAL 成员关系失效首批（M3.B03，待评审）

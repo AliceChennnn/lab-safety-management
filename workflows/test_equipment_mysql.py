@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import timedelta
 from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
@@ -216,6 +217,156 @@ class EquipmentWorkflowTests(BusinessMySQLTestCase):
         self.assertEqual((notification.lab_id, notification.target_type, notification.target_id, notification.event_key),
                          (self.lab.pk, "EQUIPMENT_POLICY_REQUEST", req.pk,
                           f"equipment_policy_request:{req.pk}:2:invalidated"))
+
+    def _leave_and_rejoin_as_leader(self):
+        now = timezone.now()
+        old_joined_at = now - timedelta(days=3)
+        legacy_created_at = now - timedelta(days=2)
+        ended_at = now - timedelta(days=1)
+        rejoined_at = now - timedelta(minutes=30)
+        LabMembership.objects.filter(pk=self.member.pk).update(
+            joined_at=old_joined_at,
+            ended_at=ended_at,
+            status=LabMembership.Status.ENDED,
+            active_marker=None,
+            end_reason="LEFT",
+        )
+        self.member.refresh_from_db()
+        membership = LabMembership.objects.create(
+            user=self.actor,
+            lab=self.lab,
+            role=LabMembership.Role.LEADER,
+            joined_at=rejoined_at,
+        )
+        return legacy_created_at, ended_at, membership
+
+    @staticmethod
+    def _backdate_request(request, created_at):
+        EquipmentPolicyRequest.objects.filter(pk=request.pk).update(created_at=created_at)
+        request.refresh_from_db()
+
+    def test_legacy_membership_requests_are_invalidated_by_approve_and_reject(self):
+        reviewer = self.second()
+        legacy_created_at, _, membership = self._leave_and_rejoin_as_leader()
+
+        approve_request = self.create(name="legacy-approve")
+        reject_context = replace(self.ctx, request_id=uuid4().hex)
+        reject_request = self.create(request_ctx=reject_context, name="legacy-reject")
+        self._backdate_request(approve_request, legacy_created_at)
+        self._backdate_request(reject_request, legacy_created_at)
+
+        approve_context = replace(reviewer, request_id=uuid4().hex)
+        approved_result = workflow.approve_creation_request(
+            request_ctx=approve_context, lab_id=self.lab.pk, request_id=approve_request.pk,
+        )
+        self.assertEqual(approved_result.status, "INVALIDATED")
+        approve_request.refresh_from_db()
+        self.assertEqual(approve_request.status, "INVALIDATED")
+        self.assertIsNone(approve_request.target_id)
+        self.assertEqual(self.log(approve_context).action, "EQUIPMENT_POLICY_INVALIDATED")
+
+        reject_review_context = replace(reviewer, request_id=uuid4().hex)
+        rejected_result = workflow.reject_creation_request(
+            request_ctx=reject_review_context, lab_id=self.lab.pk,
+            request_id=reject_request.pk, reason="must not become a new rejection",
+        )
+        self.assertEqual(rejected_result.status, "INVALIDATED")
+        reject_request.refresh_from_db()
+        self.assertEqual(reject_request.status, "INVALIDATED")
+        self.assertEqual(reject_request.review_reason, "")
+        self.assertIsNone(reject_request.reviewed_by_id)
+        self.assertIsNone(reject_request.reviewed_at)
+        self.assertEqual(self.log(reject_review_context).action, "EQUIPMENT_POLICY_INVALIDATED")
+
+        self.assertFalse(EquipmentCategory.objects.exists())
+        self.assertFalse(Equipment.objects.exists())
+        self.assertEqual(
+            Notification.objects.filter(
+                event_type="EQUIPMENT_POLICY_INVALIDATED",
+                recipient_id=self.actor.pk,
+                target_id__in=[approve_request.pk, reject_request.pk],
+            ).count(),
+            2,
+        )
+
+        current_context = replace(self.ctx, request_id=uuid4().hex)
+        current_request = self.create(request_ctx=current_context, name="current-membership")
+        current_review_context = replace(reviewer, request_id=uuid4().hex)
+        current_result = workflow.approve_creation_request(
+            request_ctx=current_review_context, lab_id=self.lab.pk, request_id=current_request.pk,
+        )
+        self.assertEqual(current_result.status, "APPROVED")
+        self.assertTrue(EquipmentCategory.objects.filter(pk=current_result.target_id).exists())
+        self.assertGreaterEqual(current_request.created_at, membership.joined_at)
+
+    def test_terminal_request_from_previous_membership_is_not_modified(self):
+        reviewer = self.second()
+        request = self.create()
+        legacy_created_at, ended_at, _ = self._leave_and_rejoin_as_leader()
+        request.status = EquipmentPolicyRequest.Status.REJECTED
+        request.review_reason = "already reviewed"
+        request.reviewed_by_id = reviewer.actor_id
+        request.reviewed_at = ended_at
+        request.save(update_fields=["status", "review_reason", "reviewed_by", "reviewed_at"])
+        self._backdate_request(request, legacy_created_at)
+
+        review_context = replace(reviewer, request_id=uuid4().hex)
+        with self.assertRaises(StateConflict):
+            workflow.approve_creation_request(
+                request_ctx=review_context, lab_id=self.lab.pk, request_id=request.pk,
+            )
+        request.refresh_from_db()
+        self.assertEqual(request.status, "REJECTED")
+        self.assertEqual(request.review_reason, "already reviewed")
+        self.assertEqual(request.reviewed_by_id, reviewer.actor_id)
+        self.assertEqual(request.reviewed_at, ended_at)
+        self.assertFalse(EquipmentCategory.objects.exists())
+
+    def test_legacy_membership_invalidation_audit_failure_rolls_back(self):
+        reviewer = self.second()
+        request = self.create()
+        legacy_created_at, _, _ = self._leave_and_rejoin_as_leader()
+        self._backdate_request(request, legacy_created_at)
+        review_context = replace(reviewer, request_id=uuid4().hex)
+
+        with patch("audit.services.record_event", side_effect=RuntimeError("injected audit failure")):
+            with self.assertRaises(RuntimeError):
+                workflow.approve_creation_request(
+                    request_ctx=review_context, lab_id=self.lab.pk, request_id=request.pk,
+                )
+
+        request.refresh_from_db()
+        self.assertEqual(request.status, "PENDING")
+        self.assertFalse(
+            AuditLog.objects.filter(
+                action="EQUIPMENT_POLICY_INVALIDATED", result="SUCCESS", target_id=request.pk,
+            ).exists()
+        )
+        self.assertFalse(EquipmentCategory.objects.exists())
+
+    def test_legacy_membership_invalidation_notice_failure_rolls_back(self):
+        reviewer = self.second()
+        request = self.create()
+        legacy_created_at, _, _ = self._leave_and_rejoin_as_leader()
+        self._backdate_request(request, legacy_created_at)
+        review_context = replace(reviewer, request_id=uuid4().hex)
+
+        with patch(
+            "notice.services.create_notifications",
+            side_effect=NotificationContractError("injected notice failure"),
+        ):
+            with self.assertRaises(NotificationContractError):
+                workflow.approve_creation_request(
+                    request_ctx=review_context, lab_id=self.lab.pk, request_id=request.pk,
+                )
+
+        request.refresh_from_db()
+        self.assertEqual(request.status, "PENDING")
+        self.assertFalse(
+            Notification.objects.filter(event_type="EQUIPMENT_POLICY_INVALIDATED", target_id=request.pk).exists()
+        )
+        self.assertFalse(EquipmentCategory.objects.exists())
+        self.assertEqual(self.log(review_context).result, "FAILED")
 
     def test_notification_failure_rolls_back_approval_and_target(self):
         other = self.second()
