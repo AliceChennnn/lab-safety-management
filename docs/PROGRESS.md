@@ -1,8 +1,15 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-15。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-16。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
+
+## 2026-12-16 M3.A03 账号通知（A，子项 TESTED）
+
+- `feature/account-notice`，UC-02/21、BR-AUTH-08/09/11、BR-NOTICE-11/24/26/27、SEC-REQ-04/06/15/21/24。按 B01 `40376fc` 补齐首次投递的成功审计、动作、精确快照及状态绑定，解除 12-15 的契约阻塞。接口见 §6。
+- 离线 `python -B manage.py test notice.tests notice.test_page_urls workflows.test_notice` 43/43 通过，`python -B manage.py check` 通过。DiscoverRunner 发现 `notice.test_account_notifications_mysql` 5 项。测试直接写入 AuditLog，调用 NOTICE 验证两类账号各两轮投递、历史、错误快照、接收人及回滚。
+- 据成员反馈，真实 MySQL 定向验收（`notice.test_account_notifications_mysql`、`notice.test_notifications_mysql`）27/27 通过，耗时 10.109 秒，测试库正常销毁。B01 工作流联调及全量测试仍待执行。
+- P2 修复后，账号通知在空批次返回前校验接收人和上下文键。修复前复现 4 个失败子例，修复后 `python -B manage.py test notice.tests` 19/19 通过，覆盖两个账号事件拒绝空批次及其他 35 个事件保持原行为。上述 10.109 秒为修复前结果。据成员反馈，整改后同范围真实 MySQL 定向复验 27/27 通过，耗时 9.835 秒。
 
 ## 2026-12-15 M2.P07 对接 C07/C08/C09 的通知绑定（A，TESTED，分阶段验收）
 

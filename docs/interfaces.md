@@ -481,6 +481,19 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 - USAGE 两种模板的目标均为 `USAGE_RECORD`，`target_id` 取使用记录主键。两批共用 `usage_anomaly:{anomaly_id}:1:{purpose}`，其中 ID 取 UsageAnomaly 主键。异常必须属于该使用记录，类型与用途分别为 EQUIPMENT_FAULT / equipment_fault 或 OVERDUE / overdue。通过使用记录的预约核对范围及本人身份，负责人批次排除本人。
 - C workflow 继续在锁内绑定对象、判断是否首次触发、核对完整收件集合并协调事务。此处仅覆盖 #36 `7bc359e` 的 M2 调用，其他异常和故障生命周期留待 M3 对接。本批不提供页面目标链接。
 
+#### M3.A03 账号通知（B01 调用，40376fc）
+
+B01 在同一业务事务内变更账号状态、写入成功审计后调用 `create_notification`。以实际目标账号主键 `uid` 同时作为 `recipient_id` 和 `target_id`，允许 ADMIN 和 BUSINESS 本人。使用 `PLATFORM`、`lab_id=None`、`target_type="USER"`、`data={}`，固定文案，无跳转。批量入口去重后也仅允许该本人接收。调用方将同一事件键传给 `ctx.event_key` 和 `event_key`。
+
+| 事件及审计动作 | 稳定键 | before_data → after_data | 当前 is_active |
+|---|---|---|---|
+| `ACCOUNT_DISABLED` | `user:{uid}:{audit_id}:disabled` | `{"status":"ACTIVE"}` → `{"status":"DISABLED"}` | False |
+| `ACCOUNT_RESTORED` | `user:{uid}:{audit_id}:restored` | `{"status":"DISABLED"}` → `{"status":"ACTIVE"}` | True |
+
+首次投递按 `audit_id` 查询 AuditLog 主键，校验动作及完整快照（不得附加字段）、SUCCESS、空字符串 reason_code、平台范围无实验室及 USER 目标。操作者须为与目标不同的有效 ADMIN，审计 actor_role 为 PLATFORM_ADMIN，actor_id、request_id、occurred_at 分别等于 ctx 的 actor_id、request_id、now。绑定失败抛出 `NotificationContractError`，调用方须让业务、审计与通知一起回滚。
+
+每轮状态变更使用新的成功审计主键。同键同语义历史重放沿用下节回执规则，不重验当时状态。禁用期间不可读取，恢复后本人可查询历次通知。
+
 #### 历史通知重放（A 提议，待 B/C 人工确认）
 
 - 可信 workflow 须先完成当前操作授权。对已存在的同接收人、同事件键通知，NOTICE 比较事件类型、实验室范围、目标、标题及正文。语义一致时返回原记录作为内部去重回执，保留其创建时间、已读状态和内容。禁用、免职、退出或原申请状态变化后，仍可对历史同语义事件取得该回执。用户读取通知、访问目标及重新执行业务均须各自完成当前授权和校验。
