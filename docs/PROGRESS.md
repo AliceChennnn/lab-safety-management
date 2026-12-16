@@ -4,6 +4,12 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3.C02 故障恢复记录与范围查询（C，首批 TESTED）
+
+- 基于 `main` `5235ad8`，关联 UC-19、BR-FAULT-19～23/26/27、BR-NOTICE-28/29 和 SEC-REQ-23。`FaultBookingRecovery` 按故障一对一保存真实恢复主键、操作者、开放时间和 `with_repair`。`fault.selectors.get_booking_recovery_in_lab` 同时核验实验室、故障和恢复记录，供 A03 使用实际 `recovery_id` 绑定公告。[接口及事件契约](interfaces.md#c02-故障恢复记录与-a03-系统公告)
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 上执行 `python manage.py test --noinput --verbosity 2 fault equipment.test_fault_intake_mysql notice.test_c_notifications_mysql`，**39/39** 通过，耗时 3.290 秒，0 失败、0 错误、0 跳过。新增测试验证双连接一对一约束、必填字段及外键保护、已归档历史查询与跨实验室绑定反例。Django check、迁移一致性和空库迁移 **30/30** 通过，测试库及临时实例已清理。
+- 真实修复、开放预约、三类系统公告及成功审计的同事务联验归 C02 下一批，M3.C02 保持 IN_PROGRESS。
+
 ## 2026-12-16 M3.B02 PR #48 P2 审批成员关系区间整改（B，待 C 复审）
 
 - 基线为 PR #48 HEAD `2d91815ba68b837522a6358e46e672a430cec483`。C 独立 MySQL 复验 49/49 通过、5.685 秒、0 跳过，并确认 Django check、迁移一致性和空库迁移 29/29；本批未重复这些全量检查。

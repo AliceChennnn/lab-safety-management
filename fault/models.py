@@ -117,3 +117,14 @@ class ActiveFault(models.Model):
             raise ValidationError({"fault": "开放故障与报告必须属于同一设备。"})
         if fault.status not in FaultReport.OPEN_STATUSES:
             raise ValidationError({"fault": "开放故障必须关联尚未关闭的故障报告。"})
+
+
+class FaultBookingRecovery(models.Model):
+    """Historical fact of one actual booking reopening for a fault."""
+
+    fault = models.OneToOneField(FaultReport, on_delete=models.PROTECT, related_name="booking_recovery")
+    reopened_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="fault_booking_recoveries",
+    )
+    reopened_at = models.DateTimeField()
+    with_repair = models.BooleanField()
