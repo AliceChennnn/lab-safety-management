@@ -1,4 +1,6 @@
 <ul class="nav-list">
+    <li><a class="nav-link" href="{% url 'announcements:list' %}">平台公告</a></li>
+    {% if lab.is_member %}<li><a class="nav-link" href="{% url 'announcements:list' lab.id %}">实验室公告</a></li>{% endif %}
     {% if platform %}
     <li><a class="nav-link" href="{% url 'org:creation_review_list' %}"{% if request.resolver_match.view_name == 'org:creation_review_list' %} aria-current="page"{% endif %}>实验室创建审批{% include "components/pending_badge.html" %}</a></li>
     {% else %}

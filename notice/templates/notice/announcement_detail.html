@@ -1,0 +1,25 @@
+{% extends "workspace.html" %}
+{% block title %}{{ row.title }} · 公告{% endblock %}
+{% block content %}
+<p>{% if manage %}<a href="{{ manage_url }}">返回公告管理</a>{% else %}<a href="{{ list_url }}">返回公告列表</a>{% endif %}</p>
+<article class="card">
+    <p>{% if lab %}{{ lab.name }}{% else %}全平台{% endif %} · {% if row.source == "SYSTEM" %}系统公告{% else %}手动公告{% endif %}</p>
+    <h1>{{ row.title }}</h1>
+    <p>发布于 {{ row.published_at|date:"Y-m-d H:i" }}
+        {% if row.updated_at %} · 更新于 {{ row.updated_at|date:"Y-m-d H:i" }}{% endif %}
+        {% if manage %} · 第 {{ row.revision_no }} 版{% endif %}
+    </p>
+    {% if row.status == "WITHDRAWN" %}<p>已撤回 · {{ row.withdrawn_at|date:"Y-m-d H:i" }}，仅供管理者查阅。</p>{% endif %}
+    <p>{{ row.content|linebreaksbr }}</p>
+</article>
+{% if edit_form %}
+    <details class="card">
+        <summary>编辑公告</summary>
+        {% include "notice/announcement_form.html" with form=edit_form action=edit_url label="保存修改" %}
+    </details>
+    <details class="card">
+        <summary>撤回公告</summary>
+        {% include "notice/announcement_form.html" with form=withdraw_form action=withdraw_url label="确认撤回" %}
+    </details>
+{% endif %}
+{% endblock %}
