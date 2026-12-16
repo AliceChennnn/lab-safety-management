@@ -85,6 +85,7 @@ class Action(StrEnum):
     QUALIFICATION_INVALIDATED = "QUALIFICATION_INVALIDATED"
     QUALIFICATION_REQUEST_INVALIDATED = "QUALIFICATION_REQUEST_INVALIDATED"
     FAULT_REPORTED = "FAULT_REPORTED"
+    FAULT_CLOSED = "FAULT_CLOSED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
     ANNOUNCEMENT_PUBLISHED = "ANNOUNCEMENT_PUBLISHED"
     ANNOUNCEMENT_EDITED = "ANNOUNCEMENT_EDITED"
@@ -279,6 +280,12 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in LIFECYCLE_ACTIONS:
         validate_fields(ctx, action, result, reason_code, target_id)
         allowed_target = target_for(action)
+    elif action is Action.FAULT_CLOSED:
+        if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
+                or ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.PLATFORM_ADMIN
+                or not _valid_id(ctx.actor_id) or reason_code != "LAB_DISSOLVED"):
+            raise ValueError("FAULT_CLOSED requires a platform admin and LAB_DISSOLVED.")
+        allowed_target = "FAULT_REPORT"
     elif action in _C08_TARGETS:
         allowed_target = _C08_TARGETS[action]
         if result == Result.SUCCESS:
@@ -401,6 +408,14 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
             raise ValueError("Unsuccessful lifecycle events must use record_denial.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         validate_payload(ctx, action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action is Action.FAULT_CLOSED:
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        if (type(before_data) is not dict
+                or before_data not in ({"status": "REPORTED"}, {"status": "CONFIRMED"})
+                or type(after_data) is not dict or after_data != {"status": "LAB_CLOSED"}):
+            raise ValueError("Invalid laboratory dissolution fault closure snapshot.")
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _C08_TARGETS:
