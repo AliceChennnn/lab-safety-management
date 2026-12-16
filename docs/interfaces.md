@@ -316,6 +316,14 @@ M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审�
 - A 已确认 NOTICE：`QUALIFICATION_EXPIRED`、`QUALIFICATION_INVALIDATED`、`QUALIFICATION_REVOKED` 分别使用 `qualification:{id}:2:expired|invalidated|revoked`，目标为 QUALIFICATION、接收人为原 membership.user_id；`QUALIFICATION_REQUEST_INVALIDATED` 使用 `qualification_request:{id}:2:invalidated`，目标为 QUALIFICATION_REQUEST、接收人是与原受益成员账号一致的 requested_by_id。均为 LAB、空 data、固定文案、无详情链接；允许向失权或禁用的实际当事人保存，历史重放返回原回执。事件注册和真实对象绑定由 A 实现，本分支未实现 NOTICE 服务。
 - A 已确认 EQUIP 范围：免职失效当地该负责人的待审申请；退出/移除按实际结束成员关系；解散按实验室。新入口需返回实际变化 ID，调用方写审计通知；现有 `invalidate_creation_requests` 仅返回数量，不在本批泛化 B01 禁用入口。
 
+### QUAL 自然到期公共接口（M3.B03，B，待评审）
+
+本批基于 `main` `be04823` 的 `feature/qualification-expiry`，仅交付 C03 统一调度可消费的候选查询与批量物化公共能力；不实现 C03 定时任务、不写审计或通知、不联动 RES/USAGE。自然到期事实仍须由协调层放在可拒绝业务保存点之前处理。
+
+- `qualification.selectors.list_due_qualification_ids(*, now, lab_id=None, after_id=0, limit=100) -> list[int]`：只读查询，不物化。`now` 须为带时区 datetime；`lab_id` 可选且须为正整数；`after_id` 为 `0 <= id < 2**63`；`limit` 须为正整数。仅返回 `status=ACTIVE`、`expires_at` 非空且 `expires_at <= now`、`pk > after_id` 的资格，按主键升序最多 `limit` 条。不按实验室归档状态、成员关系状态或账号启用状态过滤，确保归档实验室、历史成员关系及禁用账号下已发生的真实到期不被遗漏。永久资格（`expires_at IS NULL`）、未到期资格和其他终态记录不返回。非法参数抛 `InvalidInput`。
+- `qualification.lifecycle.expire_qualifications(*, ctx, qualification_ids) -> list[int]`：调用方须已持公共业务事务、必要账号锁并完成当前授权和范围重验。要求 `OperationContext`，`ctx.scope=LAB`、`ctx.actor_role=SYSTEM`；`qualification_ids` 只能为列表、元组、集合或不可变集合，元素须为正值有符号 BIGINT（`0 < id < 2**63`），重复值去重；非法输入抛 `InvalidInput`，错误范围或角色抛 `AccessDenied`。在保存点内按主键升序锁定 `pk` 在显式 ID 集合且 `membership.lab_id=ctx.lab_id` 的行，仅处理 `status=ACTIVE`、`expires_at` 非空且 `expires_at <= ctx.now` 的资格；缺失、跨实验室、未到期、永久及终态记录跳过。真实资格类别与实验室不一致时在任何写入前抛 `StateConflict`。实际变化依次置 `status=EXPIRED`、`active_marker=NULL`、`invalidated_at=原 expires_at`、`invalidated_reason=EXPIRED`，并原样保留原授权、培训及快照历史。返回按主键升序的实际变化资格 ID 列表；重复调用返回空列表。与 `expire_membership_qualifications` 复用同一状态转换核心，后者签名和行为不变。
+- 职责边界：QUAL 服务只改变资格记录，不写审计或通知，不释放 `ActiveUsage`，不恢复旧预约或已终止的继续使用授权，也不把账号禁用视为成员关系结束。C03 或触发 workflow 在公共事务中锁内重验、按实验室分批查询候选，并在可拒绝业务保存点之前调用本入口；随后仅按实际变化 ID 写 SYSTEM/LAB `QUALIFICATION_EXPIRED` 审计及 A 的既有 `QUALIFICATION_EXPIRED` 通知。用户操作被拒绝时只回滚用户业务保存点，独立到期事实按外层事务实际提交结果处理。若外层整体回滚，后续调度可重新处理仍为 ACTIVE 的到期事实。完整主动撤销/重授/策略 workflow 及 RES/USAGE 联动留待后续，不在本批冒称已完成。
+
 ### EQUIP 前台写流程（B07）
 
 `workflows.equipment` 对外提供 `create_category`、`add_equipment`、`edit_category_details`、`edit_equipment_details`、`approve_creation_request`、`reject_creation_request`。关键字参数与 B06 对应入口一致，将 `ctx` 替换为 `request_ctx: RequestContext` 和 `lab_id`。返回实际落库的类别、设备或申请。页面须区分 PENDING、APPROVED、REJECTED、INVALIDATED，禁止把失效当作批准成功。
