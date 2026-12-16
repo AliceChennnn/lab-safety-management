@@ -135,11 +135,13 @@ def _finish_dependents(ctx, bookings, expired, leaders):
         usage = UsageRecord.objects.filter(reservation=booking, ended_at__isnull=True).first()
         if usage is None or not ActiveUsage.objects.filter(usage=usage, equipment_id=booking.equipment_id).exists():
             raise ServiceUnavailable()
-        if usage.started_at <= grant.expires_at:
-            record_system_usage_anomaly_with_events(
-                ctx=ctx, usage_id=usage.pk, owner_id=grant.membership.user_id, occurred_at=grant.expires_at,
-                leader_ids=leaders, anomaly_type=UsageAnomaly.Type.QUALIFICATION_LOST,
-            )
+        if usage.started_at >= grant.expires_at:
+            # An expired grant cannot explain this start. Leave the unresolved batch for investigation.
+            raise ServiceUnavailable()
+        record_system_usage_anomaly_with_events(
+            ctx=ctx, usage_id=usage.pk, owner_id=grant.membership.user_id, occurred_at=grant.expires_at,
+            leader_ids=leaders, anomaly_type=UsageAnomaly.Type.QUALIFICATION_LOST,
+        )
 
 
 def process_due_qualifications(*, lab_id: int, qualification_ids) -> list[int]:

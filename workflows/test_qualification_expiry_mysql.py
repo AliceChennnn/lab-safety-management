@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from accounts.models import User
 from audit.models import AuditLog
+from common.exceptions import ServiceUnavailable
 from equipment.models import Equipment, EquipmentCategory
 from notice.models import Notification
 from org.models import Lab, LabMembership
@@ -148,3 +149,29 @@ class QualificationExpiryMySQLTests(_ExpiryFixtures):
         self.assertFalse(UsageAnomaly.objects.exists())
         self.assertFalse(AuditLog.objects.exists())
         self.assertFalse(Notification.objects.exists())
+
+    def test_unexplained_usage_start_at_or_after_cutoff_rolls_back_expiry(self):
+        grant = self.grant(end=self.cutoff)
+        device = self.equipment("legacy-start")
+        booking = self.booking(device, "IN_USE", self.cutoff, self.cutoff + timedelta(hours=1), slot=True)
+        usage = UsageRecord.objects.create(reservation=booking, started_at=self.cutoff, start_condition="NORMAL")
+        marker = ActiveUsage.objects.create(equipment=device, usage=usage)
+        now = self.cutoff + timedelta(minutes=5)
+
+        for started_at in (self.cutoff, self.cutoff + timedelta(microseconds=1)):
+            with self.subTest(started_at=started_at):
+                UsageRecord.objects.filter(pk=usage.pk).update(started_at=started_at)
+                with self.assertRaises(ServiceUnavailable):
+                    self.run_expiry(now, grant.pk)
+
+                grant.refresh_from_db()
+                usage.refresh_from_db()
+                booking.refresh_from_db()
+                self.assertEqual((grant.status, grant.active_marker, grant.invalidated_at), ("ACTIVE", 1, None))
+                self.assertEqual((usage.started_at, usage.ended_at, usage.authorization_ended_at), (started_at, None, None))
+                self.assertEqual(booking.status, "IN_USE")
+                self.assertTrue(ActiveUsage.objects.filter(pk=marker.pk).exists())
+                self.assertTrue(booking.slots.exists())
+                self.assertFalse(UsageAnomaly.objects.exists())
+                self.assertFalse(AuditLog.objects.exists())
+                self.assertFalse(Notification.objects.exists())
