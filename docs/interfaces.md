@@ -641,8 +641,16 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 - `reservation.selectors.list_unstarted_reservation_ids` 按预约成员关系、设备和设备类别共同核对实验室。可进一步绑定具体成员关系和设备。时间参数成对提供时使用带时区的原区间半开重叠，不要求查询时间对齐时段。查询包含仍存为 PENDING/APPROVED 的到期候选，供协调层先物化到期。按具体成员关系处理请假、退出和移除，按实验室处理解散，按设备处理故障确认。
 - 两个写入口位于 `reservation.services`，要求调用者持公共写事务。协调层先在锁内重验真实主体、触发对象、实验室和受影响范围，使用一个锁后时间快照并传入已授权的显式 ID。输入去重，返回实际变更的预约 ID，按主键升序。IN_USE、终态和实际使用占用不变。全量释放复用 `release_reservation_slots`，任一释放失败使整个批次回滚。
 - `expire_reservations` 仅接受 SYSTEM / LAB，`now` 与 `ctx.now` 须为同一时刻。PENDING 在 `start_at <= now` 时过期，APPROVED 在 `start_at + 15 分钟 <= now` 时过期。未到期、缺失、跨范围及不适用的状态跳过。过期不写取消人、取消时间或取消原因。
+- `reservation.selectors.list_due_reservation_ids(*, now, lab_id=None, after_id=0, limit=100)` 按上述时间规则只读查询，按主键升序分页。`workflows.reservation_expiry.process_due_reservations(*, lab_id, reservation_ids)` 每批最多 100 个显式 ID，按已解析的实验室范围锁定，锁后取时，返回实际变化 ID。释放时段、SYSTEM 审计及必要通知原子写入。可信协调方可在取得所需账号和业务对象锁后、用户保存点之前调用 `expire_reservations_with_events(*, ctx, reservation_ids)`。
 - `cancel_unstarted_reservations` 对缺失或越界 ID 整批抛 `ResourceNotFound`，对尚未物化的已到期预约抛 `StateConflict`。确认本批原因与上下文角色的对应关系为 `LEAVE_APPROVED`、`MEMBER_REMOVED`、`FAULT_CONFIRMED` 对应 LEADER，`MEMBER_EXIT` 对应 MEMBER，`LAB_DISSOLVED` 对应 LAB 范围内的 PLATFORM_ADMIN。触发业务负责进一步核验实际对象与权限。取消记录保存实际取消人、时间及受限原因码。
 - 触发 workflow 是预约取消审计与通知的唯一生成层，按实际取消 ID 写入。同一入口中的独立到期协调逻辑仅按实际过期 ID 写 SYSTEM 审计和必要通知，并在用户操作保存点之前运行。正式故障确认用 `RESERVATION_CANCELLED_BY_FAULT`，其他被动取消用 `RESERVATION_CANCELLED`。`RESERVATION_CANCELLED` 已补齐 `MEMBER_EXIT`、`MEMBER_REMOVED`、`LAB_DISSOLVED` 白名单（见 A01 最终公共契约）；`RESERVATION_CANCELLED_BY_FAULT` 等其他动作及原因联调仍待后续。RES 内部服务只写预约及其时段。
+
+### USAGE 超时与 C03 单次调度
+
+- `usage.selectors.list_due_usage_ids(*, now, lab_id=None, after_id=0, limit=100)` 只读查询 `reservation.end_at <= now`、仍实际占用且未记录 OVERDUE 的使用。`workflows.usage_overdue.process_due_usages(*, lab_id, usage_ids)` 接收至多 100 个显式 ID，锁后重验使用、预约、实际占用和当地负责人，按实际新产生的异常返回使用记录 ID。
+- 调度与前台使用流程共用超时协调。首次 OVERDUE 的 `occurred_at` 是原预约截止，`detected_at` 是锁后时间。保留更早的终止授权事实。`USAGE_OVERDUE` 的 SYSTEM 审计、本人通知及其他有效当地负责人通知与异常同行提交。保留 `ActiveUsage`、预约时段与使用状态，直到授权的安全停止登记。
+- `python manage.py process_due_events --batch-size 25 --max-batches 10` 使用同一个只读候选时间，独立限制每种业务的页数，分别按实验室调用 LEAVE、RES、USAGE worker。每页至多 100 个对象，最终输出实际变更数。批次提交结果不明或后续处理失败时向调用方传播异常；已独立提交的前批不回退，本次也不自动重试。
+- QUAL 自然到期的查询、物化和本人事件已经具备。资格状态、依赖预约取消与真实使用失权异常所需的审计和通知须由同一事务完整提交。联动契约在 #59 协调期间，调度器暂不执行资格状态写入。
 
 C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其内部 `report_fault_in_transaction` 与 C 服务 `report_fault` 接受相同的关键字参数，返回相同的 FaultReportResult，要求调用方持有已授权外层事务。普通报告使用自己的外层事务，开始/结束使用入口在原有已授权事务和保存点内复用同一协调逻辑。C 的 `report_fault` 返回 `FaultReportResult(report: FaultReport, created: bool)`，此结果仅供内部使用。created=True 时，协调者调用 B 的 `mark_equipment_suspected_fault`、C 的 `mark_usage_anomaly`（有实际使用时），并调用 A 的 NOTICE 与 B 的 AUDIT 各记录首次报告应有的消息与成功审计。使用异常为独立事件，按自身规则去重、通知及审计。created=False 时保留原报告并提示已有事件，跳过首次报告全部联动。故障确认时才批量取消未执行预约。
 

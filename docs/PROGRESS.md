@@ -1679,3 +1679,9 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 
 - 统一接口总表、A03 调用表和 C02 接入说明。系统公告唯一正式入口为 `workflows.announcements.publish_system_announcement`，业务协调方不得直调 NOTICE 底层同名函数跳过审计。
 - C 侧独立 MySQL 复跑 40/40 通过。本次仅修正文档，未重复运行测试。
+
+### M3.C01/C03 统一到期调度与使用超时（IN_PROGRESS）
+
+- 以合入 #36 的 `52414ea` 为基线整合 #57 与 #58。单次调度对 LEAVE、RES、USAGE 分别限页并按实验室分批，各批重新取锁后时间。超时协调由调度和前台工作流复用，发生时间为预约实际截止，较早的授权终止、实际占用、预约时段均保留。必要审计及通知失败时回滚当前批。
+- GIT 基线对应真实 MySQL 8.0.46 / Python 3.13.12。`python manage.py test common.test_due_events_mysql workflows.test_usage_overdue_mysql workflows.test_usage_c13_mysql --noinput -v 2` 通过 15/15（0 跳过，2.213 秒），包含双连接重试去重和通知插入失败回滚。数据库系统检查通过，模型无迁移差异，空库 32 条迁移、32 张 InnoDB 表，临时测试库已清理。本轮未执行历史全量或 M4。
+- QUAL 调度等待 #59 确认依赖预约取消和实际使用失权的成功审计、必要通知与相应业务联动。现有自然到期资格仍按真实截止判定授权有效性，统一调度未写入资格状态。
