@@ -65,8 +65,10 @@
 
 - 基于 `main` `95433cc`，关联 BR-ORG-16、BR-FAULT-15/16 和 SEC-REQ-10。`fault.services.close_fault_for_lab_dissolution(*, equipment_id, ctx)` 返回实际 `LAB_CLOSED` 故障 ID 或 `None`。校验本次归档、实际管理员、设备范围、使用门禁和开放标记。保留故障历史及实际占用。
 - 独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 fault.test_dissolution_mysql`，**7/7 通过，0.310 秒，0 失败、0 错误、0 跳过**。覆盖两类开放状态、重复、越界、实际占用、标记异常和外层回滚。Django check、迁移一致性和空库迁移 30/30 通过，临时库和实例已清理。
-- C 已在 PR #52 确认 `FAULT_CLOSED` 状态快照、`LAB_DISSOLVED` 原因码和写入方。以 #56 `cfb110d` 为基线，B 审计注册候选 `4f996f8` 与 C 写入分成两个本地提交。C 只在实际关闭时写入审计，与故障关闭及开放标记删除共用保存点。B 审计注册待评审，A01 完整解散联验待接入。
-- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 audit.test_fault_closure_contract_mysql fault.test_dissolution_mysql`，**11/11 通过，0.363 秒，0 失败、0 错误、0 跳过**。覆盖两种真实关闭快照、重复调用无重复审计，以及第二条审计触发实库约束后整批回滚实验室归档、设备停约、两条故障和开放标记、成功审计。Django check、迁移一致性和首次空库迁移 30/30 通过，测试库和临时实例已清理。
+- C 已在 PR #52 确认 `FAULT_CLOSED` 状态快照、`LAB_DISSOLVED` 原因码和写入方。#56 采用 B 的 `cbe59f0` 注册及测试。C 仅在实际关闭时写入成功审计，故障关闭、开放标记删除和审计共用保存点。A01 完整解散流程待联验。[B 的审计注册与测试](https://github.com/AliceChennnn/lab-safety-management/commit/cbe59f0465503c4cb3854bde325f994fb8a347d4)
+- C 的历史验收使用审计注册候选 `4f996f8`。初版在独立 MySQL 运行 `python manage.py test --noinput --verbosity 2 audit.test_fault_closure_contract_mysql fault.test_dissolution_mysql`，**11/11 通过，0.363 秒**。同步主线 `52414ea` 后在 #56 `0927bd9` 追加 `workflows.test_fault_mysql`，**18/18 通过，0.706 秒**，覆盖审计、解散关闭和 C08 首报。两次均零失败、零错误、零跳过。
+- B 在 `cbe59f0` 上运行 `python manage.py test audit.test_fault_closed_contract audit.test_fault_closed_mysql`，**6/6 通过（3 项离线、3 项 MySQL），0.202 秒，零失败、零错误、零跳过**。
+- 接入 B 的确切注册后，C 在 macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 fault.test_dissolution_mysql`，**8/8 通过，0.290 秒，零失败、零错误、零跳过**。第二项故障关闭审计触发实库约束时，实验室归档、设备停约、两项故障和开放标记、成功审计整批回滚。Django check、迁移一致性和首次空库迁移 32/32 通过，测试库和临时实例已清理。
 
 ## 2026-12-16 M3.B02 PR #48 P2 审批成员关系区间整改（B，待 C 复审）
 

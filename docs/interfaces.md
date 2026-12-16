@@ -638,7 +638,7 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 A01 先持公共写事务和必要锁重验 Session、实际启用的 ADMIN 及实验室范围，并在归档前检查全实验室无未结束实际使用。`close_fault_for_lab_dissolution` 重验 `PLATFORM_ADMIN / LAB`、`ARCHIVED`、`archived_at == ctx.now` 及设备和类别范围。开放故障与 `ActiveFault` 必须一致。服务只将 `REPORTED` 或 `CONFIRMED` 改为 `LAB_CLOSED`，记录真实关闭人和时间，移除对应开放标记并保留历史。设备停约由 `equipment.lifecycle.close_dissolved_lab_booking` 负责。
 
-A/C 确认 `FAULT_CLOSED` 成功审计使用 `PLATFORM_ADMIN / LAB`、真实 `FAULT_REPORT` 及 `LAB_DISSOLVED` 原因码。快照为锁内真实旧状态 `REPORTED` 或 `CONFIRMED` 到 `LAB_CLOSED`，只含 `status`。C 在服务内按实际变化写一次，与故障关闭和开放标记删除一起提交或回滚。A01 只消费实际关闭 ID 或 None，并协调必要通知。此关闭分支不生成维修、报废或恢复开放公告。
+B 在 `cbe59f0` 注册 `FAULT_CLOSED`。成功审计使用 `PLATFORM_ADMIN / LAB`、真实 `FAULT_REPORT` 及 `LAB_DISSOLVED` 原因码。快照为锁内真实旧状态 `REPORTED` 或 `CONFIRMED` 到 `LAB_CLOSED`，只含 `status`。C 在服务内按实际变化写一次，与故障关闭和开放标记删除一起提交或回滚。A01 只消费实际关闭 ID 或 None，并协调必要通知。此关闭分支不生成维修、报废或恢复开放公告。
 
 ### RES 未执行预约取消与到期
 
