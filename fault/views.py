@@ -12,8 +12,7 @@ from org.selectors import get_lab_overview
 from workflows import fault as workflow
 
 from .forms import FaultReportForm
-from .models import FaultReport
-from .selectors import get_open_fault
+from .selectors import current_fault_detail, get_open_fault, local_fault_reports
 
 
 def _member_scope(*, user_id, lab_id):
@@ -24,14 +23,6 @@ def _member_scope(*, user_id, lab_id):
         "role": membership.role,
         "leader": membership.role == LabMembership.Role.LEADER,
     }
-
-
-def _local_reports(lab_id):
-    return FaultReport.objects.filter(
-        equipment__lab_id=lab_id,
-        equipment__category__lab_id=lab_id,
-        reporter__lab_id=lab_id,
-    ).select_related("equipment")
 
 
 def _selected_equipment(request, lab_id):
@@ -81,7 +72,7 @@ def report(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
 @business_read_page("fault/my_reports.html")
 def my_reports(request, *, user_id, lab_id):
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
-    rows = _local_reports(lab_id).filter(reporter=scope["membership"]).order_by("-reported_at", "-pk")
+    rows = local_fault_reports(lab_id).filter(reporter=scope["membership"]).order_by("-reported_at", "-pk")
     page = Paginator(rows, 20).get_page(request.GET.get("page"))
     page.object_list = list(page.object_list)
     return {**scope, "page_obj": page}
@@ -91,7 +82,7 @@ def my_reports(request, *, user_id, lab_id):
 def lab_history(request, *, user_id, lab_id):
     require_lab_leader(user_id, lab_id)
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
-    rows = _local_reports(lab_id).order_by("-reported_at", "-pk")
+    rows = local_fault_reports(lab_id).order_by("-reported_at", "-pk")
     page = Paginator(rows, 20).get_page(request.GET.get("page"))
     page.object_list = list(page.object_list)
     return {**scope, "page_obj": page, "manage": True}
@@ -100,12 +91,7 @@ def lab_history(request, *, user_id, lab_id):
 @business_read_page("fault/detail.html")
 def detail(request, *, user_id, lab_id, fault_id):
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
-    rows = _local_reports(lab_id)
-    if not scope["leader"]:
-        rows = rows.filter(reporter=scope["membership"])
-    item = rows.filter(pk=fault_id).first() if 0 < fault_id < 2**63 else None
-    if item is None:
-        raise ResourceNotFound()
+    item = current_fault_detail(scope["membership"], fault_id, manage=scope["leader"])
     return {**scope, "item": item}
 
 

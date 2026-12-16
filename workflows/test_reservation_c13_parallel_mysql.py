@@ -9,7 +9,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
-from audit.models import AuditLog
+from audit.models import AuditLog, Result
 from common.context import RequestContext
 from common.exceptions import ResourceConflict
 from equipment.models import Equipment, EquipmentCategory
@@ -68,6 +68,11 @@ class ConcurrentAuditedReservationTests(BusinessMySQLTestCase):
         self.assertEqual(winner.status, Reservation.Status.APPROVED)
         self.assertCountEqual([first[1], second[1]], [winner.pk, None])
         self.assertEqual(ReservationSlot.objects.filter(reservation=winner).count(), 2)
-        audit = AuditLog.objects.get(action="RESERVATION_SUBMITTED")
+        events = AuditLog.objects.filter(action="RESERVATION_SUBMITTED")
+        audit = events.get(result=Result.SUCCESS)
         self.assertEqual((audit.actor_id, audit.lab_id, audit.target_id), (winner.membership.user_id, lab.pk, winner.pk))
         self.assertEqual(audit.after_data, {"status": "APPROVED", "approval_method": "AUTO"})
+        denial = events.get(result=Result.DENIED)
+        other_actor = ({first_context.actor_id, second_context.actor_id} - {audit.actor_id}).pop()
+        self.assertEqual((denial.actor_id, denial.reason_code, denial.lab_id, denial.target_id),
+                         (other_actor, "RESERVATION_CONFLICT", None, None))
