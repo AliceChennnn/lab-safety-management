@@ -1,6 +1,5 @@
 from django.contrib import messages
 from django.core.paginator import Paginator
-from django.db.models import Q
 from django.shortcuts import redirect, render
 
 from common.exceptions import ResourceNotFound
@@ -12,22 +11,7 @@ from workflows import usage as workflow
 
 from .models import UsageRecord
 from .page_forms import FinishForm, StartForm
-
-
-def _rows(member, *, manage=False, include_confirmed_result=False):
-    reservations = _reservations_in_lab(member.lab_id)
-    if not manage:
-        reservations = reservations.filter(membership_id=member.pk)
-    rows = UsageRecord.objects.filter(reservation__in=reservations)
-    if manage:
-        active = Q(activeusage__isnull=False, ended_at__isnull=True)
-        if include_confirmed_result:
-            active |= Q(ended_at__isnull=False) & (
-                Q(ended_by_id=member.user_id, end_method=UsageRecord.EndMethod.LEADER)
-                | Q(reservation__membership_id=member.pk)
-            )
-        rows = rows.filter(active)
-    return rows.select_related("reservation__membership__user")
+from .selectors import current_usage_detail, current_usage_rows
 
 
 def _list(request, rows, *, lab=None, manage=False, history=False):
@@ -39,13 +23,13 @@ def _list(request, rows, *, lab=None, manage=False, history=False):
 @business_read_page("usage/list.html")
 def mine(request, *, user_id, lab_id):
     member = require_lab_member(user_id, lab_id)
-    return _list(request, _rows(member), lab=member.lab)
+    return _list(request, current_usage_rows(member), lab=member.lab)
 
 
 @business_read_page("usage/list.html")
 def manage_list(request, *, user_id, lab_id):
     leader = require_lab_leader(user_id, lab_id)
-    return _list(request, _rows(leader, manage=True), lab=leader.lab, manage=True)
+    return _list(request, current_usage_rows(leader, manage=True), lab=leader.lab, manage=True)
 
 
 @business_read_page("usage/list.html")
@@ -58,11 +42,7 @@ def my_history(request, *, user_id):
 
 def _detail(*, user_id, lab_id, usage_id, manage):
     member = require_lab_leader(user_id, lab_id) if manage else require_lab_member(user_id, lab_id)
-    if not 0 < usage_id < 2**63:
-        raise ResourceNotFound()
-    item = _rows(member, manage=manage, include_confirmed_result=manage).filter(pk=usage_id).first()
-    if item is None:
-        raise ResourceNotFound()
+    item = current_usage_detail(member, usage_id, manage=manage)
     return {"lab": member.lab, "item": item, "manage": manage,
             "delegated": item.reservation.membership_id != member.pk}
 

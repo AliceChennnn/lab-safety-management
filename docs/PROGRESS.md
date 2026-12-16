@@ -1129,6 +1129,14 @@ python manage.py test --noinput --verbosity 2 \
 python manage.py test --noinput --verbosity 2 workflows.test_c_independent_audit_contract_mysql
 ```
 
+### M2.P09 通知目标与真实业务完整链（C，验收进行中）
+
+- PR #36 已在 `52414ea24cf423d12940c4a2e8eaf281b3cd91ea` 合入。RES、USAGE、FAULT 通知目标复用真实详情页范围；旧成员关系、降权、已归档或当前对象范围不匹配时只显示本人消息。
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB，链接及直接影响页面 **6/6** 通过，0 跳过（0.575 秒）。`tests.test_m2_integration_mysql` 通过 **1/1**，0 跳过（0.328 秒）。完整链通过真实 CSRF 页面执行注册、登录、创建及加入实验室、添加类别与设备、申请并批准资格、人工预约、开始和确认结束、独立故障首报、审计及通知跳转。测试采用固定的半小时时段，并推进业务时钟进入预约窗口。
+- 首轮全量在 `9d71848` 发现 8 项断言失败。修正完整链的时段对齐，更新 C13 的独立审计断言，分别核验成功、业务拒绝、明确回滚后的失败，以及原有状态、时段和通知回滚。八项定向整改 **8/8** 通过，0 跳过（2.082 秒）。
+- 整改提交 `f7768cf2222842f7616896faa9b10793ec48b387` 在同一环境执行 `python manage.py test --noinput --verbosity 2`，真实 MySQL 全量 **1166/1166 通过，104.210 秒，0 失败、0 错误、0 跳过**。本次全量覆盖真实页面主链及既有跨实验室、撤权、并发、业务拒绝、审计和通知失败回滚反例。
+- Django check、迁移一致性、空库迁移 **32/32** 通过，临时 MySQL 实例和测试库已清理。其他平台及最终人工评审待在集成提交上归档。
+
 ### M2.C13 PR #36 共同基线收口（C，TESTED）
 
 2026-12-16，PR #36 同步 `main` `95433cc`，包含 #41 的独立审计契约及 #42～#54 已合入增量。合并解决 `common/page_responses.py`、`config/urls.py` 和 `docs/interfaces.md` 三处冲突。保留 RES 冲突 409、故障查询提示、AUDIT 404 拒绝留痕，以及 RES、USAGE、FAULT、LEAVE、AUDIT 路由。
