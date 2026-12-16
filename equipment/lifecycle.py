@@ -1,6 +1,7 @@
 """Restricted equipment request invalidation for ORG authority changes."""
 from accounts.models import User
 from audit.models import AuditLog, Result
+from audit.services import Action, record_event
 from common.context import OperationContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput
@@ -8,7 +9,7 @@ from common.transactions import business_savepoint
 from org.models import Lab, LabMembership
 from org.permissions import require_lab_leader
 
-from .models import EquipmentPolicyRequest
+from .models import Equipment, EquipmentPolicyRequest
 
 
 def _valid_id(value):
@@ -119,3 +120,36 @@ def invalidate_dissolved_lab_requests(*, ctx: OperationContext, lab_id: int) -> 
             request_type__in=_CREATION_KINDS,
         ).order_by("pk"))
         return _invalidate_rows(rows)
+
+
+def close_dissolved_lab_booking(*, ctx: OperationContext, lab_id: int) -> list[int]:
+    """Close booking on all open equipment in the archived lab and audit each change.
+
+    The trusted ORG dissolution workflow owns occupancy, membership and Session
+    checks. This restricted service never touches reservations, usage, faults or
+    other equipment fields, and does not commit the caller's transaction.
+    """
+    if not isinstance(ctx, OperationContext) or not _valid_id(lab_id):
+        raise InvalidInput()
+    with business_savepoint():
+        if (ctx.scope is not Scope.LAB or ctx.lab_id != lab_id
+                or ctx.actor_role is not ActorRole.PLATFORM_ADMIN
+                or not User.objects.filter(pk=ctx.actor_id, account_type=User.AccountType.ADMIN,
+                                           is_active=True).exists()):
+            raise AccessDenied()
+        lab = Lab.objects.select_for_update().filter(
+            pk=lab_id, status=Lab.Status.ARCHIVED, archived_at=ctx.now,
+        ).first()
+        if lab is None:
+            raise AccessDenied()
+        rows = list(Equipment.objects.select_for_update().filter(lab_id=lab_id).order_by("pk"))
+        changed = [row for row in rows if row.booking_open]
+        for row in changed:
+            row.booking_open = False
+            row.save(update_fields=("booking_open",))
+            record_event(
+                ctx=ctx, action=Action.EQUIPMENT_BOOKING_CLOSED, target_type="EQUIPMENT",
+                target_id=row.pk, result=Result.SUCCESS, reason_code="LAB_DISSOLVED",
+                before_data={"booking_open": True}, after_data={"booking_open": False},
+            )
+        return [row.pk for row in changed]

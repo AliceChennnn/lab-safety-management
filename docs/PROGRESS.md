@@ -4,6 +4,16 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3.A01 最终公共契约（B，待评审）
+
+- 基于 `origin/main=be04823517afde3c729d9d718723520de560ef1e`（PR #50 已合入）创建独立分支 `feature/a01-final-public-contracts`，交付 A 已确认的三项 A01 P0 公共依赖，不等待 #44/#51 合并或完整 B02/B03 完成。
+- 扩展 `audit/reservation_contract.py`：`RESERVATION_CANCELLED` 新增 `MEMBER_EXIT → MEMBER`、`MEMBER_REMOVED → LEADER`、`LAB_DISSOLVED → PLATFORM_ADMIN`；统一要求 LAB、RESERVATION、实际预约 ID、SUCCESS、独立 `reason_code` 及 `PENDING/APPROVED → CANCELLED` 状态快照。保留 `LEAVE_APPROVED`、`OWNER_CANCELLED`、`LEADER_CANCELLED`、自然到期 `RESERVATION_EXPIRED` 及其他预约动作和 `DENIED/FAILED` 契约，不修改 C 的预约生产服务。
+- 新增 `equipment.lifecycle.close_dissolved_lab_booking(*, ctx: OperationContext, lab_id: int) -> list[int]`：仅接受启用 PLATFORM_ADMIN 的 LAB 上下文并核验 `ctx.lab_id == lab_id`、真实 `ARCHIVED` 且 `archived_at == ctx.now`；在调用方公共事务/锁/Session 重验/实际占用门禁之后，按主键升序锁定设备并仅将 `booking_open=True` 置为 `False`，返回实际变化 ID 升序列表；不改设备状态/类别/策略版本、故障、预约、使用或 `ActiveUsage`，不追加 User 锁。该服务在业务保存点内为每台实际变化设备逐台写 `EQUIPMENT_BOOKING_CLOSED` 成功审计，不提交事务，失败时整批回滚；A01 不重复写审计，本接口不生成逐台通知。
+- `audit/services.py` 注册并严格校验 `EQUIPMENT_BOOKING_CLOSED`（PLATFORM_ADMIN/LAB、EQUIPMENT、实际变化设备 ID、SUCCESS、`reason_code=LAB_DISSOLVED`、布尔快照 `{"booking_open":true} → {"booking_open":false}`）与 `LAB_JOIN_INVALIDATED`（PLATFORM_ADMIN/LAB、LAB_JOIN_REQUEST、实际失效申请 ID、SUCCESS、空原因码、`{"status":"PENDING"} → {"status":"INVALIDATED","invalidated_reason":"LAB_DISSOLVED"}`）；拒绝错误角色、范围、目标、原因、字段、状态转换及非布尔快照。原 `LAB_JOIN_APPROVED`/`LAB_JOIN_REJECTED` 保持兼容；不修改 A 的 ORG/NOTICE 生产代码。
+- 新增定向 MySQL 测试 `audit.test_a01_final_contracts_mysql`（5 项）与 `equipment.test_dissolution_booking_mysql`（5 项），覆盖三种新增取消原因合法契约与错误表兼容性、加入申请失效合法/拒绝表与原审批兼容、真实解散关闭设备与逐台审计、审计单台失败整批回滚、外层解散事务回滚、重复调用幂等及伪造归档事实/时间/角色/跨实验室拒绝。
+- 实际执行：在仓库 `.venv` 下运行一次性独立 MySQL 8.0.46/InnoDB runner `..\run_a01_contracts_mysql.py`（测试标签 `audit.test_a01_final_contracts_mysql equipment.test_dissolution_booking_mysql`），**10/10 通过，0.837 秒，0 失败/错误/跳过**；测试库 `authm2test3f537aa66ce043d5` 已确认删除，临时数据目录已清理。未重复已通过的 #44/#46/#48/#49/#50 测试，未运行 M2 全量或 P09；真实 A01 完整 workflow 联合验收由 A 负责。
+- 已更新 `docs/interfaces.md` 与 `docs/PLAN.md`。故障解散关闭审计待 A/C 确认提案已记录在接口文档：现有 `FAULT_REPORTED`/`USAGE_ANOMALY_MARKED` 不覆盖 `LAB_CLOSED`，本批未新增未确认白名单，不阻塞上述三项公共能力；B03 #51 保持独立原范围。
+
 ## 2026-12-16 M3 公告审计契约独立增量（B，PR #49，A/C P2 整改）
 
 - 基于 `origin/main=5235ad8`（PR #48 已合入）创建 `feature/announcement-audit-contract`，PR [#49](https://github.com/AliceChennnn/lab-safety-management/pull/49) 初始提交 `2218a4e`；本批只交付审计动作注册、白名单校验、版本转换、系统事件同保存点重放校验与定向测试，不开放公告业务写入口，不实现标题/正文持久化或公告 workflow。
