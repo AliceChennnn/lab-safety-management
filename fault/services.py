@@ -1,13 +1,16 @@
 from dataclasses import dataclass
 
+from accounts.models import User
 from common.context import OperationContext
-from common.enums import Scope
-from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
+from common.enums import ActorRole, Scope
+from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
 from common.transactions import business_savepoint
 from equipment.models import Equipment
 from equipment.selectors import get_equipment_in_lab
+from org.models import Lab
 from org.permissions import require_lab_member
-from usage.models import UsageRecord
+from reservation.models import Reservation
+from usage.models import ActiveUsage, UsageRecord
 
 from .models import ActiveFault, FaultReport
 from .selectors import get_open_fault
@@ -69,3 +72,56 @@ def report_fault(
         )
         ActiveFault.objects.create(equipment=equipment, fault=report)
         return FaultReportResult(report=report, created=True)
+
+
+def close_fault_for_lab_dissolution(*, equipment_id: int, ctx: OperationContext) -> int | None:
+    """Close the equipment's open fault in its caller's authorized dissolution transaction.
+
+    ORG revalidates the Session, rejects any unfinished usage in the lab, and
+    archives the lab before calling. For a changed ID, ORG uses the locked
+    previous fault status to write the closure audit and coordinates any notice.
+    """
+    if not isinstance(ctx, OperationContext) or type(equipment_id) is not int or not 0 < equipment_id < 2**63:
+        raise InvalidInput()
+    with business_savepoint():
+        if ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.PLATFORM_ADMIN:
+            raise AccessDenied()
+        account_type = User.objects.filter(pk=ctx.actor_id, is_active=True).values_list("account_type", flat=True).first()
+        if account_type != User.AccountType.ADMIN:
+            raise AccessDenied()
+        lab = Lab.objects.select_for_update(of=("self",)).filter(pk=ctx.lab_id).first()
+        if lab is None or lab.status != Lab.Status.ARCHIVED or lab.archived_at != ctx.now:
+            raise AccessDenied()
+        scoped = Equipment.objects.filter(pk=equipment_id, lab_id=lab.pk, category__lab_id=lab.pk)
+        if not scoped.exists():
+            raise ResourceNotFound()
+        try:
+            equipment = scoped.select_for_update(of=("self",)).get()
+        except Equipment.DoesNotExist:
+            raise ResourceNotFound() from None
+
+        if (ActiveUsage.objects.filter(equipment_id=equipment.pk).exists()
+                or UsageRecord.objects.filter(reservation__equipment_id=equipment.pk, ended_at__isnull=True).exists()
+                or Reservation.objects.filter(equipment_id=equipment.pk, status=Reservation.Status.IN_USE).exists()):
+            raise StateConflict("存在未结束实际使用。")
+
+        faults = list(FaultReport.objects.select_for_update().filter(
+            equipment_id=equipment.pk, status__in=FaultReport.OPEN_STATUSES,
+        ).order_by("pk")[:2])
+        marker = ActiveFault.objects.select_for_update().filter(equipment_id=equipment.pk).first()
+        if not faults and marker is None:
+            return None
+        if len(faults) != 1 or marker is None or marker.fault_id != faults[0].pk:
+            raise ServiceUnavailable()
+        fault = faults[0]
+        if (fault.reporter.lab_id != lab.pk
+                or (fault.usage_id is not None and fault.usage.reservation.equipment_id != equipment.pk)
+                or fault.closed_at is not None or fault.closed_by_id is not None):
+            raise ServiceUnavailable()
+
+        fault.status = FaultReport.Status.LAB_CLOSED
+        fault.closed_by_id = ctx.actor_id
+        fault.closed_at = ctx.now
+        fault.save(update_fields=("status", "closed_by", "closed_at"))
+        marker.delete()
+        return fault.pk
