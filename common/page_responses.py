@@ -77,8 +77,15 @@ def read_session(request, ctx, authorize):
         refresh_locked_session(ctx, now=timezone.now())
 
 
+def _verified_role(account, platform):
+    admin = (account.account_type == User.AccountType.ADMIN
+             if account is not None else platform is False)
+    return ActorRole.PLATFORM_ADMIN if admin else ActorRole.BUSINESS_USER
+
+
 def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
-                   result_list=None, result_params=(), post_scope=None, result_label="查询申请状态"):
+                   result_list=None, result_params=(), post_scope=None, result_label="查询申请状态",
+                   not_found_denial=False):
     """GET 在授权查询后续期。POST 仅前置校验身份，写入及拒绝审计交给 workflow。"""
     login = "accounts:platform_login" if platform else "accounts:login"
 
@@ -123,14 +130,13 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
             except AccessDenied as error:
                 if not delegated:
                     # 类型检查拒绝时，AUTH 已验证当前账号属于另一类型。
-                    admin = (account.account_type == User.AccountType.ADMIN
-                             if account is not None else platform is False)
-                    role = ActorRole.PLATFORM_ADMIN if admin else ActorRole.BUSINESS_USER
-                    _deny(request, error, ctx.actor_id, role)
+                    _deny(request, error, ctx.actor_id, _verified_role(account, platform))
                 if isinstance(error, ObjectAccessDenied):
                     return failure(404, ResourceNotFound().safe_message)
                 return failure(403, error.safe_message)
             except ResourceNotFound as error:
+                if not_found_denial and not delegated and account is not None:
+                    _deny(request, AccessDenied(), account.pk, _verified_role(account, platform))
                 return failure(404, error.safe_message)
             except (InvalidInput, SuspiciousOperation):
                 return failure(400, InvalidInput().safe_message)
@@ -151,5 +157,5 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
     return decorate
 
 
-def business_read_page(template):
-    return protected_page(template)
+def business_read_page(template, *, not_found_denial=False):
+    return protected_page(template, not_found_denial=not_found_denial)
