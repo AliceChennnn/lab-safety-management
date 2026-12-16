@@ -1,5 +1,6 @@
 from django import forms
 
+from equipment.forms import StrictForm
 from equipment.models import Equipment
 
 from .models import FaultReport
@@ -10,7 +11,7 @@ class EquipmentChoice(forms.ModelChoiceField):
         return f"{equipment.name}（{equipment.asset_code}）"
 
 
-class FaultReportForm(forms.Form):
+class FaultReportForm(StrictForm):
     equipment_id = EquipmentChoice(queryset=Equipment.objects.none(), label="设备")
     occurrence_stage = forms.ChoiceField(
         label="发生阶段",
@@ -29,9 +30,3 @@ class FaultReportForm(forms.Form):
             Equipment.objects.filter(lab_id=lab_id, category__lab_id=lab_id)
             .exclude(status=Equipment.Status.ARCHIVED).order_by("name", "pk")
         )
-
-    def clean(self):
-        cleaned = super().clean()
-        if set(self.data) - self.fields.keys() - {"csrfmiddlewaretoken"}:
-            raise forms.ValidationError("提交中包含不允许的字段。")
-        return cleaned

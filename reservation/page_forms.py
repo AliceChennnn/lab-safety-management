@@ -1,7 +1,9 @@
 from django import forms
 
+from equipment.forms import StrictForm
 
-class IntervalForm(forms.Form):
+
+class IntervalForm(StrictForm):
     start_at = forms.DateTimeField(
         label="开始时间", widget=forms.DateTimeInput(attrs={"type": "datetime-local", "step": 1800}),
     )
@@ -10,10 +12,9 @@ class IntervalForm(forms.Form):
     )
 
 
-class ReviewForm(forms.Form):
+class ReviewForm(StrictForm):
     reason = forms.CharField(label="驳回理由", max_length=500, widget=forms.Textarea(attrs={"rows": 3}))
 
 
-
-class CancellationForm(forms.Form):
+class CancellationForm(StrictForm):
     reason = forms.CharField(label="取消理由", max_length=500, widget=forms.Textarea(attrs={"rows": 3}))

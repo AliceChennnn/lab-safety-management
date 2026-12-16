@@ -89,6 +89,27 @@ class FirstFaultWorkflowMySQLTests(BusinessMySQLTestCase):
                 delegated_usage_id=delegated_usage_id,
             )
 
+    def test_first_report_with_no_effective_leader_keeps_the_safety_writes(self):
+        User.objects.filter(pk=self.leader.user_id).update(is_active=False)
+        usage = self.make_active_usage(self.member)
+
+        result = self.report()
+
+        self.assertTrue(result.created)
+        self.equipment.refresh_from_db()
+        self.assertEqual(self.equipment.status, Equipment.Status.SUSPECTED_FAULT)
+        self.assertFalse(self.equipment.booking_open)
+        self.assertTrue(ActiveFault.objects.filter(fault=result.report).exists())
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertTrue(UsageAnomaly.objects.filter(usage=usage, anomaly_type="EQUIPMENT_FAULT").exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.FAULT_REPORTED, result=Result.SUCCESS, target_id=result.report.pk,
+        ).exists())
+        self.assertEqual(
+            list(Notification.objects.values_list("event_type", "recipient_id")),
+            [("USAGE_ANOMALY_USER", self.actor.pk)],
+        )
+
     def test_first_report_closes_booking_and_repeat_preserves_all_first_writes(self):
         pending = self.make_reservation(self.member, Reservation.Status.PENDING)
         result = self.report()

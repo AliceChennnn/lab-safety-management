@@ -5,6 +5,7 @@ from django.utils import timezone
 
 from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
 from common.page_responses import business_read_page, protected_page
+from equipment.forms import StrictForm
 from equipment.selectors import get_equipment_in_lab, require_booking_open
 from org.permissions import require_lab_leader, require_lab_member
 from workflows import reservation as workflow
@@ -142,8 +143,14 @@ _review_post = protected_page(
 )
 
 
+def _require_no_action_fields(request):
+    if not StrictForm(request.POST).is_valid():
+        raise InvalidInput()
+
+
 @_review_post
 def approve(request, *, request_ctx, lab_id, reservation_id, scope):
+    _require_no_action_fields(request)
     workflow.approve_reservation(request_ctx=request_ctx, lab_id=lab_id, reservation_id=reservation_id)
     return redirect("reservation:manage_detail", lab_id=lab_id, reservation_id=reservation_id)
 
@@ -169,6 +176,8 @@ def manage_cancel(request, *, request_ctx, lab_id, reservation_id, scope):
                 **scope, "form": ReviewForm(), "cancellation_form": form,
             }, status=400)
         reason = form.cleaned_data["reason"]
+    else:
+        _require_no_action_fields(request)
     workflow.cancel_reservation(
         request_ctx=request_ctx, lab_id=lab_id, reservation_id=reservation_id, reason=reason,
     )
@@ -185,5 +194,6 @@ def _mine_scope(*, user_id, lab_id, reservation_id):
     result_params=("lab_id", "reservation_id"), result_label="查询预约状态",
 )
 def cancel(request, *, request_ctx, lab_id, reservation_id, scope):
+    _require_no_action_fields(request)
     workflow.cancel_reservation(request_ctx=request_ctx, lab_id=lab_id, reservation_id=reservation_id)
     return redirect("reservation:my_detail", lab_id=lab_id, reservation_id=reservation_id)

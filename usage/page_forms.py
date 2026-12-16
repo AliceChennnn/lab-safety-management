@@ -1,7 +1,9 @@
 from django import forms
 
+from equipment.forms import StrictForm
 
-class StartForm(forms.Form):
+
+class StartForm(StrictForm):
     fault_found = forms.BooleanField(label="发现设备故障", required=False)
     fault_description = forms.CharField(
         label="故障描述", required=False, max_length=2000, widget=forms.Textarea(attrs={"rows": 3}),
@@ -16,7 +18,7 @@ class StartForm(forms.Form):
         return values
 
 
-class FinishForm(forms.Form):
+class FinishForm(StrictForm):
     confirmed_stopped = forms.BooleanField(label="我已确认设备实际安全停止")
     condition = forms.ChoiceField(label="设备状态", choices=(("NORMAL", "正常"), ("FAULT", "存在故障")))
     remark = forms.CharField(label="备注", required=False, max_length=500,

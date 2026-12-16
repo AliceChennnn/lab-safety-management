@@ -99,6 +99,37 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
         self.reservation.refresh_from_db()
         self.assertEqual(self.reservation.status, Reservation.Status.APPROVED)
 
+    def test_reservation_and_usage_posts_reject_unknown_fields(self):
+        lab_id, reservation_id = self.lab.pk, self.reservation.pk
+        cases = (
+            (self.owner_client, reverse("reservation:create", args=(lab_id, self.equipment.pk)), {
+                "start_at": timezone.localtime(self.begin).isoformat(),
+                "end_at": timezone.localtime(self.end).isoformat(),
+            }),
+            (self.leader_client, reverse("reservation:approve", args=(lab_id, reservation_id)), {}),
+            (self.leader_client, reverse("reservation:reject", args=(lab_id, reservation_id)), {"reason": "No"}),
+            (self.leader_client, reverse("reservation:manage_cancel", args=(lab_id, reservation_id)), {"reason": "Stop"}),
+            (self.owner_client, reverse("reservation:cancel", args=(lab_id, reservation_id)), {}),
+            (self.owner_client, reverse("usage:start", args=(lab_id, reservation_id)), {}),
+        )
+        for client, url, data in cases:
+            with self.subTest(url=url):
+                self.assertEqual(self._post(client, url, unexpected="extra", **data).status_code, 400)
+        self.reservation.refresh_from_db()
+        self.assertEqual(self.reservation.status, Reservation.Status.APPROVED)
+        self.assertFalse(UsageRecord.objects.exists())
+
+        self.reservation.status = Reservation.Status.IN_USE
+        self.reservation.save(update_fields=("status",))
+        usage = UsageRecord.objects.create(reservation=self.reservation, start_condition="NORMAL")
+        ActiveUsage.objects.create(equipment=self.equipment, usage=usage)
+        finish_url = reverse("usage:finish", args=(lab_id, usage.pk))
+        result = self._post(self.owner_client, finish_url, confirmed_stopped="on", condition="NORMAL", reason="extra")
+        self.assertEqual(result.status_code, 400)
+        usage.refresh_from_db()
+        self.assertIsNone(usage.ended_at)
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+
     def test_use_pages_require_owner_or_local_leader_and_explicit_stop(self):
         r = self.reservation
         r.status = Reservation.Status.IN_USE
