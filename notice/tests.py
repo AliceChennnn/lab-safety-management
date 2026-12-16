@@ -22,6 +22,8 @@ from .services import (
 
 
 EXPECTED_EVENT_CONTRACTS = {
+    "ACCOUNT_DISABLED": (RecipientKind.SUBJECT, Scope.PLATFORM, "USER"),
+    "ACCOUNT_RESTORED": (RecipientKind.SUBJECT, Scope.PLATFORM, "USER"),
     "LAB_CREATION_SUBMITTED": (RecipientKind.PLATFORM_ADMIN, Scope.PLATFORM, "LAB_CREATION_REQUEST"),
     "LAB_CREATION_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_CREATION_REQUEST"),
     "LAB_CREATION_REJECTED": (RecipientKind.SUBJECT, Scope.PLATFORM, "LAB_CREATION_REQUEST"),
@@ -127,7 +129,7 @@ class NotificationContractTests(SimpleTestCase):
             return create_notifications(**(self.params | overrides))
 
     def test_all_templates_use_bounded_fixed_plain_text_and_no_data(self):
-        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 36)
+        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 38)
         self.assertEqual(EVENTS.keys(), EXPECTED_EVENT_CONTRACTS.keys())
         for event_type, (recipient_kind, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             with self.subTest(event_type=event_type):
@@ -142,6 +144,28 @@ class NotificationContractTests(SimpleTestCase):
                 self.assertTrue(0 < len(event.content) <= 2000)
                 for content in (event.title, event.content):
                     self.assertNotRegex(content, r"[<>{}]|https?://")
+
+    def test_account_events_reject_empty_batches(self):
+        for event_type, key in (
+            ("ACCOUNT_DISABLED", "user:3:1:disabled"),
+            ("ACCOUNT_RESTORED", "user:3:2:restored"),
+        ):
+            ctx = replace(self.ctx, scope=Scope.PLATFORM, lab_id=None, actor_id=2,
+                          actor_role=ActorRole.PLATFORM_ADMIN, event_key=key)
+            for ids, context_key in (([], key), (iter(()), "other")):
+                with self.subTest(event=event_type, context_key=context_key), self.assertRaises(
+                    NotificationContractError
+                ):
+                    self.call_without_database(
+                        recipient_ids=ids, event_type=event_type, target_type="USER",
+                        event_key=key, ctx=replace(ctx, event_key=context_key),
+                    )
+
+    def test_non_account_event_empty_batch_contracts(self):
+        for event_type, (_, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
+            if event_type in {"ACCOUNT_DISABLED", "ACCOUNT_RESTORED"}:
+                continue
+            with self.subTest(event=event_type):
                 ctx = self.ctx if scope is Scope.LAB else system_context(
                     now=self.ctx.now, scope=Scope.PLATFORM, event_key="platform_event"
                 )
@@ -178,6 +202,23 @@ class NotificationContractTests(SimpleTestCase):
                         "QUALIFICATION_GRANTED": "qualification:3:1:granted",
                     }.get(event_type, self.params["event_key"]),
                 ), [])
+
+    def test_account_binding_rejected_before_lookup(self):
+        key = "user:3:7:disabled"
+        params = dict(recipient_ids=[3], event_type="ACCOUNT_DISABLED", target_type="USER",
+                      ctx=system_context(now=self.ctx.now, scope=Scope.PLATFORM, event_key=key),
+                      event_key=key)
+        for change in (
+            {"recipient_ids": [4]}, {"recipient_ids": [3, 4]}, {"ctx": self.ctx},
+            {"target_id": 4}, {"target_type": "LAB"}, {"data": {"reason": "private"}},
+            {"event_key": "user:3:8:disabled"},
+        ):
+            with self.subTest(change=change), self.assertRaises(NotificationContractError):
+                self.call_without_database(**(params | change))
+        for bad in ("user:3:7:restored", "user:3:0:disabled", "user:3:9223372036854775808:disabled",
+                    "account:3:7:disabled", "user:4:7:disabled"):
+            with self.subTest(key=bad), self.assertRaises(NotificationContractError):
+                self.call_without_database(**(params | dict(event_key=bad, ctx=replace(params["ctx"], event_key=bad))))
 
     def test_fault_cancellation_names_confirmed_fault_as_the_reason(self):
         self.assertEqual(

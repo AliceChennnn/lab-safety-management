@@ -1,8 +1,15 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-15。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-16。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
+
+## 2026-12-16 M3.A03 账号通知（A，子项 TESTED）
+
+- `feature/account-notice`，UC-02/21、BR-AUTH-08/09/11、BR-NOTICE-11/24/26/27、SEC-REQ-04/06/15/21/24。按 B01 `40376fc` 补齐首次投递的成功审计、动作、精确快照及状态绑定，解除 12-15 的契约阻塞。接口见 §6。
+- 离线 `python -B manage.py test notice.tests notice.test_page_urls workflows.test_notice` 43/43 通过，`python -B manage.py check` 通过。DiscoverRunner 发现 `notice.test_account_notifications_mysql` 5 项。测试直接写入 AuditLog，调用 NOTICE 验证两类账号各两轮投递、历史、错误快照、接收人及回滚。
+- 据成员反馈，真实 MySQL 定向验收（`notice.test_account_notifications_mysql`、`notice.test_notifications_mysql`）27/27 通过，耗时 10.109 秒，测试库正常销毁。B01 工作流联调及全量测试仍待执行。
+- P2 修复后，账号通知在空批次返回前校验接收人和上下文键。修复前复现 4 个失败子例，修复后 `python -B manage.py test notice.tests` 19/19 通过，覆盖两个账号事件拒绝空批次及其他 35 个事件保持原行为。上述 10.109 秒为修复前结果。据成员反馈，整改后同范围真实 MySQL 定向复验 27/27 通过，耗时 9.835 秒。
 
 ## 2026-12-15 M2.P07 对接 C07/C08/C09 的通知绑定（A，TESTED，分阶段验收）
 
@@ -1364,4 +1371,18 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - `python manage.py check`、`python manage.py test notice.tests notice.test_page_urls`（30 项）、`git diff --check` 通过。无数据库检查使用临时占位环境。
 - 据成员反馈，评审前 MySQL 定向验收 46/46 通过，耗时 40.348 秒。
 - 据成员反馈，整改后 MySQL 定向复验 7/7 通过，耗时 3.639 秒。R01/R02 已关闭，增量复核 APPROVE。撤销仅保留同语义历史重放。本人退出的两类失效通知校验启用的 BUSINESS 操作者，移除与解散保留禁用当事人接收能力。
-- 定向测试构造成功审计记录，B03 实际写入与调用方事务联调待共同基线。已核对远程 B03 `48721dad`，补齐解散时原成员和负责人两类失效通知及定向测试。`QUALIFICATION_REVOKED` 审计契约待 B 交付后联调。尚未合并。
+- #47 同步已合入主线的 #45、#46 后，离线检查 38/38 通过。据成员反馈，账号及 QUAL 通知 MySQL 定向复验 54/54 通过，耗时 40.230 秒，冲突解决增量复核 APPROVE。
+- 定向测试构造成功审计记录，B03 实际写入与调用方事务联调仍待验。已核对远程 B03 `48721dad`，补齐解散时原成员和负责人两类失效通知及定向测试。`QUALIFICATION_REVOKED` 审计契约待 B 交付后联调。尚未合并。
+
+### M3.B03 成员关系资格失效首批（IN_PROGRESS）
+
+- 基于 main `73ec421ec4892d0628463faa4c83818455eecfb6`，开发分支 `feature/qualification-membership-invalidation`；测试时为本地未提交增量，不包含 B01/B04。新增成员退出/移除的受限资格失效和 SYSTEM 自然到期预处理，返回实际变化 ID，配套三项仅成功的审计白名单；触发方负责真实对象绑定、审计及通知。
+- 独立 MySQL 8.0.46/InnoDB 运行 `qualification.test_membership_lifecycle_mysql qualification.test_services_mysql audit.test_qualification_contract`，27/27 通过、4.405 秒、0 跳过；测试库及临时实例已销毁，未连接开发库。执行方式 `.venv/Scripts/python.exe -B ../run_qual_membership_mysql.py`，脚本使用随机端口及一次性测试库。Django 系统检查随测试通过；未运行 M2 全量或 P09。
+- 实验室解散时成员终止原因待 A 确认，因此本批尚不支持解散入口和管理员对应审计，不宣称解散验收。QUAL 通知目标绑定、申请失效通知、A01 事务联调与 C 的预约/使用协同待确认；现有结果通知模板不代表真实绑定已验收。账号禁用和负责人降职不触发资格失效。
+- A 已确认 EQUIP 失权处理范围：免职为指定负责人和实验室，退出/移除按结束的具体成员关系，解散为指定实验室；均返回实际变化 ID，由触发方组合审计及必要通知。现有接口只返回数量，兼容扩展及调用方联调待后续独立批。
+
+### M3.B03 实验室解散资格失效增量（IN_PROGRESS）
+
+- A 已确认解散成员结束原因 `LAB_DISSOLVED` 及四类 QUAL NOTICE 事件、实际接收人和稳定键；本批扩展成员失效入口及 AUDIT 支持真实平台管理员、同一锁后时间归档的实验室，以及 MEMBER / LEADER 两种实际成员。历史上方“解散未支持”是前一提交的状态。
+- 独立 MySQL 8.0.46/InnoDB 执行 `qualification.test_membership_lifecycle_mysql qualification.test_services_mysql audit.test_qualification_contract`，30/30 通过，5.657 秒，0 跳过；测试库及实例已清理，未连接开发库。Django 系统检查通过。前次 27/27 为上一提交历史证据，两轮不累加。
+- NOTICE 事件及对象绑定仍由 A 交付，本批仅记录已确认契约。A01 真实 workflow 集成及主动撤销、重授、预约和使用联动仍待后续；不运行 M2 全量或 P09。
