@@ -46,15 +46,25 @@ def invalidate_ended_membership_qualifications(*, ctx: OperationContext, members
     if not isinstance(ctx, OperationContext) or type(membership_id) is not int or not 0 < membership_id < 2**63:
         raise InvalidInput()
     with business_savepoint():
-        if ctx.scope is not Scope.LAB or ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER):
+        if ctx.scope is not Scope.LAB or ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER, ActorRole.PLATFORM_ADMIN):
             raise AccessDenied()
         member = LabMembership.objects.filter(
             pk=membership_id, lab_id=ctx.lab_id, status=LabMembership.Status.ENDED,
-            active_marker__isnull=True, ended_at=ctx.now, role=LabMembership.Role.MEMBER, lab__status="ACTIVE",
+            active_marker__isnull=True, ended_at=ctx.now,
         ).first()
         if member is None:
             raise AccessDenied()
-        if member.user_id == ctx.actor_id:
+        if ctx.actor_role is ActorRole.PLATFORM_ADMIN:
+            if (member.end_reason != "LAB_DISSOLVED"
+                    or member.role not in (LabMembership.Role.MEMBER, LabMembership.Role.LEADER)
+                    or member.lab.status != "ARCHIVED" or member.lab.archived_at != ctx.now
+                    or not User.objects.filter(pk=ctx.actor_id, is_active=True,
+                                               account_type=User.AccountType.ADMIN).exists()):
+                raise AccessDenied()
+            reason = "LAB_DISSOLVED"
+        elif member.role != LabMembership.Role.MEMBER or member.lab.status != "ACTIVE":
+            raise AccessDenied()
+        elif member.user_id == ctx.actor_id:
             if (ctx.actor_role is not ActorRole.MEMBER or member.end_reason != "LEFT"
                     or not User.objects.filter(pk=ctx.actor_id, is_active=True,
                                                account_type=User.AccountType.BUSINESS).exists()):

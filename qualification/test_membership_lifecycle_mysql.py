@@ -170,3 +170,87 @@ class MembershipLifecycleTests(BusinessMySQLTestCase):
                                      target_type=target, target_id=1, result=Result.SUCCESS,
                                      before_data={"status": before}, after_data=after)
         self.assertEqual(AuditLog.objects.count(), 3)
+
+    def test_lab_dissolution_covers_both_roles_due_and_other_lab(self):
+        admin = User.objects.create(username="dissolution-admin", account_type=User.AccountType.ADMIN)
+        ctx = replace(self.ctx, actor_id=admin.pk, actor_role=ActorRole.PLATFORM_ADMIN)
+        leader_member = LabMembership.objects.get(user=self.leader, lab=self.lab)
+        due = self.grant(self.member, self.category("due"), expires=self.now)
+        active = self.grant(self.member, self.category("active"))
+        leader_grant = self.grant(leader_member, self.category("leader"))
+        request = self.request(leader_member, self.category("request"))
+        old = self.grant(self.member, self.category("old"), status="REVOKED")
+        other_lab = Lab.objects.create(name="other", created_by=self.leader)
+        other_member = LabMembership.objects.create(user=self.user, lab=other_lab)
+        other = self.grant(other_member, self.category("other", other_lab))
+        with business_transaction():
+            lock_users(user_ids=[admin.pk, self.user.pk, self.leader.pk])
+            self.lab.status = "ARCHIVED"
+            self.lab.archived_at = self.now
+            self.lab.save(update_fields=["status", "archived_at"])
+            for member in (self.member, leader_member):
+                member.status, member.active_marker = "ENDED", None
+                member.ended_at, member.end_reason = self.now, "LAB_DISSOLVED"
+                member.save(update_fields=["status", "active_marker", "ended_at", "end_reason"])
+            first = invalidate_ended_membership_qualifications(ctx=ctx, membership_id=self.member.pk)
+            second = invalidate_ended_membership_qualifications(ctx=ctx, membership_id=leader_member.pk)
+            self.assertEqual((first.expired_ids, first.invalidated_ids), (frozenset({due.pk}), frozenset({active.pk})))
+            self.assertEqual((second.invalidated_ids, second.request_ids),
+                             (frozenset({leader_grant.pk}), frozenset({request.pk})))
+            again = invalidate_ended_membership_qualifications(ctx=ctx, membership_id=self.member.pk)
+            self.assertEqual((again.expired_ids, again.invalidated_ids, again.request_ids),
+                             (frozenset(), frozenset(), frozenset()))
+        for row in (due, active, leader_grant, request, old, other):
+            row.refresh_from_db()
+        self.assertEqual((due.status, active.status, active.invalidated_reason, leader_grant.invalidated_reason),
+                         ("EXPIRED", "INVALIDATED", "LAB_DISSOLVED", "LAB_DISSOLVED"))
+        self.assertEqual((request.status, old.status, other.status), ("INVALIDATED", "REVOKED", "ACTIVE"))
+
+    def test_lab_dissolution_rejects_forged_facts_and_rolls_back(self):
+        admin = User.objects.create(username="archive-admin", account_type=User.AccountType.ADMIN)
+        ctx = replace(self.ctx, actor_id=admin.pk, actor_role=ActorRole.PLATFORM_ADMIN)
+        row = self.grant(self.member, self.category("active"))
+        with self.assertRaises(RuntimeError):
+            with business_transaction():
+                lock_users(user_ids=[admin.pk, self.user.pk])
+                self.end("LAB_DISSOLVED")
+                with self.assertRaises(AccessDenied):
+                    invalidate_ended_membership_qualifications(ctx=ctx, membership_id=self.member.pk)
+                self.lab.status, self.lab.archived_at = "ARCHIVED", self.now
+                self.lab.save(update_fields=["status", "archived_at"])
+                for invalid in (replace(ctx, now=self.now + timedelta(seconds=1)),
+                                replace(ctx, lab_id=self.lab.pk + 1000),
+                                replace(ctx, actor_id=self.leader.pk)):
+                    with self.assertRaises(AccessDenied):
+                        invalidate_ended_membership_qualifications(ctx=invalid, membership_id=self.member.pk)
+                self.member.end_reason = "LEFT"
+                self.member.save(update_fields=["end_reason"])
+                with self.assertRaises(AccessDenied):
+                    invalidate_ended_membership_qualifications(ctx=ctx, membership_id=self.member.pk)
+                self.member.end_reason = "LAB_DISSOLVED"
+                self.member.save(update_fields=["end_reason"])
+                self.assertEqual(invalidate_ended_membership_qualifications(ctx=ctx, membership_id=self.member.pk).invalidated_ids,
+                                 frozenset({row.pk}))
+                raise RuntimeError("rollback")
+        row.refresh_from_db()
+        self.lab.refresh_from_db()
+        self.member.refresh_from_db()
+        self.assertEqual((row.status, self.lab.status, self.member.status), ("ACTIVE", "ACTIVE", "ACTIVE"))
+
+    def test_lab_dissolution_audit_role_reason_and_fields(self):
+        admin = User.objects.create(username="audit-admin", account_type=User.AccountType.ADMIN)
+        ctx = replace(self.ctx, actor_id=admin.pk, actor_role=ActorRole.PLATFORM_ADMIN)
+        after = {"status": "INVALIDATED", "invalidated_reason": "LAB_DISSOLVED"}
+        with business_transaction():
+            for action, target, before in (
+                (Action.QUALIFICATION_INVALIDATED, "QUALIFICATION", "ACTIVE"),
+                (Action.QUALIFICATION_REQUEST_INVALIDATED, "QUALIFICATION_REQUEST", "PENDING"),
+            ):
+                record_event(ctx=ctx, action=action, target_type=target, target_id=1, result=Result.SUCCESS,
+                             before_data={"status": before}, after_data=after)
+                for invalid_ctx, invalid_after in ((replace(ctx, actor_id=self.leader.pk, actor_role=ActorRole.LEADER), after),
+                                                   (ctx, {**after, "invalidated_reason": "MEMBER_REMOVED"}),
+                                                   (ctx, {**after, "training_evidence": "private"})):
+                    with self.assertRaises(ValueError):
+                        record_event(ctx=invalid_ctx, action=action, target_type=target, target_id=1,
+                                     result=Result.SUCCESS, before_data={"status": before}, after_data=invalid_after)
