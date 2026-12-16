@@ -600,9 +600,9 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 
 查询 selector 位于 `audit.selectors`，页面入口位于 `audit.views`：
 
-- `normalize_filters(*, occurred_from, occurred_to, action, actor, result, lab=None) -> dict`：校验时间、事件、结果、操作者和平台实验室筛选；非法输入抛 `InvalidInput`。
-- `list_platform_audit_logs(filters)`：仅用于已由 `protected_page(platform=True)` 验证的 PLATFORM_ADMIN，可查 PLATFORM 与全部 LAB 日志，支持可选 `lab_id`。
-- `list_lab_audit_logs(*, lab_id, filters)`：调用前必须由 `require_lab_leader` 验证当前有效 LEADER 关系；查询固定 `scope=LAB, lab_id=<当前实验室>`，并排除 `AUDIT_QUERIED` 访问事件。负责人不能通过传入 `lab` 参数切换范围，也不能查看平台登录、账号管理或审计访问记录。
+- `normalize_filters(*, occurred_from, occurred_to, action, actor, result, lab=None) -> dict`：校验时间、事件、结果、操作者和平台实验室筛选；非法输入抛 `InvalidInput`。`actor`/`lab` 的数字 ID 只接受 ASCII 十进制正整数且不超过 BIGINT 上界，Unicode 数字、符号、小数、零、负数、超长或溢出值统一抛 `InvalidInput`（页面 400）；`actor` 的非数字文本仍按账号名模糊查询。
+- `list_platform_audit_logs(filters, *, cursor=None) -> (rows, next_cursor)`：仅用于已由 `protected_page(platform=True)` 验证的 PLATFORM_ADMIN，可查 PLATFORM 与全部 LAB 日志，支持可选 `lab_id`。
+- `list_lab_audit_logs(*, lab_id, filters, cursor=None) -> (rows, next_cursor)`：调用前必须由 `require_lab_leader` 验证当前有效 LEADER 关系；查询固定 `scope=LAB, lab_id=<当前实验室>`，并排除 `AUDIT_QUERIED` 访问事件。负责人不能通过传入 `lab` 参数或复用其他范围游标切换范围，也不能查看平台登录、账号管理或审计访问记录。
 
 页面路由与 `docs/page-navigation.md` 保持一致：`/platform/audit/`（`audit:platform_list`）和 `/labs/<lab_id>/audit/`（`audit:lab_list`）。分页固定 20 条，按 `-occurred_at, -pk` 倒序；输出字段仅含时间、操作者 ID/账号名/角色、范围、实验室、动作、目标、结果、原因码、来源 IP 和状态快照，不投影 `detail`、`event_id`、`request_id` 或 Session 信息。应用不提供编辑、删除、导出或清理入口；课程项目期间不主动删除审计数据。
 
@@ -613,9 +613,11 @@ B 的 `record_denial(*, ctx: DeniedAuditContext, action, result, reason_code, ta
 | PLATFORM_ADMIN | PLATFORM / None | 无 | `{"returned_count": <本页条数>}` |
 | 当前实验室 LEADER | LAB / 已验证 lab_id | 无 | `{"returned_count": <本页条数>}` |
 
-该动作只接受 SUCCESS、无 `reason_code`、无目标、`before_data=None`，且 `after_data` 只能包含 0～100 的整数 `returned_count`。它是查询后的审计追加，不调用 selector，因此不会递归产生查询结果；前台 GET 审计写入失败时 GET 事务回滚并按服务不可用处理，不返回未留痕的查询页，HEAD/非前台 GET 的独立审计事务失败同样进入统一错误响应。非法筛选、普通成员和跨实验室访问不写 `AUDIT_QUERIED`，仍由统一页面保护逻辑记录相应拒绝审计。
+该动作只接受 SUCCESS、无 `reason_code`、无目标、`before_data=None`，且 `after_data` 只能包含 0～100 的整数 `returned_count`。它是查询后的审计追加，不调用 selector，因此不会递归产生查询结果；前台 GET 审计写入失败时 GET 事务回滚并按服务不可用处理，不返回未留痕的查询页，HEAD/非前台 GET 的独立审计事务失败同样进入统一错误响应。非法筛选、普通成员和跨实验室访问不写 `AUDIT_QUERIED`。
 
-平台查询包含 `AUDIT_QUERIED` 行。为避免连续翻页时本页访问事件成为下一页最新记录而造成 offset 偏移、重复或遗漏，页面在首次查询时生成服务端 `as_of` 时间快照（锁后/请求开始时间，并截断未来的 `occurred_to`），分页链接保留该参数；当前请求新写入的访问事件晚于快照，不进入本次结果，后续页沿用同一快照。用户重新提交筛选表单时不继承旧 `as_of`，按新查询重新生成快照。负责人查询固定排除 `AUDIT_QUERIED`，同一快照机制只用于避免其他并发新增日志造成翻页漂移。
+审计查询分页使用基于 `(occurred_at, pk)` 的签名游标（`cursor` 参数），不依赖 `as_of` 或页码 OFFSET。游标绑定当前规范化筛选、平台/实验室范围及服务器密钥签名；伪造、篡改、跨筛选或跨范围复用游标统一返回 400 且不写 `AUDIT_QUERIED`。每页读取当前已提交记录中严格位于游标之后的下一批 20 条，并返回下一页游标；同一 `occurred_at` 由 `pk` 全序决定先后。一致性边界：已读取的既有记录不会因翻页期间新增日志而产生重复或偏移；首次查询后新提交且排序位于游标之前（较新时间或同时间更大主键）的日志不会出现在本次后续页，延迟提交且排序位于游标之后（更早时间）的日志会在后续页按其全序位置出现一次。当前请求写入的 `AUDIT_QUERIED` 时间/主键位于游标之前，不扰动后续页，平台查询本身不递归展示本次访问事件；负责人查询固定排除 `AUDIT_QUERIED`。页面不提供跨请求数据库快照事务，用户重新提交筛选表单时从最新第一页开始。
+
+跨实验室、无有效成员关系等未授权实验室审计查询保持 404，并由审计查询入口（`not_found_denial=True`）使用已验证账号写入一次 `AUTH_PROTECTED_ACCESS` / `DENIED`，`reason_code=PERMISSION_DENIED`、`scope=PLATFORM`、`lab_id=None`、无目标对象，独立于已回滚页面事务写入；普通成员仍为 403 且只记录一次边界拒绝，合法的平台管理员和当前负责人查询不受影响，匿名认证拒绝保持原行为。该局部开关不改变其他业务页面的 `ResourceNotFound` 语义。
 
 ### ORG 创建与加入审计（B04/P04）
 

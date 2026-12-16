@@ -85,5 +85,15 @@
 </table>
 </div>
 
-{% include "components/pagination.html" %}
+{% if has_next or has_cursor %}
+<nav class="pagination" aria-label="分页">
+    {% if has_cursor %}
+        <a class="button button--secondary" href="{{ request.path }}{% if first_page_query %}?{{ first_page_query }}{% endif %}">回到最新</a>
+    {% endif %}
+    <span class="pagination__current">本页 {{ page_obj|length }} 条{% if not has_next %}，已到末页{% endif %}</span>
+    {% if has_next %}
+        <a class="button button--secondary" href="{% querystring cursor=next_cursor %}" rel="next">下一页</a>
+    {% endif %}
+</nav>
+{% endif %}
 {% endblock %}

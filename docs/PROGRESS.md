@@ -1455,6 +1455,14 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - 本批将 `origin/main=be04823` 合入 `feature/audit-query`：`audit/services.py` 同时保留 `_QUERY_ACTIONS` 的字段校验与 `ANNOUNCEMENT_ACTIONS` 分发，公告重放及 QUAL 生命周期等分发来自 main 未改；`docs/PLAN.md` 合并 #49 已合入状态、C02 `#50` 进展与 B04 最新 PR 状态；未改动查询实现、权限隔离、字段投影、分页或原 P2/P3 整改。
 - 仅针对受冲突整合影响的公共审计与查询入口做定向复验（见本轮命令与结果）；未重跑 #49/#50 或其他模块已通过测试，90 天保留策略仍留待 M4。
 
+### 2026-12-16 C 评审 P2-01/P2-02/P3-01 整改
+
+- P2-01 根因：`require_lab_leader` 对跨实验室或无有效成员关系抛 `ResourceNotFound`，`protected_page` 直接返回 404 而未写拒绝审计。整改仅在实验室审计查询入口启用 `not_found_denial=True`：404 语义不变，已回滚读事务后以已验证账号 ID、`BUSINESS_USER` 写一次 `AUTH_PROTECTED_ACCESS` / `DENIED`，`PERMISSION_DENIED`、`scope=PLATFORM`、`lab_id=None`、无目标、无快照；其他页面 `ResourceNotFound` 行为未改。
+- P2-02 根因：`as_of` 只截止 `occurred_at`，无法解决首次查询后延迟提交的历史时间日志进入 OFFSET 分页。改按 `(occurred_at, pk)` 倒序的签名游标分页：游标绑定规范化筛选、平台/实验室范围并校验签名，伪造、篡改、跨筛选或跨范围复用返回 400；一页取游标后的 20 条并给出下一页，相同时间戳由 pk 全序稳定排序。一致性边界：既有记录不重复、不偏移；新提交且排序在游标之前的日志不进入后续页，延迟提交且排序在游标之后的日志按全序在后续页出现一次；本次 `AUDIT_QUERIED` 位于游标之前不扰动后续页。不提供跨请求数据库快照。
+- P3-01 根因：`str.isdigit()` 接受 Unicode 数字（如全角数字、上标）并对超长数字转换失败导致 400/500 不一致。改为仅接受 ASCII 十进制正整数、长度与 BIGINT 边界校验；`actor` 仅对数字/带符号数字意图报 400，普通用户名继续模糊查询。
+- 修改：`audit/selectors.py`、`audit/views.py`、`audit/templates/audit/list.html`、`common/page_responses.py`、`audit/test_query_pages_mysql.py`，同步 `docs/interfaces.md`、`docs/PLAN.md` 与本文件。
+- 一次性独立 MySQL 8.0.46/InnoDB 仅运行 `audit.test_query_pages_mysql`：**9/9 通过，26.495 秒，0 失败/错误/跳过**；含真实第二数据库连接的延迟提交事务、同时间戳 25 条分页、游标篡改/跨范围拒绝、拒绝审计单次落库、非法数字 400 与字段投影。Django check、`git diff --check` 通过；未重复历史 64 项审计全量、公告业务、QUAL 全量、M2 全量或 P09。
+
 ### 2026-12-16 M3.A03 QUAL 被动变化通知（A）
 
 - 分支 `feature/qualification-lifecycle-notice`，基于 `73ec421`。UC-12/21、BR-QUAL-14、BR-NOTICE-11/21/22/24、SEC-REQ-15/21/24。通知子能力 REVIEWED，四类绑定见 interfaces §6。未改账号通知、迁移或触发流程。
