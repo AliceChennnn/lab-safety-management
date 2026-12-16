@@ -579,6 +579,18 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 
 开始入口先重验当前会话、成员、本人预约与设备范围，处理相关到期事实，再根据是否发现故障分支：发现故障按 report_fault 的独立授权条件处理；正常开始才校验 APPROVED、窗口、资格、请假、健康、开放、实际占用。普通报告入口无需预约。归档或无权目标拒绝报告；报告成功或已有开放事件均不创建使用记录，不得作为一般开始失败抛异常导致报告回滚。重复报告不新增成功上报通知。结束发现新故障时先按报告和实际停止事实协调，确认结束后仍不得自动恢复预约开放。
 
+### EQUIP 故障相关受限状态与归档接口（M3.B02，待评审）
+
+`equipment.services` 新增五个受限写入口，均不提供任意状态写入，也不修改 `FaultReport`、`FaultBookingRecovery`、预约、`UsageRecord` 或 `ActiveUsage`。共同前置：调用方持公共写事务及必要锁并重验 Session/账号；`ctx` 为有效 `LAB` 范围且当前有效当地 `LEADER`；设备及类别同属 `ctx.lab_id`；`fault_id` 为该设备同实验室的真实故障记录，状态、确认/关闭操作者与时间字段及 `ActiveFault` 标记必须一致。C workflow 须在同一外层事务/保存点先持久化故障目标状态及关闭字段（确认后保留 `ActiveFault`，进入 `DISMISSED`/`RESOLVED`/`SCRAPPED` 时删除开放标记）再调用；服务内部只读锁定核验故障事实，不反调 workflow。跨实验室、缺失或越界对象抛 `ResourceNotFound`，错误角色/范围抛 `AccessDenied`，伪造事实、非法状态转换或门禁阻断抛 `StateConflict`，非法 ID/参数抛 `InvalidInput`。每个入口返回实际变化设备 ID；已处于目标状态的重复调用返回 `None`，不新增或恢复历史事实。
+
+- `confirm_equipment_fault(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `CONFIRMED` 且 `confirmed_by=ctx.actor_id`、`confirmed_at` 非空，存在绑定同一故障的 `ActiveFault`，无其他开放故障报告；仅 `SUSPECTED_FAULT → FAULTED`，保持 `booking_open=False`。
+- `dismiss_equipment_fault(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `DISMISSED` 且 `closed_by=ctx.actor_id`、`closed_at` 非空，无其他开放故障或开放标记；仅 `SUSPECTED_FAULT → AVAILABLE`，保持 `booking_open=False`，不自动恢复预约开放。
+- `complete_equipment_repair(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `RESOLVED` 且 `closed_by=ctx.actor_id`、`closed_at` 非空，无其他开放故障或开放标记；仅 `FAULTED → AVAILABLE`，保持 `booking_open=False`，不释放实际占用、不恢复终止的继续使用授权。
+- `reopen_equipment_booking(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `RESOLVED` 或 `DISMISSED`、存在真实关闭字段且为该设备最新故障，无任何未解决故障报告或开放标记；设备必须 `AVAILABLE` 且未归档，无 `ActiveUsage`；仅将 `booking_open` 从 `False` 改为 `True`。C workflow 仅在返回实际变化 ID 时创建恢复记录及合并/分步公告；本入口不恢复旧预约或已终止授权。
+- `archive_scrapped_equipment(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `SCRAPPED` 且 `closed_by=ctx.actor_id`、`closed_at` 非空，无其他开放故障或开放标记，无 `ActiveUsage`；仅 `FAULTED → ARCHIVED`，保持 `booking_open=False`。归档后不可恢复、开放或通过普通设备编辑绕过。
+
+职责与锁序：C 负责 FAULT workflow、故障状态及恢复记录、逐事件通知/公告编排；A 负责通知与系统公告；B 负责上述 EQUIP 受限服务及最终确认的 AUDIT 白名单。共同事务内按公共全局锁 → 用户/成员重验 → 实验室/设备/故障及开放标记核验 → 实际占用只读门禁执行；这些入口不追加 User 锁、不提交事务，业务失败随调用方保存点回滚。**AUDIT 待 A/C 确认（本批未注册 Action）**：建议确认 `FAULT_CONFIRMED`、`FAULT_DISMISSED`、`FAULT_RESOLVED`、`FAULT_SCRAPPED`（`LAB/LEADER`、目标 `FAULT_REPORT`、实际故障 ID、`SUCCESS`、空原因码、before/after 仅状态字段且排除备注/自由文本）由 FAULT workflow 写入；设备状态或预约开放是否需要另写 `EQUIPMENT_STATUS_CHANGED`/`EQUIPMENT_BOOKING_REOPENED`（`target_type=EQUIPMENT`、实际设备 ID、仅变更字段快照）待确认，未确认前不冻结、不注册，不阻塞上述受限服务交付。故障解散关闭 `FAULT_CLOSED`（`reason_code=LAB_DISSOLVED`）仍待 A/C 确认，本批不注册。
+
 ## 8 audit（B）
 
 `record_event(*, ctx, action, target_type, target_id, result, reason_code=None, before_data=None, after_data=None) -> AuditLog | None`。event_id 服务端生成，ctx 提供真实角色/时间/范围/IP/request_id；ctx 为已验证 OperationContext 或仅限未认证登录失败/拒绝的 AnonymousAuditContext。匿名上下文固定 actor=None、ANONYMOUS、PLATFORM、lab=None，不允许 SUCCESS 或业务写入；候选账号仅能作为受控 target，不作为 actor。每种 action 的 before/after/detail 允许列表，禁止密码、哈希、Session、Token、凭证、私人正文。读取范围按当前账号/成员授权。
