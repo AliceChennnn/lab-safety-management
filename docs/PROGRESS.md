@@ -1376,4 +1376,12 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 - A 已确认解散成员结束原因 `LAB_DISSOLVED` 及四类 QUAL NOTICE 事件、实际接收人和稳定键；本批扩展成员失效入口及 AUDIT 支持真实平台管理员、同一锁后时间归档的实验室，以及 MEMBER / LEADER 两种实际成员。历史上方“解散未支持”是前一提交的状态。
 - 独立 MySQL 8.0.46/InnoDB 执行 `qualification.test_membership_lifecycle_mysql qualification.test_services_mysql audit.test_qualification_contract`，30/30 通过，5.657 秒，0 跳过；测试库及实例已清理，未连接开发库。Django 系统检查通过。前次 27/27 为上一提交历史证据，两轮不累加。
-- NOTICE 事件及对象绑定仍由 A 交付，本批仅记录已确认契约。A01 真实 workflow 集成及主动撤销、重授、预约和使用联动仍待后续；不运行 M2 全量或 P09。
+- 上述两批已随 PR #46 合入 `0bbdcba`。NOTICE 事件及对象绑定由 PR #47 交付，待合入后与 A01 真实 workflow 联合验收；主动撤销、重授、预约和使用联动仍待后续；不运行 M2 全量或 P09。
+
+### M3.B02 成员、负责人及解散失权设备创建待办（IN_PROGRESS）
+
+- 初版基于 main `73ec421ec4892d0628463faa4c83818455eecfb6` 完成；#45、#46 合入后变基到 `0bbdcba`。成员退出/移除依据具体成员终止事实；负责人免职依据 A01 同事务先写入且绑定操作者、范围、成员、时间、request_id 和角色快照的真实 `LAB_LEADER_REMOVED` 成功审计；实验室解散依据同一外层事务内锁后 `ARCHIVED` 且 `archived_at=ctx.now` 的真实实验室事实。
+- 三个受限 lifecycle 入口均返回实际由 `PENDING` 转 `INVALIDATED` 的创建类申请 ID：`invalidate_ended_membership_requests`、`invalidate_demoted_leader_requests`、`invalidate_dissolved_lab_requests`。成员路径限制在实际成员关系区间和同一申请人内；解散路径处理该实验室全部待审创建申请，并隔离其他实验室、终态申请和重复调用。旧 `invalidate_creation_requests` 数量接口保持不变；B01 专用 `invalidate_disabled_user_creation_requests` 仍保留在 B01 分支，本批不合并 B01 workflow。
+- 变基后在最新 `0bbdcba` 上复跑同一独立 MySQL 8.0.46/InnoDB 命令和三个测试模块，49/49 通过，24.466 秒，0 失败、0 错误；测试库、随机端口实例和数据目录由脚本自动销毁。`audit/services.py` 相对最新 main 仅保留 EQUIPMENT_POLICY_INVALIDATED 的 MEMBER/PLATFORM_ADMIN 身份分支，未改写 #45/#46 的 NOTICE/QUAL 逻辑；未重复运行 QUAL 30 项、M2 全量或 P09。
+- 内部 lifecycle 服务不写审计或通知，A01 workflow 按返回 ID 逐条写 `EQUIPMENT_POLICY_INVALIDATED` 并发送既有设备申请失效通知；动作白名单支持实际 MEMBER、LEADER、PLATFORM_ADMIN 的 LAB 成功事件。A01 真实编排、NOTICE 失败回滚及 B01 合流仍待后续联合验收。
+- 解散设备入口与 LEAVE/QUAL 及 PR #47 的 NOTICE 绑定一致，只要求同事务归档和成员终止事实，不要求预先存在 `LAB_DISSOLVED` 审计行；`LAB_DISSOLVED` ORG 审计由 A01 按正式 ORG workflow 编排。若 A01 最终另行规定该审计必须先于各模块撤权写入，再补显式绑定校验和测试。

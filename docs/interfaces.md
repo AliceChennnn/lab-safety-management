@@ -283,6 +283,15 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 | `reject_creation_request(*, ctx, request_id, reason)` | 返回处理后的申请。REJECTED 要求非空驳回理由，不建目标。 |
 | `invalidate_creation_requests(*, lab_id, requester_user_id)` | 仅供受信任的撤权流程在权限变更后、同事务内逐实验室调用。重查已失权才失效该申请人的待审记录，返回更新行数。 |
 
+M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审）：
+
+- `equipment.lifecycle.invalidate_ended_membership_requests(*, ctx, membership_id) -> list[int]`：调用方持全局写锁、必要 User 锁及 Session 锁后重验，在同一事务完成成员终止后调用。LAB 下的本人 MEMBER 退出要求 `LEFT`；实际当地 LEADER 移除要求 `REMOVED`。重验实际成员范围、`ENDED`、`active_marker=None`、`ended_at=ctx.now`、目标原角色 MEMBER 及实验室 ACTIVE。
+- `equipment.lifecycle.invalidate_demoted_leader_requests(*, ctx, membership_id) -> list[int]`：A01 已确认在同事务先写真实 `LAB_LEADER_REMOVED` 成功审计后调用。服务核验启用的实际 PLATFORM_ADMIN、LAB、当前 ACTIVE/MEMBER 成员，以及审计操作者、角色、目标成员、实验室、时间、request_id 和角色快照。调用方确保该事实与审计由本次实际免职产生；仅检查记录字段不能单独证明跨事务来源。
+- `equipment.lifecycle.invalidate_dissolved_lab_requests(*, ctx, lab_id) -> list[int]`：A01 完成实际占用门禁及其他解散前置后，在同一外层业务事务内调用。仅接受启用 PLATFORM_ADMIN 的 LAB 上下文，`lab_id` 必须等于 `ctx.lab_id`，并锁内核验实验室为 `ARCHIVED` 且 `archived_at == ctx.now`。本入口不检查或要求预先存在 `LAB_DISSOLVED` 审计行；与已合并的 LEAVE/QUAL 解散入口一致，归档事实和锁后时间是服务内触发条件，`LAB_DISSOLVED` 成功审计仍由 A01 workflow 按正式 ORG 契约编排。若 A 确认设备入口必须改为“先写 `LAB_DISSOLVED` 审计再调用”，需另行冻结审计顺序并补绑定校验。
+- 三个 `equipment.lifecycle` 入口均按主键升序返回本次实际由 `PENDING` 改为 `INVALIDATED` 的创建类申请 ID；重复调用、终态申请、其他实验室、其他申请人/成员关系区间外申请均不进入结果。成员退出/移除只处理该成员关系 `joined_at` 至本次锁后时刻内的申请；解散处理该实验室全部两类待审创建申请。权限恢复、负责人重新任命、成员重新加入或解散后的新成员关系均不复活旧申请。
+- 既有 `equipment.services.invalidate_creation_requests(*, lab_id, requester_user_id) -> int` 的签名和更新行数返回保持不变，供旧调用方兼容；新 workflow 应使用返回实际 ID 的受限 lifecycle 入口。B01 分支的 `equipment.services.invalidate_disabled_user_creation_requests(*, ctx, user_id) -> list[int]` 同样保持“跨实验室、仅已禁用 BUSINESS 账号、返回实际 ID”的专用契约；本批不合并 B01 workflow，也不把账号禁用放宽成通用权限入口。
+- 触发 workflow 按返回 ID 逐条写 `EQUIPMENT_POLICY_INVALIDATED`：本人退出为 MEMBER、负责人移除为实际 LEADER、负责人免职和实验室解散为 PLATFORM_ADMIN，均为 LAB 范围、真实申请目标，快照仅 `{"status":"PENDING"} → {"status":"INVALIDATED"}`，不附加客户端原因。通知沿用 `EQUIPMENT_POLICY_INVALIDATED`、`equipment_policy_request:{id}:2:invalidated`、真实申请人为接收人；业务、成功审计、必要通知位于同一业务保存点。内部 lifecycle 服务不写审计或通知。A01 真实 workflow 联调、B01 分支合流后的账号审计/通知仍待后续验证。
+
 - 新增理由非空，最多 500 字。要求资格时直接创建。免资格时仅正式且有效负责人均为一人且为本人可直接执行，其他场景仅写 PENDING。直接执行不造审批单，由 B07 携带理由、审批方式及安全属性写审计。
 - 待审记录保存明确字段白名单，新设备的类别 ID 在 proposed_changes.category_id，原类别策略版本在 expected_category_version。待审不占用编号。人工处理始终要求另一有效当地负责人，即便之后只剩一位负责人也不可自批。批准前重验字段及编号，重号抛 StateConflict，不自动驳回。
 - 审批发现申请人失权、类别不再属于本实验室、资格要求变化或策略版本不匹配时返回 INVALIDATED，无人工审批结果。调用方须按实际状态处理，不能当作批准或驳回成功，也不能通过抛错撤销失效。恢复权限不复活旧单。审批时的检查无法感知已经恢复的历史失权，撤权入口必须同步接入失效服务。

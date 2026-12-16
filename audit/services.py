@@ -203,6 +203,10 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in QUAL_ACTIONS:
         validate_qualification_fields(ctx, action, result, reason_code, target_id)
         allowed_target = qualification_target(action)
+    elif (action is Action.EQUIPMENT_POLICY_INVALIDATED and result == Result.SUCCESS
+          and isinstance(ctx, OperationContext) and ctx.scope is Scope.LAB
+          and ctx.actor_role in (ActorRole.MEMBER, ActorRole.PLATFORM_ADMIN) and reason_code in (None, "")):
+        allowed_target = "EQUIPMENT_POLICY_REQUEST"
     elif action in _EQUIP_TARGETS:
         allowed_target = _EQUIP_TARGETS[action]
         if result == Result.SUCCESS:
