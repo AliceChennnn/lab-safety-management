@@ -70,7 +70,7 @@ M3.B01 基础批已提供：
 
 A 已确认账号生命周期通知不延后：真实状态变化和成功审计写入后，在同一外层事务调用 NOTICE；禁用和恢复均通知实际目标账号本人，包含 ADMIN 与 BUSINESS。事件为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`scope=PLATFORM`、`lab_id=None`、`target_type="USER"`、`target_id=实际账号 ID`、`data={}`，不提供跳转目标。稳定键分别为 `user:{uid}:{audit_id}:disabled`、`user:{uid}:{audit_id}:restored`，其中 `audit_id` 是本次实际状态转换的成功审计主键。重复禁用/恢复在状态保护阶段拒绝，不产生新审计或通知；通知失败随业务事务回滚。NOTICE 事件模板、USER 目标绑定和 ADMIN/BUSINESS 接收人校验由 A 在 NOTICE 模块补齐；在该注册合入前，B 工作流保留真实 `notice.create_notification` 调用，B 侧 MySQL 用例在 NOTICE 服务边界使用 mock 校验参数，不把该 mock 声称为 NOTICE 真实联调通过。
 
-禁用 `BUSINESS` 账号时，本批在同一事务调用 `leave.lifecycle.cancel_disabled_user_pending`。`due_ids` 与 `changed_ids` 分开处理：自然到期/完成记录使用 SYSTEM 上下文和 `LEAVE_EXPIRED`/`LEAVE_COMPLETED` 审计，其中待审到期复用既有 `LEAVE_EXPIRED` 通知；实际因禁用取消的待审请假使用 `LEAVE_CANCELLED` 审计和 `LEAVE_CANCELLED_BY_DISABLE` 通知。已批准未到期请假保留，恢复账号不恢复已取消、到期或完成的旧请假。预约批量取消、设备待审策略失效和使用异常/占用仍以对应 owner 正式批量接口为准；接口未就绪前不得在账号 workflow 中直接改这些模块内部状态。
+禁用 `BUSINESS` 账号时，本批在同一事务调用 `leave.lifecycle.cancel_disabled_user_pending`。`due_ids` 与 `changed_ids` 分开处理：自然到期/完成记录使用 SYSTEM 上下文和 `LEAVE_EXPIRED`/`LEAVE_COMPLETED` 审计，其中待审到期复用既有 `LEAVE_EXPIRED` 通知；实际因禁用取消的待审请假使用 `LEAVE_CANCELLED` 审计和 `LEAVE_CANCELLED_BY_DISABLE` 通知。已批准未到期请假保留，恢复账号不恢复已取消、到期或完成的旧请假。设备创建类待审策略已接入下文受限接口；预约批量取消和使用异常/占用仍以对应 owner 正式批量接口为准，接口未就绪前不得在账号 workflow 中直接改这些模块内部状态。
 
 业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
 
@@ -295,10 +295,12 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 | `approve_creation_request(*, ctx, request_id)` | 返回处理后的申请。APPROVED 时 target_id 指向同一保存点内新建的目标。 |
 | `reject_creation_request(*, ctx, request_id, reason)` | 返回处理后的申请。REJECTED 要求非空驳回理由，不建目标。 |
 | `invalidate_creation_requests(*, lab_id, requester_user_id)` | 仅供受信任的撤权流程在权限变更后、同事务内逐实验室调用。重查已失权才失效该申请人的待审记录，返回更新行数。 |
+| `invalidate_disabled_user_creation_requests(*, ctx, user_id)` | B01 内部接口；公共写事务及操作者、目标 User 行锁内，Session 锁后重验并禁用 BUSINESS 账号后调用。校验 PLATFORM / PLATFORM_ADMIN、实际启用管理员及实际禁用目标，只将该用户跨实验室的创建类 PENDING 申请失效，按实验室和主键顺序返回实际变化 ID；重复调用返回空列表。调用方负责逐条成功审计和必要通知。 |
 
 - 新增理由非空，最多 500 字。要求资格时直接创建。免资格时仅正式且有效负责人均为一人且为本人可直接执行，其他场景仅写 PENDING。直接执行不造审批单，由 B07 携带理由、审批方式及安全属性写审计。
 - 待审记录保存明确字段白名单，新设备的类别 ID 在 proposed_changes.category_id，原类别策略版本在 expected_category_version。待审不占用编号。人工处理始终要求另一有效当地负责人，即便之后只剩一位负责人也不可自批。批准前重验字段及编号，重号抛 StateConflict，不自动驳回。
 - 审批发现申请人失权、类别不再属于本实验室、资格要求变化或策略版本不匹配时返回 INVALIDATED，无人工审批结果。调用方须按实际状态处理，不能当作批准或驳回成功，也不能通过抛错撤销失效。恢复权限不复活旧单。审批时的检查无法感知已经恢复的历史失权，撤权入口必须同步接入失效服务。
+- B01 账号禁用触发的 `EQUIPMENT_POLICY_INVALIDATED` 使用实际 `PLATFORM_ADMIN` 操作者、申请所属 LAB 和申请主键；快照为 `{"status":"PENDING"}` → `{"status":"INVALIDATED"}`。仅此 EQUIP 动作增加平台管理员角色，原当地负责人审批触发路径不变。失效通知沿用真实申请人、LAB 范围及 `equipment_policy_request:{id}:2:invalidated`，与账号状态、Session 版本及审计同事务；账号生命周期 NOTICE 仍待 A 的真实绑定联调。
 - B07 负责绑定实际对象、Session 重验、成功审计和必要通知的原子性，B08 接入页面。此批不开放存量设备或类别安全策略变更。
 
 ### QUAL 成员关系失效首批（M3.B03，待评审）

@@ -227,8 +227,9 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in _EQUIP_TARGETS:
         allowed_target = _EQUIP_TARGETS[action]
         if result == Result.SUCCESS:
+            allowed_roles = (ActorRole.LEADER, ActorRole.PLATFORM_ADMIN) if action is Action.EQUIPMENT_POLICY_INVALIDATED else (ActorRole.LEADER,)
             if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
-                    or ctx.actor_role is not ActorRole.LEADER or reason_code not in (None, "")):
+                    or ctx.actor_role not in allowed_roles or reason_code not in (None, "")):
                 raise ValueError("EQUIP requires an authorized local leader.")
         else:
             reasons = _BUSINESS_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS

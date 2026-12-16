@@ -33,6 +33,8 @@ from common.exceptions import (
     StateConflict,
 )
 from common.transactions import TransactionOutcome, business_transaction, lock_users
+from equipment.models import EquipmentPolicyRequest
+from equipment.services import invalidate_disabled_user_creation_requests
 from leave.lifecycle import cancel_disabled_user_pending
 from leave.models import LeaveRequest
 from notice import services as notice
@@ -168,6 +170,29 @@ def _leave_changes(*, platform_ctx, target, changes):
         leave_event(ctx, action, row, old_status)
 
 
+def _invalidate_equipment_requests(*, platform_ctx, target):
+    ids = invalidate_disabled_user_creation_requests(ctx=platform_ctx, user_id=target.pk)
+    rows = EquipmentPolicyRequest.objects.filter(pk__in=ids, requested_by_id=target.pk).order_by("lab_id", "pk")
+    for row in rows:
+        if row.status != EquipmentPolicyRequest.Status.INVALIDATED:
+            raise ServiceUnavailable()
+        key = f"equipment_policy_request:{row.pk}:2:invalidated"
+        ctx = replace(platform_ctx, scope=Scope.LAB, lab_id=row.lab_id, event_key=key)
+        log = audit.record_event(
+            ctx=ctx, action=Action.EQUIPMENT_POLICY_INVALIDATED,
+            target_type="EQUIPMENT_POLICY_REQUEST", target_id=row.pk, result=Result.SUCCESS,
+            before_data={"status": "PENDING"}, after_data={"status": "INVALIDATED"},
+        )
+        if log is None or not log.pk:
+            raise ServiceUnavailable()
+        deliveries = notice.create_notifications(
+            ctx=ctx, recipient_ids=[target.pk], event_type="EQUIPMENT_POLICY_INVALIDATED",
+            event_key=key, data={}, target_type="EQUIPMENT_POLICY_REQUEST", target_id=row.pk,
+        )
+        if len(deliveries) != 1 or deliveries[0].recipient_id != target.pk:
+            raise ServiceUnavailable()
+
+
 def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: bool, action: Action):
     if not isinstance(request_ctx, RequestContext):
         raise InvalidInput()
@@ -254,6 +279,7 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
             )
 
             if active is False and target.account_type == User.AccountType.BUSINESS:
+                _invalidate_equipment_requests(platform_ctx=operation_ctx, target=target)
                 changes = cancel_disabled_user_pending(ctx=operation_ctx, user_id=target.pk)
                 _leave_changes(
                     platform_ctx=operation_ctx,

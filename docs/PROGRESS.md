@@ -1405,3 +1405,11 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - A/NOTICE：事件名、接收人、PLATFORM/USER 目标和 `user:{uid}:{audit_id}:disabled|restored` 稳定键已由 A 确认，B 调用已预留；仍待 A 在 `notice.events` 注册 `ACCOUNT_DISABLED/ACCOUNT_RESTORED`，放开 ADMIN 与 BUSINESS 本人接收校验并完成真实对象绑定。A 合入前不宣称账号通知真实 MySQL 联调通过，也不推送/建 B01 PR。
 - QUAL：main 上没有“禁用即撤销资格”的规则；当前通过账号有效性、有效负责人查询和 Session/权限重验拒绝继续操作，资格是否保留或失效仍按 BR-QUAL 与 B03 后续契约处理。
 - B04 审计查询可从最新 main 另开独立分支：`AuditLog` 字段和 `scope/lab/occurred_at`、actor、action 索引已具备，但尚无查询 selector/view/url、筛选分页、字段输出白名单和“审计访问”动作；90 天保留在应用内只追加、不提供修改删除导出，归档/清理策略仍需按部署文档确认。
+
+### M3.B01 设备策略待办失效增量（IN_PROGRESS）
+
+- 基线 `40376fc3082dd80ad1977d4be508cb131344fc2d`；按用户后续授权，基础分支已推送。上文“NOTICE 合入前不推送”的说法为此前状态，保留历史，不再适用。
+- 增加禁用 BUSINESS 用户的跨实验室创建类待审申请受限失效入口，返回实际变化 ID；原单实验室接口及返回数量保持兼容。B01 对实际变化逐条写入平台管理员真实身份的 LAB 失效审计及既有设备通知，和账号状态、Session 版本、请假联动同事务；恢复不复活旧申请。
+- 上文 B/EQUIP 待办描述为增量前历史状态；本增量仅覆盖账号禁用导致的创建类申请失效。负责人免职和成员终止接入仍需 A 的触发 workflow 联调。
+- 测试时的未提交增量基于 `40376fc`，独立 MySQL 8.0.46/InnoDB 运行 `workflows.test_account_disable_mysql equipment.test_creation_mysql notice.test_equipment_notifications_mysql`，37/37 通过、48.466 秒、0 跳过；测试库创建和销毁、独立实例清理均确认，开发库未连接。EQUIP 通知使用真实服务，账号生命周期通知仍为 mock。增加角色反例的中间一轮因 SYSTEM 上下文误填 actor ID 发生 1 项测试构造错误，修正后重跑通过。Django 系统检查通过；未运行 M2 全量或 P09。
+- ACCOUNT NOTICE 真实审计绑定由 A 实现，账号通知仍为测试替身；C 的按账号预约取消、实际使用异常及跨模块锁序仍待确认。不得据此宣称 B01 或 M2.P09 全链路通过。

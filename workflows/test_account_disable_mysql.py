@@ -13,9 +13,12 @@ from accounts.permissions import require_authenticated
 from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog, Result
 from audit.services import Action
-from common.context import RequestContext
+from common.context import OperationContext, RequestContext
+from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, AuthRequired, StateConflict
 from common.transactions import business_transaction, lock_users
+from equipment.models import EquipmentPolicyRequest
+from equipment.services import invalidate_disabled_user_creation_requests
 from leave.models import LeaveRequest
 from notice.models import Notification
 from org.models import Lab, LabMembership
@@ -66,6 +69,116 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
 
     def context(self, user, session_key):
         return RequestContext(user.pk, session_key, uuid4().hex, "127.0.0.1")
+
+    def policy_request(self, lab, user, status="PENDING"):
+        return EquipmentPolicyRequest.objects.create(
+            lab=lab, requested_by=user, request_type=EquipmentPolicyRequest.Kind.CREATE_CATEGORY,
+            target_type=EquipmentPolicyRequest.Target.CATEGORY, proposed_changes={}, reason="test", status=status,
+        )
+
+    def test_disabled_user_policy_requests_across_labs_and_restoration(self):
+        labs = [Lab.objects.create(name=f"Policy lab {i}", created_by=self.member) for i in range(2)]
+        rows = [self.policy_request(lab, self.member) for lab in labs]
+        other_user = self.user("other-policy-applicant")
+        other = self.policy_request(labs[0], other_user)
+        terminal = self.policy_request(labs[0], self.member, status="INVALIDATED")
+        approved = EquipmentPolicyRequest.objects.create(
+            lab=labs[0], requested_by=self.member, request_type=EquipmentPolicyRequest.Kind.CREATE_CATEGORY,
+            target_type=EquipmentPolicyRequest.Target.CATEGORY, proposed_changes={}, reason="test", status="APPROVED",
+            reviewed_by=other_user, reviewed_at=timezone.now(), target_id=99,
+        )
+        rejected = EquipmentPolicyRequest.objects.create(
+            lab=labs[0], requested_by=self.member, request_type=EquipmentPolicyRequest.Kind.CREATE_CATEGORY,
+            target_type=EquipmentPolicyRequest.Target.CATEGORY, proposed_changes={}, reason="test", status="REJECTED",
+            reviewed_by=other_user, reviewed_at=timezone.now(), review_reason="rejected",
+        )
+        disable_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk)
+        for row in rows:
+            row.refresh_from_db()
+            self.assertEqual(row.status, "INVALIDATED")
+            self.assertTrue(AuditLog.objects.filter(
+                action=Action.EQUIPMENT_POLICY_INVALIDATED, target_id=row.pk, actor_id=self.admin.pk,
+                actor_role="PLATFORM_ADMIN", scope="LAB", lab_id=row.lab_id, result=Result.SUCCESS,
+                before_data={"status": "PENDING"}, after_data={"status": "INVALIDATED"},
+            ).exists())
+            self.assertTrue(Notification.objects.filter(
+                event_type="EQUIPMENT_POLICY_INVALIDATED", recipient_id=self.member.pk,
+                target_id=row.pk, lab_id=row.lab_id,
+                event_key=f"equipment_policy_request:{row.pk}:2:invalidated",
+            ).exists())
+        other.refresh_from_db()
+        self.assertEqual(other.status, "PENDING")
+        self.assertFalse(AuditLog.objects.filter(action=Action.EQUIPMENT_POLICY_INVALIDATED, target_id=terminal.pk).exists())
+        approved.refresh_from_db()
+        rejected.refresh_from_db()
+        self.assertEqual((approved.status, rejected.status), ("APPROVED", "REJECTED"))
+        self.assertFalse(AuditLog.objects.filter(action=Action.EQUIPMENT_POLICY_INVALIDATED,
+                                                 target_id__in=[approved.pk, rejected.pk]).exists())
+        restore_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk)
+        self.assertEqual(EquipmentPolicyRequest.objects.filter(pk__in=[row.pk for row in rows], status="INVALIDATED").count(), 2)
+
+    def test_policy_hook_rejects_forged_facts_and_returns_exact_ids_once(self):
+        lab = Lab.objects.create(name="Hook lab", created_by=self.member)
+        row = self.policy_request(lab, self.member)
+        ctx = OperationContext(self.admin.pk, ActorRole.PLATFORM_ADMIN, Scope.PLATFORM, None,
+                               timezone.now(), "test", "test", None)
+        with business_transaction():
+            lock_users(user_ids=[self.admin.pk, self.member.pk])
+            with self.assertRaises(AccessDenied):
+                invalidate_disabled_user_creation_requests(ctx=ctx, user_id=self.member.pk)
+            self.member.is_active = False
+            self.member.save(update_fields=["is_active"])
+            with self.assertRaises(AccessDenied):
+                invalidate_disabled_user_creation_requests(
+                    ctx=OperationContext(self.member.pk, ActorRole.PLATFORM_ADMIN, Scope.PLATFORM, None,
+                                         ctx.now, "test", "test", None), user_id=self.member.pk)
+            self.assertEqual(invalidate_disabled_user_creation_requests(ctx=ctx, user_id=self.member.pk), [row.pk])
+            self.assertEqual(invalidate_disabled_user_creation_requests(ctx=ctx, user_id=self.member.pk), [])
+
+    def test_policy_audit_admin_exception_does_not_expand_other_actions_or_roles(self):
+        from audit import services as audit_services
+
+        lab = Lab.objects.create(name="Audit lab", created_by=self.member)
+        row = self.policy_request(lab, self.member)
+        with business_transaction():
+            for role, action in ((ActorRole.SYSTEM, Action.EQUIPMENT_POLICY_INVALIDATED),
+                                 (ActorRole.MEMBER, Action.EQUIPMENT_POLICY_INVALIDATED),
+                                 (ActorRole.PLATFORM_ADMIN, Action.EQUIPMENT_POLICY_REJECTED)):
+                actor_id = None if role is ActorRole.SYSTEM else self.admin.pk
+                ctx = OperationContext(actor_id, role, Scope.LAB, lab.pk, timezone.now(), "audit", "audit", None)
+                with self.assertRaises(ValueError):
+                    audit_services.record_event(
+                        ctx=ctx, action=action, target_type="EQUIPMENT_POLICY_REQUEST", target_id=row.pk,
+                        result=Result.SUCCESS, before_data={"status": "PENDING"},
+                        after_data={"status": "INVALIDATED" if action is Action.EQUIPMENT_POLICY_INVALIDATED else "REJECTED"},
+                    )
+
+    def test_policy_notice_and_audit_failure_roll_back_disable(self):
+        from audit import services as audit_services
+        from notice import services as notice_services
+
+        lab = Lab.objects.create(name="Rollback lab", created_by=self.member)
+        row = self.policy_request(lab, self.member)
+        real_audit, real_notice = audit_services.record_event, notice_services.create_notifications
+        def fail_audit(**kwargs):
+            if kwargs.get("action") is Action.EQUIPMENT_POLICY_INVALIDATED:
+                raise DatabaseError("injected policy audit failure")
+            return real_audit(**kwargs)
+        def fail_notice(**kwargs):
+            if kwargs.get("event_type") == "EQUIPMENT_POLICY_INVALIDATED":
+                raise DatabaseError("injected policy notice failure")
+            return real_notice(**kwargs)
+        for name, failure in (("audit.record_event", fail_audit), ("notice.create_notifications", fail_notice)):
+            with patch(f"workflows.accounts.{name}", side_effect=failure):
+                with self.assertRaises(DatabaseError):
+                    disable_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk)
+            self.member.refresh_from_db()
+            row.refresh_from_db()
+            self.assertTrue(self.member.is_active)
+            self.assertEqual(self.member.session_version, 1)
+            self.assertEqual(row.status, "PENDING")
+            self.assertFalse(AuditLog.objects.filter(action=Action.EQUIPMENT_POLICY_INVALIDATED, result=Result.SUCCESS).exists())
+            self.assertFalse(Notification.objects.filter(event_type="EQUIPMENT_POLICY_INVALIDATED").exists())
 
     def test_disable_revokes_old_session_and_restore_does_not_revive_it(self):
         old_key = self.login(self.member)
