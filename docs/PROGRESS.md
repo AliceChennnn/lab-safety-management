@@ -1129,6 +1129,12 @@ python manage.py test --noinput --verbosity 2 \
 python manage.py test --noinput --verbosity 2 workflows.test_c_independent_audit_contract_mysql
 ```
 
+### M2.P09 通知目标与真实业务完整链（C，验收进行中）
+
+- PR #36 已在 `52414ea24cf423d12940c4a2e8eaf281b3cd91ea` 合入。RES、USAGE、FAULT 通知目标复用真实详情页范围；旧成员关系、降权、已归档或当前对象范围不匹配时只显示本人消息。
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB，链接及直接影响页面 **6/6** 通过，0 跳过（0.575 秒）。`tests.test_m2_integration_mysql` 通过 **1/1**，0 跳过（0.328 秒）。完整链通过真实 CSRF 页面执行注册、登录、创建及加入实验室、添加类别与设备、申请并批准资格、人工预约、开始和确认结束、独立故障首报、审计及通知跳转。测试中只推进业务时钟以进入预约窗口。
+- Django check、迁移一致性、空库迁移 **32/32** 通过，临时 MySQL 实例和测试库已清理。其他平台及最终人工评审待在集成提交上归档。
+
 ### M2.C13 PR #36 共同基线收口（C，TESTED）
 
 2026-12-16，PR #36 同步 `main` `95433cc`，包含 #41 的独立审计契约及 #42～#54 已合入增量。合并解决 `common/page_responses.py`、`config/urls.py` 和 `docs/interfaces.md` 三处冲突。保留 RES 冲突 409、故障查询提示、AUDIT 404 拒绝留痕，以及 RES、USAGE、FAULT、LEAVE、AUDIT 路由。
