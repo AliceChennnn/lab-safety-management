@@ -710,6 +710,22 @@ C07/C09 人工动作在业务保存点回滚后，可由 C workflow 外层调用
 
 C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审计增量及 A 的 NOTICE 绑定进入共同基线后由 C 集中执行，本批审计测试不宣称 C13 通过。
 
+### 公告审计契约（M3.A03/B 审计子批）
+
+公告写入口尚未开放；A 的公告 workflow 后续必须在公告状态、版本和必要通知的同一业务保存点调用 `audit.services.record_event()`。审计目标统一为 `target_type="ANNOUNCEMENT"`、`target_id=公告主键`，`result=SUCCESS`，`reason_code=None`，`detail=""`。
+
+| action | 允许 ctx | `before_data` | `after_data` |
+|---|---|---|---|
+| `ANNOUNCEMENT_PUBLISHED` | `PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None` | `None` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":1}` |
+| `ANNOUNCEMENT_EDITED` | 当地有效 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n+1}` |
+| `ANNOUNCEMENT_WITHDRAWN` | 当地有效 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"WITHDRAWN","revision_no":n}` |
+| `SYSTEM_ANNOUNCEMENT_CREATED` | `SYSTEM` / `LAB` / 实际 `lab_id` / `actor_id=None` | `None` | `{"source":"SYSTEM","status":"PUBLISHED","revision_no":1}` |
+
+- 前后快照均为白名单对象，只允许 `source`、`status`、`revision_no`；禁止 `title`、`content`、`body`、修改/撤回原因、`event_key` 或其他自由文本与扩展字段。
+- `revision_no` 必须是非布尔正整数；首次发布/系统创建固定为 1，编辑必须严格递增 1，撤回保持当前版本号。
+- `SYSTEM_ANNOUNCEMENT_CREATED` 在调用方已持有公告事件幂等门控的前提下，同一业务保存点重放会返回该公告已有的成功审计，不重复插入。跨请求并发仍由公告 `event_key` 唯一约束、父行锁或 `created` 门控保证；审计表本批不新增迁移和唯一索引。
+- 系统公告不产生 `ANNOUNCEMENT_EDITED` / `ANNOUNCEMENT_WITHDRAWN`；普通成员、平台管理员对当地手动公告、负责人对平台公告以及非 SUCCESS 结果均被审计契约拒绝。ORG 既有审计动作和快照不变。
+
 ## 9 workflows 与实现顺序
 
 按触发业务 org/accounts/equipment/qualification/reservation/usage/fault/leave/maintenance 拆文件。底层 service 不反向调用 workflow。典型 approve_leave：锁→重验→到期→savepoint→检查审批/实际使用冲突→选出重叠未执行预约→批准→C取消→通知/审计→提交；预期拒绝只回滚保存点，独立到期事实以外层提交结果为准。禁用、退出、解散、策略、资格、故障同理；明确操作权限、影响范围及通知接收人。

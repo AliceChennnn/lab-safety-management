@@ -4,6 +4,18 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3 公告审计契约独立增量（B，待提交 PR）
+
+- 基于最新 `origin/main=5235ad8`（PR #48 已合入）创建 `feature/announcement-audit-contract`；本批只交付审计动作注册、白名单校验、版本转换、系统事件同保存点幂等读取与定向测试，不开放公告业务写入口，不实现标题/正文持久化或公告 workflow。
+- 新增 `audit/announcement_contract.py` 并接入 `audit.services.record_event()`：
+  - `ANNOUNCEMENT_PUBLISHED`：`PLATFORM_ADMIN` + `PLATFORM`，目标 `ANNOUNCEMENT`，`None -> {source=MANUAL,status=PUBLISHED,revision_no=1}`。
+  - `ANNOUNCEMENT_EDITED`：当地 `LEADER` + `LAB`，完整快照由 `revision_no=n` 增至 `n+1`，`source/status` 保持 `MANUAL/PUBLISHED`。
+  - `ANNOUNCEMENT_WITHDRAWN`：当地 `LEADER` + `LAB`，`PUBLISHED -> WITHDRAWN` 且撤回不递增版本号。
+  - `SYSTEM_ANNOUNCEMENT_CREATED`：`SYSTEM` + `LAB`、无人类 actor，`None -> {source=SYSTEM,status=PUBLISHED,revision_no=1}`。
+- `before_data/after_data` 只允许 `source`、`status`、`revision_no` 三个键；标题、正文、修改原因、事件键及其他自由文本/扩展字段均拒绝。版本必须为非布尔正整数，并校验初始版本、编辑递增和撤回版本不变。ORG 既有审计动作未修改。
+- `SYSTEM_ANNOUNCEMENT_CREATED` 在同一业务保存点内按动作、目标和成功结果读取已有审计；同一公告创建事件重放返回原审计 ID，不新增成功审计。跨请求并发仍由公告父行/`event_key` 唯一约束和调用方创建门控负责，审计层不替代 A 侧公告写模型幂等。
+- 定向验收使用一次性 MySQL 8.0.46/InnoDB 实例，仅运行 `audit.test_announcement_contract` 与 `audit.test_announcement_contract_mysql`：**10/10 通过，0.288 秒，0 失败/错误/跳过**；覆盖角色范围、隐私字段拒绝、版本非法转换、真实落库、系统重放、非法载荷与审计写入失败回滚。共享审计分发另跑 `audit.test_qualification_contract` 5/5 通过。未运行 M2 全量、P09 或其他已通过模块测试。
+
 ## 2026-12-16 M3.B02 PR #48 P2 审批成员关系区间整改（B，待 C 复审）
 
 - 基线为 PR #48 HEAD `2d91815ba68b837522a6358e46e672a430cec483`。C 独立 MySQL 复验 49/49 通过、5.685 秒、0 跳过，并确认 Django check、迁移一致性和空库迁移 29/29；本批未重复这些全量检查。

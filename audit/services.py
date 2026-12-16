@@ -11,6 +11,10 @@ from common.transactions import business_savepoint
 from org.models import LabRequestStatus
 
 from .models import AuditLog, Result
+from .announcement_contract import ANNOUNCEMENT_ACTIONS
+from .announcement_contract import target_for as announcement_target
+from .announcement_contract import validate_fields as validate_announcement_fields
+from .announcement_contract import validate_payload as validate_announcement_payload
 from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
 from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
 from .usage_contract import USAGE_ACTIONS, validate_usage_fields, validate_usage_payload
@@ -78,6 +82,10 @@ class Action(StrEnum):
     QUALIFICATION_REQUEST_INVALIDATED = "QUALIFICATION_REQUEST_INVALIDATED"
     FAULT_REPORTED = "FAULT_REPORTED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
+    ANNOUNCEMENT_PUBLISHED = "ANNOUNCEMENT_PUBLISHED"
+    ANNOUNCEMENT_EDITED = "ANNOUNCEMENT_EDITED"
+    ANNOUNCEMENT_WITHDRAWN = "ANNOUNCEMENT_WITHDRAWN"
+    SYSTEM_ANNOUNCEMENT_CREATED = "SYSTEM_ANNOUNCEMENT_CREATED"
 
 
 _POLICY_STATUS = {
@@ -245,6 +253,9 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
                     or ctx.actor_role not in (ActorRole.BUSINESS_USER, ActorRole.MEMBER, ActorRole.LEADER)
                     or target_id is not None or reason_code not in reasons):
                 raise ValueError("Invalid C08 denial metadata.")
+    elif action in ANNOUNCEMENT_ACTIONS:
+        validate_announcement_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = announcement_target(action)
     elif org_rule is None:
         _validate_auth_fields(ctx, action, result, reason_code, target_id)
         allowed_target = "USER"
@@ -331,6 +342,22 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_c08_payload(action, before_data, after_data)
         with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in ANNOUNCEMENT_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful announcement events must use the protected denial boundary.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_announcement_payload(action, before_data, after_data)
+        with business_savepoint():
+            if action == Action.SYSTEM_ANNOUNCEMENT_CREATED:
+                existing = AuditLog.objects.filter(
+                    action=action,
+                    result=Result.SUCCESS,
+                    target_type=fields["target_type"],
+                    target_id=fields["target_id"],
+                ).order_by("pk").first()
+                if existing is not None:
+                    return existing
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     org_rule = _ORG_ACTIONS.get(action)
     if org_rule is not None:
