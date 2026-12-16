@@ -646,6 +646,10 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 - `cancel_unstarted_reservations` 对缺失或越界 ID 整批抛 `ResourceNotFound`，对尚未物化的已到期预约抛 `StateConflict`。确认本批原因与上下文角色的对应关系为 `LEAVE_APPROVED`、`MEMBER_REMOVED`、`FAULT_CONFIRMED` 对应 LEADER，`MEMBER_EXIT` 对应 MEMBER，`LAB_DISSOLVED` 对应 LAB 范围内的 PLATFORM_ADMIN。触发业务负责进一步核验实际对象与权限。取消记录保存实际取消人、时间及受限原因码。
 - 触发 workflow 是预约取消审计与通知的唯一生成层，按实际取消 ID 写入。同一入口中的独立到期协调逻辑仅按实际过期 ID 写 SYSTEM 审计和必要通知，并在用户操作保存点之前运行。正式故障确认用 `RESERVATION_CANCELLED_BY_FAULT`，其他被动取消用 `RESERVATION_CANCELLED`。`RESERVATION_CANCELLED` 已补齐 `MEMBER_EXIT`、`MEMBER_REMOVED`、`LAB_DISSOLVED` 白名单（见 A01 最终公共契约）；`RESERVATION_CANCELLED_BY_FAULT` 等其他动作及原因联调仍待后续。RES 内部服务只写预约及其时段。
 
+- 对 B01 禁用调用，`cancel_unstarted_reservations(*, reservation_ids, reason_code="ACCOUNT_DISABLED", ctx, affected_user_id)` 要求 LAB 范围的启用平台管理员、本实验室真实启用的成员关系及已禁用的 BUSINESS 账号，只取消所传 ID 中仍未执行的预约。所有预约须属于该账号的同一成员关系。调用方先处理独立自然到期，并在同一禁用事务内按实际取消 ID 写审计及通知。
+- `reservation.selectors.list_unstarted_reservation_details(*, lab_id, membership_id=None, equipment_id=None, category_id=None, after_id=0, limit=100)` 为已授权协调方提供真实 ID、成员关系、设备、原预约完整区间和状态。读端按主键升序分批，写入前重新检查当前资格、设备和业务范围。该查询含尚未物化的到期候选。
+- `usage.selectors.list_actual_usage_details(*, lab_id, membership_id=None, equipment_id=None, category_id=None, user_id=None, after_id=0, limit=100)` 提供真实使用、原成员关系、设备、使用者、开始及预约截止时间、授权终止字段。查询仍实际占用的使用，保留已禁用账号和已结束成员关系对应的实际使用事实。全程只读。
+
 ### USAGE 超时与 C03 单次调度
 
 - `usage.selectors.list_due_usage_ids(*, now, lab_id=None, after_id=0, limit=100)` 只读查询 `reservation.end_at <= now`、仍实际占用且未记录 OVERDUE 的使用。`workflows.usage_overdue.process_due_usages(*, lab_id, usage_ids)` 接收至多 100 个显式 ID，锁后重验使用、预约、实际占用和当地负责人，按实际新产生的异常返回使用记录 ID。

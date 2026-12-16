@@ -14,7 +14,7 @@ from org.models import Lab, LabMembership
 from reservation.models import Reservation, ReservationSlot
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
-from usage.selectors import list_due_usage_ids
+from usage.selectors import list_actual_usage_details, list_due_usage_ids
 
 from . import usage_overdue
 
@@ -101,6 +101,31 @@ class UsageOverdueMySQLTests(BusinessMySQLTestCase):
         self.assertEqual((due.ended_at, due.reservation.status), (None, "IN_USE"))
         self.assertTrue(ActiveUsage.objects.filter(usage=due).exists())
         self.assertTrue(due.reservation.slots.exists())
+
+    def test_actual_use_projection_includes_historical_membership_but_only_real_local_markers(self):
+        active = self.usage(self.owner, "active")
+        second = self.usage(self.owner, "second")
+        self.usage(self.owner, "stopped", stopped=True)
+        self.usage(self.other_owner, "foreign")
+        incorrect = self.usage(self.owner, "incorrect")
+        ActiveUsage.objects.filter(usage=incorrect).delete()
+        LabMembership.objects.filter(pk=self.owner.pk).update(
+            status="ENDED", active_marker=None, ended_at=self.cutoff,
+        )
+        User.objects.filter(pk=self.user.pk).update(is_active=False)
+
+        filters = {"lab_id": self.lab.pk, "user_id": self.user.pk}
+        self.assertEqual(list_actual_usage_details(**filters, limit=1), [{
+            "id": active.pk, "started_at": active.started_at, "authorization_ended_at": None,
+            "membership_id": self.owner.pk, "equipment_id": active.reservation.equipment_id,
+            "user_id": self.user.pk, "reservation_end_at": self.cutoff,
+        }])
+        self.assertEqual(
+            [row["id"] for row in list_actual_usage_details(**filters, after_id=active.pk)], [second.pk],
+        )
+        self.assertEqual(list_actual_usage_details(**filters, membership_id=self.other_owner.pk), [])
+        with self.assertRaises(InvalidInput):
+            list_actual_usage_details(**filters, limit=101)
 
     def test_overdue_keeps_earlier_authorization_end(self):
         usage = self.usage(self.owner, "early")

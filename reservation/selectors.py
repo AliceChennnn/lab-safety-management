@@ -21,11 +21,7 @@ def _reservations_in_lab(lab_id: int):
     )
 
 
-def list_unstarted_reservation_ids(
-    *, lab_id: int, membership_id: int | None = None, equipment_id: int | None = None,
-    start_at: datetime | None = None, end_at: datetime | None = None,
-) -> list[int]:
-    """Find candidates in an already authorized scope, including unsynchronized due rows."""
+def _unstarted_reservations(*, lab_id, membership_id, equipment_id, start_at, end_at):
     rows = _reservations_in_lab(_validate_id(lab_id)).filter(status__in=_UNSTARTED_STATUSES)
     if membership_id is not None:
         rows = rows.filter(membership_id=_validate_id(membership_id))
@@ -34,7 +30,37 @@ def list_unstarted_reservation_ids(
     if start_at is not None or end_at is not None:
         start_at, end_at = _normalize_range(start_at, end_at)
         rows = rows.filter(start_at__lt=end_at, end_at__gt=start_at)
+    return rows
+
+
+def list_unstarted_reservation_ids(
+    *, lab_id: int, membership_id: int | None = None, equipment_id: int | None = None,
+    start_at: datetime | None = None, end_at: datetime | None = None,
+) -> list[int]:
+    """Find candidates in an already authorized scope, including unsynchronized due rows."""
+    rows = _unstarted_reservations(
+        lab_id=lab_id, membership_id=membership_id, equipment_id=equipment_id,
+        start_at=start_at, end_at=end_at,
+    )
     return list(rows.order_by("pk").values_list("pk", flat=True))
+
+
+def list_unstarted_reservation_details(
+    *, lab_id: int, membership_id: int | None = None, equipment_id: int | None = None,
+    category_id: int | None = None, after_id: int = 0, limit: int = MAX_RESERVATION_EXPIRY_BATCH,
+) -> list[dict]:
+    """Read the original booking intervals for eligibility checks in a verified lab scope."""
+    if (type(after_id) is not int or not 0 <= after_id < 2**63
+            or type(limit) is not int or not 0 < limit <= MAX_RESERVATION_EXPIRY_BATCH):
+        raise InvalidInput()
+    rows = _unstarted_reservations(
+        lab_id=lab_id, membership_id=membership_id, equipment_id=equipment_id, start_at=None, end_at=None,
+    )
+    if category_id is not None:
+        rows = rows.filter(equipment__category_id=_validate_id(category_id))
+    return list(rows.filter(pk__gt=after_id).order_by("pk").values(
+        "id", "membership_id", "equipment_id", "start_at", "end_at", "status",
+    )[:limit])
 
 
 def list_due_reservation_ids(

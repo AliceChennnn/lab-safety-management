@@ -16,7 +16,7 @@ from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageRecord
 
 from .models import Reservation, ReservationSlot
-from .selectors import list_unstarted_reservation_ids
+from .selectors import list_unstarted_reservation_details, list_unstarted_reservation_ids
 from .services import cancel_unstarted_reservations, expire_reservations
 from .validation import SLOT_DURATION, START_GRACE_PERIOD
 
@@ -117,6 +117,55 @@ class ReservationLifecycleMySQLTests(BusinessMySQLTestCase):
         self.assert_status(pending, status.PENDING)
         self.assert_status(approved, status.APPROVED)
         self.assert_status(later, status.PENDING)
+
+    def test_detail_selector_returns_original_interval_for_current_category_and_cursor(self):
+        first = self.reserve(Reservation.Status.APPROVED)
+        second = self.reserve(Reservation.Status.PENDING)
+        self.reserve(Reservation.Status.IN_USE)
+        self.reserve(Reservation.Status.APPROVED, equipment=self.other_equipment, membership=self.other_membership)
+
+        filters = {
+            "lab_id": self.lab.pk, "membership_id": self.membership.pk, "category_id": self.equipment.category_id,
+        }
+        self.assertEqual(list_unstarted_reservation_details(**filters, limit=1), [{
+            "id": first.pk, "membership_id": self.membership.pk, "equipment_id": self.equipment.pk,
+            "start_at": first.start_at, "end_at": first.end_at, "status": Reservation.Status.APPROVED,
+        }])
+        self.assertEqual(
+            [row["id"] for row in list_unstarted_reservation_details(**filters, after_id=first.pk)], [second.pk],
+        )
+        with self.assertRaises(InvalidInput):
+            list_unstarted_reservation_details(**filters, limit=101)
+
+    def test_account_disable_cancellation_binds_admin_laboratory_and_exact_disabled_owner(self):
+        admin = User.objects.create_user(username="cancel-admin", account_type=User.AccountType.ADMIN)
+        row = self.reserve(Reservation.Status.APPROVED)
+        slot = self.add_slot(row)
+        unrelated = self.reserve(Reservation.Status.PENDING, membership=self.leadership)
+        foreign = self.reserve(Reservation.Status.PENDING, equipment=self.other_equipment, membership=self.other_membership)
+        ctx = OperationContext(
+            actor_id=admin.pk, actor_role=ActorRole.PLATFORM_ADMIN, scope=Scope.LAB, lab_id=self.lab.pk,
+            now=self.start - timedelta(minutes=5), request_id="disable-res", event_key="disable-res", source_ip=None,
+        )
+        with business_transaction():
+            opts = {"ctx": ctx, "reason_code": "ACCOUNT_DISABLED", "affected_user_id": self.owner.pk}
+            with self.assertRaises(ResourceNotFound):
+                cancel_unstarted_reservations(reservation_ids=[row.pk], **opts)
+            User.objects.filter(pk=self.owner.pk).update(is_active=False)
+            with self.assertRaises(AccessDenied):
+                cancel_unstarted_reservations(reservation_ids=[row.pk], **(opts | {"ctx": self.human(ctx.now)}))
+            for wrong in (unrelated, foreign):
+                with self.assertRaises(ResourceNotFound):
+                    cancel_unstarted_reservations(reservation_ids=[row.pk, wrong.pk], **opts)
+            self.assertTrue(ReservationSlot.objects.filter(pk=slot.pk).exists())
+            self.assertEqual(cancel_unstarted_reservations(reservation_ids=[row.pk], **opts), [row.pk])
+            self.assertEqual(cancel_unstarted_reservations(reservation_ids=[row.pk], **opts), [])
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.cancel_reason, row.cancelled_by_id),
+                         ("CANCELLED", "ACCOUNT_DISABLED", admin.pk))
+        self.assertFalse(ReservationSlot.objects.filter(pk=slot.pk).exists())
+        self.assert_status(unrelated, Reservation.Status.PENDING)
+        self.assert_status(foreign, Reservation.Status.PENDING)
 
     def test_selector_validates_ids_and_interval_pair(self):
         for overrides in (

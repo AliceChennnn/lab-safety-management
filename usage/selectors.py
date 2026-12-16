@@ -17,10 +17,8 @@ def _validate_id(value: int) -> None:
         raise InvalidInput()
 
 
-def _unreported_overdue_usages(lab_id: int | None):
-    already_overdue = UsageAnomaly.objects.filter(usage_id=OuterRef("pk"), anomaly_type=UsageAnomaly.Type.OVERDUE)
+def _actual_usage_rows(lab_id: int | None):
     rows = UsageRecord.objects.filter(
-        ~Exists(already_overdue),
         ended_at__isnull=True, reservation__status=Reservation.Status.IN_USE,
         activeusage__equipment_id=F("reservation__equipment_id"),
         reservation__equipment__lab_id=F("reservation__membership__lab_id"),
@@ -30,6 +28,37 @@ def _unreported_overdue_usages(lab_id: int | None):
         _validate_id(lab_id)
         rows = rows.filter(reservation__membership__lab_id=lab_id)
     return rows
+
+
+def _unreported_overdue_usages(lab_id: int | None):
+    already_overdue = UsageAnomaly.objects.filter(usage_id=OuterRef("pk"), anomaly_type=UsageAnomaly.Type.OVERDUE)
+    return _actual_usage_rows(lab_id).filter(~Exists(already_overdue))
+
+
+def list_actual_usage_details(
+    *, lab_id: int, membership_id: int | None = None, equipment_id: int | None = None,
+    category_id: int | None = None, user_id: int | None = None, after_id: int = 0,
+    limit: int = MAX_USAGE_EXPIRY_BATCH,
+) -> list[dict]:
+    """Read actual occupations in a verified lab scope, including ended memberships."""
+    _validate_id(lab_id)
+    if (type(after_id) is not int or not 0 <= after_id < 2**63
+            or type(limit) is not int or not 0 < limit <= MAX_USAGE_EXPIRY_BATCH):
+        raise InvalidInput()
+    filters = {
+        "reservation__membership_id": membership_id,
+        "reservation__equipment_id": equipment_id,
+        "reservation__equipment__category_id": category_id,
+        "reservation__membership__user_id": user_id,
+    }
+    filters = {name: value for name, value in filters.items() if value is not None}
+    for value in filters.values():
+        _validate_id(value)
+    return list(_actual_usage_rows(lab_id).filter(pk__gt=after_id, **filters).order_by("pk").values(
+        "id", "started_at", "authorization_ended_at",
+        membership_id=F("reservation__membership_id"), equipment_id=F("reservation__equipment_id"),
+        user_id=F("reservation__membership__user_id"), reservation_end_at=F("reservation__end_at"),
+    )[:limit])
 
 
 def list_due_usage_ids(
