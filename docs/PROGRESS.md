@@ -1129,6 +1129,27 @@ python manage.py test --noinput --verbosity 2 \
 python manage.py test --noinput --verbosity 2 workflows.test_c_independent_audit_contract_mysql
 ```
 
+### M2.C13 PR #36 共同基线收口（C，TESTED）
+
+2026-12-16，PR #36 同步 `main` `95433cc`，包含 #41 的独立审计契约及 #42～#54 已合入增量。合并解决 `common/page_responses.py`、`config/urls.py` 和 `docs/interfaces.md` 三处冲突。保留 RES 冲突 409、故障查询提示、AUDIT 404 拒绝留痕，以及 RES、USAGE、FAULT、LEAVE、AUDIT 路由。
+
+- C 定向验收提交 `3ce4ac2`。macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 上 **20/20 通过**，1.828 秒，0 失败、0 错误、0 跳过。Django check、迁移一致性及空库迁移 **31/31** 通过，临时测试库和实例已清理。
+- 按真实 AUDIT 契约断言 SYSTEM 预约到期与业务拒绝独立落库、确认回滚后仅记录失败审计、代结束操作归因、首报拒绝和权限边界。验证提交结果不明或提交后异常不补记业务失败。新增未知表单字段拒绝及无有效负责人仍保留首报、停约、审计和实际占用的回归。
+- 既有成功链、并发审批、Session 锁内重验和资格完整区间证据沿用上节。C13 为 TESTED，#36 待交叉评审。A 的 C 线 NOTICE 跳转与全组完整链归 P09，当前未执行 P09。
+
+```sh
+python manage.py test --noinput --verbosity 2 \
+  workflows.test_c_independent_audit_contract_mysql \
+  workflows.test_c_operation_audit_mysql.CIndependentAuditTests.test_unknown_commit_keeps_the_real_success_audit_without_replay_or_failed_audit \
+  workflows.test_c_operation_audit_mysql.CIndependentAuditTests.test_post_commit_exception_is_not_a_failed_business_operation \
+  workflows.test_fault_mysql.FirstFaultWorkflowMySQLTests.test_first_report_with_no_effective_leader_keeps_the_safety_writes \
+  reservation.test_m2_pages_mysql \
+  fault.test_pages_mysql \
+  audit.test_query_pages_mysql.AuditQueryPageMySQLTests.test_denied_queries_return_expected_status_and_record_one_safe_denial \
+  leave.test_workflows_mysql.LeaveWorkflowTests.test_pages_csrf_strict_fields_escaped_reason_and_target_revocation
+```
+
+
 ## M2.A6.2 / A7.2 共享事务协调基础
 
 2026-12-12，`feature/org-workflows`，起点 `16a98b2`。共享基础 `TESTED`，两项完整 workflow 均为 `IN_PROGRESS`。关联 UC-03/04、BR-ORG-01～04/11/13、BR-AUTH-02～05/08、SEC-REQ-03～06/17/19/20/21/24。[接口及锁顺序](interfaces.md#a62--a72-共享事务协调基础)
