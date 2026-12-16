@@ -23,11 +23,17 @@ _SYSTEM = "SYSTEM"
 _PUBLISHED_STATUS = "PUBLISHED"
 _WITHDRAWN_STATUS = "WITHDRAWN"
 
-_SUCCESS_RULES = {
-    _PUBLISHED: (Scope.PLATFORM, ActorRole.PLATFORM_ADMIN, _MANUAL),
-    _EDITED: (Scope.LAB, ActorRole.LEADER, _MANUAL),
-    _WITHDRAWN: (Scope.LAB, ActorRole.LEADER, _MANUAL),
-    _SYSTEM_CREATED: (Scope.LAB, ActorRole.SYSTEM, _SYSTEM),
+_SYSTEM_CREATED_AFTER = {"source": _SYSTEM, "status": _PUBLISHED_STATUS, "revision_no": 1}
+
+_MANUAL_ACTOR_COMBINATIONS = (
+    (Scope.PLATFORM, ActorRole.PLATFORM_ADMIN),
+    (Scope.LAB, ActorRole.LEADER),
+)
+_ALLOWED_ACTOR_COMBINATIONS = {
+    _PUBLISHED: _MANUAL_ACTOR_COMBINATIONS,
+    _EDITED: _MANUAL_ACTOR_COMBINATIONS,
+    _WITHDRAWN: _MANUAL_ACTOR_COMBINATIONS,
+    _SYSTEM_CREATED: ((Scope.LAB, ActorRole.SYSTEM),),
 }
 
 
@@ -62,17 +68,33 @@ def validate_fields(ctx, action, result, reason_code, target_id):
     if not isinstance(ctx, OperationContext) or reason_code not in (None, ""):
         raise ValueError("Announcement audit requires a verified operation context.")
 
-    scope, role, _source = _SUCCESS_RULES[action]
-    if ctx.scope is not scope or ctx.actor_role is not role:
+    combinations = _ALLOWED_ACTOR_COMBINATIONS[action]
+    if (ctx.scope, ctx.actor_role) not in combinations:
         raise ValueError("Invalid scope or role for this announcement audit action.")
-    if scope is Scope.LAB and ctx.lab_id is None:
+    if ctx.scope is Scope.LAB and ctx.lab_id is None:
         raise ValueError("Local announcement audit requires a lab scope.")
-    if scope is Scope.PLATFORM and ctx.lab_id is not None:
+    if ctx.scope is Scope.PLATFORM and ctx.lab_id is not None:
         raise ValueError("Global announcement audit must use platform scope.")
-    if role is ActorRole.SYSTEM and ctx.actor_id is not None:
+    if ctx.actor_role is ActorRole.SYSTEM and ctx.actor_id is not None:
         raise ValueError("System announcement audit cannot have a human actor.")
     if target_id is not None and (type(target_id) is not int or target_id <= 0 or target_id >= 2**63):
         raise ValueError("Announcement target must be a positive big integer.")
+
+
+def system_created_replay_matches(log, *, lab_id) -> bool:
+    """Return whether an existing audit row is the canonical system-created event."""
+    return (
+        log.action == _SYSTEM_CREATED
+        and log.result == Result.SUCCESS
+        and log.actor_role == ActorRole.SYSTEM
+        and log.actor_id is None
+        and log.scope == Scope.LAB
+        and log.lab_id == lab_id
+        and log.target_type == TARGET_TYPE
+        and (log.reason_code or "") == ""
+        and log.before_data is None
+        and log.after_data == _SYSTEM_CREATED_AFTER
+    )
 
 
 def validate_payload(action, before_data, after_data):

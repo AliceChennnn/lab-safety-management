@@ -15,6 +15,7 @@ from .announcement_contract import ANNOUNCEMENT_ACTIONS
 from .announcement_contract import target_for as announcement_target
 from .announcement_contract import validate_fields as validate_announcement_fields
 from .announcement_contract import validate_payload as validate_announcement_payload
+from .announcement_contract import system_created_replay_matches
 from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
 from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
 from .usage_contract import USAGE_ACTIONS, validate_usage_fields, validate_usage_payload
@@ -350,14 +351,18 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         validate_announcement_payload(action, before_data, after_data)
         with business_savepoint():
             if action == Action.SYSTEM_ANNOUNCEMENT_CREATED:
-                existing = AuditLog.objects.filter(
+                existing_rows = list(AuditLog.objects.filter(
                     action=action,
-                    result=Result.SUCCESS,
                     target_type=fields["target_type"],
                     target_id=fields["target_id"],
-                ).order_by("pk").first()
-                if existing is not None:
-                    return existing
+                ).order_by("pk"))
+                if existing_rows:
+                    if not all(
+                        system_created_replay_matches(row, lab_id=fields["lab_id"])
+                        for row in existing_rows
+                    ):
+                        raise ValueError("Conflicting system announcement audit record.")
+                    return existing_rows[0]
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     org_rule = _ORG_ACTIONS.get(action)
     if org_rule is not None:

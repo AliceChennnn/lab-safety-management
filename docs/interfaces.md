@@ -716,15 +716,17 @@ C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审�
 
 | action | 允许 ctx | `before_data` | `after_data` |
 |---|---|---|---|
-| `ANNOUNCEMENT_PUBLISHED` | `PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None` | `None` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":1}` |
-| `ANNOUNCEMENT_EDITED` | 当地有效 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n+1}` |
-| `ANNOUNCEMENT_WITHDRAWN` | 当地有效 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"WITHDRAWN","revision_no":n}` |
+| `ANNOUNCEMENT_PUBLISHED` | 手动公告：`PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None`，或当地 `LEADER` / `LAB` / 实际 `lab_id` | `None` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":1}` |
+| `ANNOUNCEMENT_EDITED` | 手动公告：`PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None`，或当地 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n+1}` |
+| `ANNOUNCEMENT_WITHDRAWN` | 手动公告：`PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None`，或当地 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"WITHDRAWN","revision_no":n}` |
 | `SYSTEM_ANNOUNCEMENT_CREATED` | `SYSTEM` / `LAB` / 实际 `lab_id` / `actor_id=None` | `None` | `{"source":"SYSTEM","status":"PUBLISHED","revision_no":1}` |
 
+- `ANNOUNCEMENT_PUBLISHED`、`ANNOUNCEMENT_EDITED`、`ANNOUNCEMENT_WITHDRAWN` 均允许上述两种合法组合；`PLATFORM_ADMIN / LAB`、`LEADER / PLATFORM`、`MEMBER`、`BUSINESS_USER`、`SYSTEM` 执行手动公告动作均被拒绝。
 - 前后快照均为白名单对象，只允许 `source`、`status`、`revision_no`；禁止 `title`、`content`、`body`、修改/撤回原因、`event_key` 或其他自由文本与扩展字段。
 - `revision_no` 必须是非布尔正整数；首次发布/系统创建固定为 1，编辑必须严格递增 1，撤回保持当前版本号。
-- `SYSTEM_ANNOUNCEMENT_CREATED` 在调用方已持有公告事件幂等门控的前提下，同一业务保存点重放会返回该公告已有的成功审计，不重复插入。跨请求并发仍由公告 `event_key` 唯一约束、父行锁或 `created` 门控保证；审计表本批不新增迁移和唯一索引。
-- 系统公告不产生 `ANNOUNCEMENT_EDITED` / `ANNOUNCEMENT_WITHDRAWN`；普通成员、平台管理员对当地手动公告、负责人对平台公告以及非 SUCCESS 结果均被审计契约拒绝。ORG 既有审计动作和快照不变。
+- `SYSTEM_ANNOUNCEMENT_CREATED` 在调用方已持有公告事件幂等门控的前提下，同一业务保存点重放会先核验已有记录：`action=SYSTEM_ANNOUNCEMENT_CREATED`、`result=SUCCESS`、`actor_role=SYSTEM`、`actor_id=None`、`scope=LAB`、`lab_id` 与当前可信上下文一致、`target_type=ANNOUNCEMENT`、`target_id` 一致、`reason_code` 为空、`before_data=None`、`after_data={"source":"SYSTEM","status":"PUBLISHED","revision_no":1}`。全部一致才返回原审计记录且不新增；同目标已有记录的实验室范围、动作语义或快照不一致时拒绝并回滚外层业务保存点。合法跨请求重试不要求相同 `request_id` 或 `occurred_at`。跨请求并发仍由公告 `event_key` 唯一约束、父行锁或 `created` 门控保证；审计表本批不新增迁移和唯一索引。
+- 系统公告不产生 `ANNOUNCEMENT_EDITED` / `ANNOUNCEMENT_WITHDRAWN`（手动动作快照要求 `source=MANUAL`）；非 SUCCESS 结果被审计契约拒绝。ORG 既有审计动作和快照不变。
+- C02 联调口径：系统公告成功审计使用 `SYSTEM` 身份并绑定实际公告主键；FAULT 业务审计继续记录真实操作负责人，不替换为 `SYSTEM`；恢复记录、公告、初始修订及必要成功审计须在同一业务保存点内原子完成，本轮不修改 C02/A03 业务生产代码。
 
 ## 9 workflows 与实现顺序
 

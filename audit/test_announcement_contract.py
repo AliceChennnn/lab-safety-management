@@ -31,23 +31,40 @@ class AnnouncementAuditContractTests(SimpleTestCase):
             target_for("ANNOUNCEMENT_DELETED")
 
     def test_roles_and_scopes_are_frozen(self):
-        cases = (
-            ("ANNOUNCEMENT_PUBLISHED", _ctx(ActorRole.PLATFORM_ADMIN, Scope.PLATFORM, None)),
-            ("ANNOUNCEMENT_EDITED", _ctx(ActorRole.LEADER, Scope.LAB, 7)),
-            ("ANNOUNCEMENT_WITHDRAWN", _ctx(ActorRole.LEADER, Scope.LAB, 7)),
-            ("SYSTEM_ANNOUNCEMENT_CREATED", _ctx(ActorRole.SYSTEM, Scope.LAB, 7)),
+        manual_contexts = (
+            _ctx(ActorRole.PLATFORM_ADMIN, Scope.PLATFORM, None),
+            _ctx(ActorRole.LEADER, Scope.LAB, 7),
         )
-        for action, ctx in cases:
-            with self.subTest(action=action):
-                self.assertIsNone(validate_fields(ctx, action, Result.SUCCESS, None, 31))
+        for action in ("ANNOUNCEMENT_PUBLISHED", "ANNOUNCEMENT_EDITED", "ANNOUNCEMENT_WITHDRAWN"):
+            for ctx in manual_contexts:
+                with self.subTest(action=action, ctx=ctx):
+                    self.assertIsNone(validate_fields(ctx, action, Result.SUCCESS, None, 31))
+
+        self.assertIsNone(
+            validate_fields(
+                _ctx(ActorRole.SYSTEM, Scope.LAB, 7), "SYSTEM_ANNOUNCEMENT_CREATED", Result.SUCCESS, None, 31,
+            )
+        )
 
         invalid = (
-            ("ANNOUNCEMENT_PUBLISHED", _ctx(ActorRole.LEADER, Scope.LAB, 7)),
-            ("ANNOUNCEMENT_EDITED", _ctx(ActorRole.PLATFORM_ADMIN, Scope.PLATFORM, None)),
+            ("ANNOUNCEMENT_PUBLISHED", _ctx(ActorRole.PLATFORM_ADMIN, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_PUBLISHED", _ctx(ActorRole.LEADER, Scope.PLATFORM, None)),
+            ("ANNOUNCEMENT_PUBLISHED", _ctx(ActorRole.MEMBER, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_PUBLISHED", _ctx(ActorRole.BUSINESS_USER, Scope.PLATFORM, None)),
+            ("ANNOUNCEMENT_PUBLISHED", _ctx(ActorRole.SYSTEM, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_EDITED", _ctx(ActorRole.PLATFORM_ADMIN, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_EDITED", _ctx(ActorRole.LEADER, Scope.PLATFORM, None)),
             ("ANNOUNCEMENT_EDITED", _ctx(ActorRole.MEMBER, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_EDITED", _ctx(ActorRole.BUSINESS_USER, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_EDITED", _ctx(ActorRole.SYSTEM, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_WITHDRAWN", _ctx(ActorRole.PLATFORM_ADMIN, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_WITHDRAWN", _ctx(ActorRole.LEADER, Scope.PLATFORM, None)),
             ("ANNOUNCEMENT_WITHDRAWN", _ctx(ActorRole.MEMBER, Scope.LAB, 7)),
+            ("ANNOUNCEMENT_WITHDRAWN", _ctx(ActorRole.BUSINESS_USER, Scope.PLATFORM, None)),
+            ("ANNOUNCEMENT_WITHDRAWN", _ctx(ActorRole.SYSTEM, Scope.LAB, 7)),
             ("SYSTEM_ANNOUNCEMENT_CREATED", _ctx(ActorRole.SYSTEM, Scope.PLATFORM, None)),
             ("SYSTEM_ANNOUNCEMENT_CREATED", _ctx(ActorRole.LEADER, Scope.LAB, 7)),
+            ("SYSTEM_ANNOUNCEMENT_CREATED", _ctx(ActorRole.PLATFORM_ADMIN, Scope.PLATFORM, None)),
         )
         for action, ctx in invalid:
             with self.subTest(action=action, ctx=ctx), self.assertRaises(ValueError):
@@ -59,6 +76,34 @@ class AnnouncementAuditContractTests(SimpleTestCase):
             validate_fields(_ctx(), "ANNOUNCEMENT_EDITED", Result.SUCCESS, "STATE_CONFLICT", 31)
         with self.assertRaises(ValueError):
             validate_fields(_ctx(), "ANNOUNCEMENT_EDITED", Result.SUCCESS, None, 0)
+
+    def test_system_announcement_cannot_be_manually_edited_or_withdrawn(self):
+        system_published = {"source": "SYSTEM", "status": "PUBLISHED", "revision_no": 1}
+        manual_published = {"source": "MANUAL", "status": "PUBLISHED", "revision_no": 1}
+        with self.assertRaises(ValueError):
+            validate_payload(
+                "ANNOUNCEMENT_EDITED",
+                system_published,
+                {"source": "SYSTEM", "status": "PUBLISHED", "revision_no": 2},
+            )
+        with self.assertRaises(ValueError):
+            validate_payload(
+                "ANNOUNCEMENT_WITHDRAWN",
+                system_published,
+                {"source": "SYSTEM", "status": "WITHDRAWN", "revision_no": 1},
+            )
+        with self.assertRaises(ValueError):
+            validate_payload(
+                "ANNOUNCEMENT_EDITED",
+                system_published,
+                {"source": "MANUAL", "status": "PUBLISHED", "revision_no": 2},
+            )
+        with self.assertRaises(ValueError):
+            validate_payload(
+                "ANNOUNCEMENT_WITHDRAWN",
+                manual_published,
+                {"source": "SYSTEM", "status": "WITHDRAWN", "revision_no": 1},
+            )
 
     def test_payloads_accept_only_frozen_status_source_and_revision(self):
         published = {"source": "MANUAL", "status": "PUBLISHED", "revision_no": 1}
