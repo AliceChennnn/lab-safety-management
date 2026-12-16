@@ -405,6 +405,20 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 
 提前结束请假保留原始时间和实际有效截止，未执行旧预约不恢复；请假审批 workflow 使用 C 实际使用冲突检查及预约取消服务。
 
+### C02 故障恢复记录与 A03 系统公告
+
+`fault.selectors.get_booking_recovery_in_lab(*, lab_id: int, fault_id: int, recovery_id: int) -> FaultBookingRecovery` 是已授权调用方的只读接口。三个 ID 须为正的有符号 BIGINT。恢复记录主键、所属故障和设备及设备类别的实验室范围必须同时匹配。无效 ID 抛 `InvalidInput`，缺失或不匹配抛 `ResourceNotFound`。历史查询按持久化事实绑定，设备当前预约标记、实验室归档或操作者当前权限不影响此绑定。调用方仍负责授权。
+
+`FaultBookingRecovery` 每个 `FaultReport` 最多一条。`recovery_id` 是恢复记录主键。记录包含 `fault_id`、实际当地负责人 `reopened_by_id`、锁后实际开放时间 `reopened_at` 和 `with_repair`。C workflow 仅在 `booking_open` 实际从关闭变为开放时创建记录。`with_repair=True` 要求同一业务操作内实际修复并同时开放。维修完成事件使用该次真实故障关闭的 `closed_by_id` 和 `closed_at`。同次合并事件中，该操作者和时间须与恢复记录一致。
+
+| 实际业务事件 | `event_type` | `data` | `event_key` |
+| --- | --- | --- | --- |
+| 维修完成，暂未开放 | `REPAIR_COMPLETED` | `{"fault_id": fault_id}` | `fault:<fault_id>:1:repair_completed` |
+| 单独实际恢复开放，`with_repair=False` | `BOOKING_REOPENED` | `{"fault_id": fault_id, "recovery_id": recovery_id}` | `fault:<fault_id>:1:booking_reopened` |
+| 同次实际维修并开放，`with_repair=True` | `REPAIR_AND_REOPEN` | `{"fault_id": fault_id, "recovery_id": recovery_id}` | `fault:<fault_id>:1:repair_and_reopen` |
+
+同时维修并开放只生成合并公告。分步维修再开放分别在各自操作中生成公告。首次发布由 A03 根据真实故障及恢复记录核验事件类型、范围、操作者和发生时间；公告使用 `source=SYSTEM`，设备名称或资产编号从真实设备取得，审计记录实际操作者。同一历史事实重放返回原公告，沿用原修订和原审计，设备改名或状态变化不改变历史内容。C02 后续 workflow 将设备状态、恢复记录、公告及成功审计纳入同一业务保存点。
+
 ### A5 LEAVE 实施细化（待全组核对）
 
 | `leave.selectors` 内部函数 | 用途 |
@@ -730,6 +744,24 @@ C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `
 C07/C09 人工动作在业务保存点回滚后，可由 C workflow 外层调用 `record_denial` 独立写入：`RESERVATION_SUBMITTED/APPROVED/REJECTED/CANCELLED`、`USAGE_STARTED/ENDED/ENDED_BY_LEADER` 允许 `DENIED`（`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`、`RESERVATION_CONFLICT`）和确认回滚的 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）。上下文必须是已核实账号的 `DeniedAuditContext`、`PLATFORM` 范围且 `lab_id=None`；新建预约提交、尚未生成 `UsageRecord` 的开始失败均省略目标，禁止用预约 ID 或其他关联 ID 替代使用记录目标；审批、取消以及已取得真实使用记录主键的开始/结束等对象，仅可在锁内授权和对象绑定完成后传对应 `RESERVATION`/`USAGE_RECORD` 目标。认证、会话和功能权限边界仍统一写 `PROTECTED_ACCESS`，C 业务外层不得对同一次拒绝再写动作 DENIED；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败、不自动重放。审计层只校验原因、动作、目标类型和 ID，不替代 C 的锁内授权、状态判断或事务回执判断。
 
 C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审计增量及 A 的 NOTICE 绑定进入共同基线后由 C 集中执行，本批审计测试不宣称 C13 通过。
+
+### 公告审计契约（M3.A03/B 审计子批）
+
+公告写入口尚未开放；A 的公告 workflow 后续必须在公告状态、版本和必要通知的同一业务保存点调用 `audit.services.record_event()`。审计目标统一为 `target_type="ANNOUNCEMENT"`、`target_id=公告主键`，`result=SUCCESS`，`reason_code=None`，`detail=""`。
+
+| action | 允许 ctx | `before_data` | `after_data` |
+|---|---|---|---|
+| `ANNOUNCEMENT_PUBLISHED` | 手动公告：`PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None`，或当地 `LEADER` / `LAB` / 实际 `lab_id` | `None` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":1}` |
+| `ANNOUNCEMENT_EDITED` | 手动公告：`PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None`，或当地 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n+1}` |
+| `ANNOUNCEMENT_WITHDRAWN` | 手动公告：`PLATFORM_ADMIN` / `PLATFORM` / `lab_id=None`，或当地 `LEADER` / `LAB` / 实际 `lab_id` | `{"source":"MANUAL","status":"PUBLISHED","revision_no":n}` | `{"source":"MANUAL","status":"WITHDRAWN","revision_no":n}` |
+| `SYSTEM_ANNOUNCEMENT_CREATED` | `SYSTEM` / `LAB` / 实际 `lab_id` / `actor_id=None` | `None` | `{"source":"SYSTEM","status":"PUBLISHED","revision_no":1}` |
+
+- `ANNOUNCEMENT_PUBLISHED`、`ANNOUNCEMENT_EDITED`、`ANNOUNCEMENT_WITHDRAWN` 均允许上述两种合法组合；`PLATFORM_ADMIN / LAB`、`LEADER / PLATFORM`、`MEMBER`、`BUSINESS_USER`、`SYSTEM` 执行手动公告动作均被拒绝。
+- 前后快照均为白名单对象，只允许 `source`、`status`、`revision_no`；禁止 `title`、`content`、`body`、修改/撤回原因、`event_key` 或其他自由文本与扩展字段。
+- `revision_no` 必须是非布尔正整数；首次发布/系统创建固定为 1，编辑必须严格递增 1，撤回保持当前版本号。
+- `SYSTEM_ANNOUNCEMENT_CREATED` 在调用方已持有公告事件幂等门控的前提下，同一业务保存点重放会先核验已有记录：`action=SYSTEM_ANNOUNCEMENT_CREATED`、`result=SUCCESS`、`actor_role=SYSTEM`、`actor_id=None`、`scope=LAB`、`lab_id` 与当前可信上下文一致、`target_type=ANNOUNCEMENT`、`target_id` 一致、`reason_code` 为空、`before_data=None`、`after_data={"source":"SYSTEM","status":"PUBLISHED","revision_no":1}`。全部一致才返回原审计记录且不新增；同目标已有记录的实验室范围、动作语义或快照不一致时拒绝并回滚外层业务保存点。合法跨请求重试不要求相同 `request_id` 或 `occurred_at`。跨请求并发仍由公告 `event_key` 唯一约束、父行锁或 `created` 门控保证；审计表本批不新增迁移和唯一索引。
+- 系统公告不产生 `ANNOUNCEMENT_EDITED` / `ANNOUNCEMENT_WITHDRAWN`（手动动作快照要求 `source=MANUAL`）；非 SUCCESS 结果被审计契约拒绝。ORG 既有审计动作和快照不变。
+- C02 联调口径：系统公告成功审计使用 `SYSTEM` 身份并绑定实际公告主键；FAULT 业务审计继续记录真实操作负责人，不替换为 `SYSTEM`；恢复记录、公告、初始修订及必要成功审计须在同一业务保存点内原子完成，本轮不修改 C02/A03 业务生产代码。
 
 ## 9 workflows 与实现顺序
 

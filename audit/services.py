@@ -11,6 +11,11 @@ from common.transactions import business_savepoint, observed_outer_transaction
 from org.models import LabRequestStatus
 
 from .models import AuditLog, Result
+from .announcement_contract import ANNOUNCEMENT_ACTIONS
+from .announcement_contract import target_for as announcement_target
+from .announcement_contract import validate_fields as validate_announcement_fields
+from .announcement_contract import validate_payload as validate_announcement_payload
+from .announcement_contract import system_created_replay_matches
 from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
 from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
 from .usage_contract import USAGE_ACTIONS, validate_usage_fields, validate_usage_payload
@@ -79,6 +84,10 @@ class Action(StrEnum):
     QUALIFICATION_REQUEST_INVALIDATED = "QUALIFICATION_REQUEST_INVALIDATED"
     FAULT_REPORTED = "FAULT_REPORTED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
+    ANNOUNCEMENT_PUBLISHED = "ANNOUNCEMENT_PUBLISHED"
+    ANNOUNCEMENT_EDITED = "ANNOUNCEMENT_EDITED"
+    ANNOUNCEMENT_WITHDRAWN = "ANNOUNCEMENT_WITHDRAWN"
+    SYSTEM_ANNOUNCEMENT_CREATED = "SYSTEM_ANNOUNCEMENT_CREATED"
 
 
 _POLICY_STATUS = {
@@ -277,6 +286,9 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in _QUERY_ACTIONS:
         _validate_query_fields(ctx, action, result, reason_code)
         allowed_target = ""
+    elif action in ANNOUNCEMENT_ACTIONS:
+        validate_announcement_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = announcement_target(action)
     elif org_rule is None:
         _validate_auth_fields(ctx, action, result, reason_code, target_id)
         allowed_target = "USER"
@@ -376,6 +388,26 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         _validate_c08_payload(action, before_data, after_data)
         with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in ANNOUNCEMENT_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful announcement events must use the protected denial boundary.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_announcement_payload(action, before_data, after_data)
+        with business_savepoint():
+            if action == Action.SYSTEM_ANNOUNCEMENT_CREATED:
+                existing_rows = list(AuditLog.objects.filter(
+                    action=action,
+                    target_type=fields["target_type"],
+                    target_id=fields["target_id"],
+                ).order_by("pk"))
+                if existing_rows:
+                    if not all(
+                        system_created_replay_matches(row, lab_id=fields["lab_id"])
+                        for row in existing_rows
+                    ):
+                        raise ValueError("Conflicting system announcement audit record.")
+                    return existing_rows[0]
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     org_rule = _ORG_ACTIONS.get(action)
     if org_rule is not None:

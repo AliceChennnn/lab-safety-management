@@ -4,6 +4,25 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3 公告审计契约独立增量（B，PR #49，A/C P2 整改）
+
+- 基于 `origin/main=5235ad8`（PR #48 已合入）创建 `feature/announcement-audit-contract`，PR [#49](https://github.com/AliceChennnn/lab-safety-management/pull/49) 初始提交 `2218a4e`；本批只交付审计动作注册、白名单校验、版本转换、系统事件同保存点重放校验与定向测试，不开放公告业务写入口，不实现标题/正文持久化或公告 workflow。
+- 新增 `audit/announcement_contract.py` 并接入 `audit.services.record_event()`：
+  - `ANNOUNCEMENT_PUBLISHED`：手动公告，支持 `PLATFORM_ADMIN` + `PLATFORM`（`lab_id=None`）或当地 `LEADER` + `LAB`（实际 `lab_id`），目标 `ANNOUNCEMENT`，`None -> {source=MANUAL,status=PUBLISHED,revision_no=1}`。
+  - `ANNOUNCEMENT_EDITED`：手动公告，支持 `PLATFORM_ADMIN` + `PLATFORM` 或当地 `LEADER` + `LAB`，完整快照由 `revision_no=n` 增至 `n+1`，`source/status` 保持 `MANUAL/PUBLISHED`。
+  - `ANNOUNCEMENT_WITHDRAWN`：手动公告，支持 `PLATFORM_ADMIN` + `PLATFORM` 或当地 `LEADER` + `LAB`，`PUBLISHED -> WITHDRAWN` 且撤回不递增版本号。
+  - `SYSTEM_ANNOUNCEMENT_CREATED`：`SYSTEM` + `LAB`、无人类 actor，`None -> {source=SYSTEM,status=PUBLISHED,revision_no=1}`。
+- P2-01 根因：初版 `_SUCCESS_RULES` 把发布固定为 `PLATFORM_ADMIN/PLATFORM`、把编辑和撤回固定为 `LEADER/LAB`，漏掉 A/B 冻结契约中三个手动动作均支持两种角色/范围组合的要求。整改后按动作维护允许组合集合；仍拒绝 `PLATFORM_ADMIN/LAB`、`LEADER/PLATFORM`、`MEMBER`、`BUSINESS_USER`、`SYSTEM` 执行手动动作；`SYSTEM_ANNOUNCEMENT_CREATED` 仅允许 `SYSTEM/LAB`。
+- P2-02 根因：初版系统公告重放只按 `action/result/target_type/target_id` 查已有成功审计即返回，未核对实验室、actor、reason 与前后快照。整改后必须同时满足 `action=SYSTEM_ANNOUNCEMENT_CREATED`、`result=SUCCESS`、`actor_role=SYSTEM`、`actor_id=None`、`scope=LAB`、`lab_id` 与当前可信上下文一致、`target_type=ANNOUNCEMENT`、`target_id` 一致、`reason_code` 空、`before_data=None`、`after_data={source=SYSTEM,status=PUBLISHED,revision_no=1}` 才返回原记录；存在同目标但语义冲突的记录时抛出 `ValueError` 并回滚外层业务保存点，不新增审计。合法跨请求重试不要求相同 `request_id` 或 `occurred_at`；跨请求并发仍由公告 `event_key` 唯一约束、父行锁及 `created` 门控负责，不引入迁移。
+- `before_data/after_data` 只允许 `source`、`status`、`revision_no` 三个键；标题、正文、修改原因、事件键及其他自由文本/扩展字段均拒绝。版本必须为非布尔正整数，并校验初始版本、编辑递增和撤回版本不变。系统公告手动编辑/撤回被拒绝。ORG 既有审计动作未修改。
+- 初版 10/10（0.288 秒）证据保留为历史记录；P2 整改后使用一次性独立 MySQL 8.0.46/InnoDB 仅运行 `audit.test_announcement_contract` 与 `audit.test_announcement_contract_mysql`：**16/16 通过（离线 7 + MySQL 9），0.693 秒，0 失败/错误/跳过**，测试库和临时实例已清理。覆盖六种手动角色/范围组合真实落库、错误组合、系统公告手动编辑/撤回拒绝、合法同语义重放返回原审计 ID 且不新增记录、跨实验室重放拒绝、快照及其他审计语义冲突拒绝且不新增成功审计、冲突后外层业务事务回滚、非法载荷与审计写入失败回滚。未重复 QUAL 5 项、A 公告业务测试、M2 全量或 P09。Django check 与 `git diff --check` 通过。
+
+## 2026-12-16 M3.C02 故障恢复记录与范围查询（C，首批 TESTED）
+
+- 基于 `main` `5235ad8`，关联 UC-19、BR-FAULT-19～23/26/27、BR-NOTICE-28/29 和 SEC-REQ-23。`FaultBookingRecovery` 按故障一对一保存真实恢复主键、操作者、开放时间和 `with_repair`。`fault.selectors.get_booking_recovery_in_lab` 同时核验实验室、故障和恢复记录，供 A03 使用实际 `recovery_id` 绑定公告。[接口及事件契约](interfaces.md#c02-故障恢复记录与-a03-系统公告)
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 上执行 `python manage.py test --noinput --verbosity 2 fault equipment.test_fault_intake_mysql notice.test_c_notifications_mysql`，**39/39** 通过，耗时 3.290 秒，0 失败、0 错误、0 跳过。新增测试验证双连接一对一约束、必填字段及外键保护、已归档历史查询与跨实验室绑定反例。Django check、迁移一致性和空库迁移 **30/30** 通过，测试库及临时实例已清理。
+- 真实修复、开放预约、三类系统公告及成功审计的同事务联验归 C02 下一批，M3.C02 保持 IN_PROGRESS。
+
 ## 2026-12-16 M3.B02 PR #48 P2 审批成员关系区间整改（B，待 C 复审）
 
 - 基线为 PR #48 HEAD `2d91815ba68b837522a6358e46e672a430cec483`。C 独立 MySQL 复验 49/49 通过、5.685 秒、0 跳过，并确认 Django check、迁移一致性和空库迁移 29/29；本批未重复这些全量检查。
@@ -1429,6 +1448,12 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 - PR #44 原 HEAD `ae71fdd` 基于 `73ec421`，与已合入的 #45～#48 在 `audit/services.py`、`docs/PLAN.md`、`docs/PROGRESS.md` 存在合并冲突。本批将 `origin/main=5235ad8` 合并进 `feature/audit-query`，保留两侧能力：`AUDIT_QUERIED` 的独立事务写入与 QUAL 生命周期审计分发并存；文档合并 #45～#48 事实与 B04 证据，未改动公告审计或其他模块生产行为。
 - 冲突解决不改业务逻辑，按授权未重复已有 64 项审计测试；提交后仅做 `git diff --check` 与 Django 系统检查，并转 Ready for review 请求 C 人工确认，不自行合并。
+
+### 2026-12-16 再同步最新 main=be04823 与收尾
+
+- #45～#50（含公告审计 #49、故障恢复 #50）已全部合入 main，最新基线 `be04823`；PR #44 已是正式 PR（非 Draft），A 已对 `ae71fdd` 增量 APPROVE，C 尚未确认。
+- 本批将 `origin/main=be04823` 合入 `feature/audit-query`：`audit/services.py` 同时保留 `_QUERY_ACTIONS` 的字段校验与 `ANNOUNCEMENT_ACTIONS` 分发，公告重放及 QUAL 生命周期等分发来自 main 未改；`docs/PLAN.md` 合并 #49 已合入状态、C02 `#50` 进展与 B04 最新 PR 状态；未改动查询实现、权限隔离、字段投影、分页或原 P2/P3 整改。
+- 仅针对受冲突整合影响的公共审计与查询入口做定向复验（见本轮命令与结果）；未重跑 #49/#50 或其他模块已通过测试，90 天保留策略仍留待 M4。
 
 ### 2026-12-16 M3.A03 QUAL 被动变化通知（A）
 
