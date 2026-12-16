@@ -1,0 +1,14 @@
+{% extends "workspace.html" %}
+{% block title %}故障报告详情{% endblock %}
+{% block content %}
+<h1>故障报告详情</h1>
+<dl class="card">
+    <dt>设备</dt><dd>{{ item.equipment.name }}</dd>
+    <dt>报告时间</dt><dd><time datetime="{{ item.reported_at|date:'c' }}">{{ item.reported_at|date:'Y-m-d H:i' }}</time></dd>
+    <dt>发生阶段</dt><dd>{{ item.get_occurrence_stage_display }}</dd>
+    <dt>状态</dt><dd>{{ item.get_status_display }}</dd>
+    <dt>故障现象</dt><dd>{{ item.description|linebreaksbr }}</dd>
+</dl>
+<p><a href="{% url 'fault:device_status' lab.id item.equipment_id %}">查询设备故障状态</a></p>
+<p><a href="{% url 'fault:my_reports' lab.id %}">返回我的故障报告</a></p>
+{% endblock %}

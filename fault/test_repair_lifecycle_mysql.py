@@ -20,11 +20,18 @@ from equipment.models import Equipment, EquipmentCategory
 from notice.models import Announcement, AnnouncementRevision
 from org.models import Lab, LabMembership
 from reservation.models import Reservation
+from reservation.services import cancel_unstarted_reservations
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import UsageRecord
 from workflows.announcements import publish_system_announcement
 
-from .lifecycle import complete_fault_repair, reopen_fault_booking
+from .lifecycle import (
+    complete_fault_repair,
+    confirm_fault_report,
+    dismiss_fault_report,
+    reopen_fault_booking,
+    scrap_fault_report,
+)
 from .models import ActiveFault, FaultBookingRecovery, FaultReport
 from .selectors import get_booking_recovery_in_lab
 
@@ -91,6 +98,22 @@ class FaultRepairLifecycleMySQLTests(BusinessMySQLTestCase):
     def reopen(self, ctx):
         return reopen_fault_booking(ctx=ctx, equipment_id=self.device.pk, fault_id=self.fault.pk)
 
+    def reported_device(self):
+        FaultReport.objects.filter(pk=self.fault.pk).update(
+            status=FaultReport.Status.REPORTED, confirmed_by=None, confirmed_at=None,
+        )
+        Equipment.objects.filter(pk=self.device.pk).update(status=Equipment.Status.SUSPECTED_FAULT)
+
+    def pending_reservation(self):
+        start = timezone.now() + timedelta(hours=1)
+        end = start + timedelta(hours=1)
+        return Reservation.objects.create(
+            membership=self.reporter, equipment=self.device, status=Reservation.Status.PENDING,
+            approval_method=Reservation.ApprovalMethod.MANUAL, start_at=start,
+            end_at=end, effective_end_at=end, lab_name_snapshot=self.lab.name,
+            equipment_name_snapshot=self.device.name,
+        )
+
     def publish(self, ctx, event_type, recovery=None):
         event_key = f"fault:{self.fault.pk}:1:{event_type.lower()}"
         data = {"fault_id": self.fault.pk}
@@ -155,24 +178,83 @@ class FaultRepairLifecycleMySQLTests(BusinessMySQLTestCase):
         self.assertCountEqual(AuditLog.objects.values_list("target_id", flat=True), [repaired.pk, reopened.pk])
 
     def test_reopening_after_dismissal_creates_only_a_separate_recovery(self):
-        FaultReport.objects.filter(pk=self.fault.pk).update(
-            status=FaultReport.Status.DISMISSED, confirmed_by=None, confirmed_at=None,
-            closed_by=self.leader, closed_at=timezone.now(), closure_note="private inspection",
-        )
-        ActiveFault.objects.filter(fault=self.fault).delete()
-        Equipment.objects.filter(pk=self.device.pk).update(status=Equipment.Status.AVAILABLE)
+        self.reported_device()
+        reservation = self.pending_reservation()
+
+        with self.operation() as ctx:
+            dismissed = dismiss_fault_report(
+                ctx=ctx, equipment_id=self.device.pk, fault_id=self.fault.pk, closure_note="private inspection",
+            )
+        self.assertEqual((dismissed.status, dismissed.closed_by_id, dismissed.closed_at),
+                         ("DISMISSED", self.leader.pk, ctx.now))
+        self.assertFalse(ActiveFault.objects.filter(fault=self.fault).exists())
+        self.device.refresh_from_db()
+        self.assertEqual((self.device.status, self.device.booking_open), ("AVAILABLE", False))
 
         with self.operation(self.peer) as ctx:
             recovery = self.reopen(ctx)
             row = self.publish(ctx, "BOOKING_REOPENED", recovery)
 
         self.fault.refresh_from_db()
+        reservation.refresh_from_db()
+        self.assertEqual(reservation.status, "PENDING")
         self.assertEqual((self.fault.status, self.fault.closed_by_id), ("DISMISSED", self.leader.pk))
         self.assertEqual((recovery.with_repair, recovery.reopened_by_id), (False, self.peer.pk))
         self.assertNotIn("维修", row.content)
         self.assertNotIn("private", row.content)
         self.assertEqual(Announcement.objects.count(), 1)
         self.assertEqual(AuditLog.objects.get().target_id, row.pk)
+
+    def test_confirmation_keeps_marker_and_composes_cancellation_and_audited_announcement(self):
+        self.reported_device()
+        reservation = self.pending_reservation()
+
+        with self.operation(self.peer) as ctx:
+            confirmed = confirm_fault_report(
+                ctx=ctx, equipment_id=self.device.pk, fault_id=self.fault.pk,
+                confirmation_note="  private diagnostic  ",
+            )
+            changes = cancel_unstarted_reservations(
+                ctx=ctx, reservation_ids=[reservation.pk], reason_code="FAULT_CONFIRMED",
+            )
+            row = self.publish(ctx, "FAULT_CONFIRMED")
+
+        self.assertEqual(changes, [reservation.pk])
+        reservation.refresh_from_db()
+        self.assertEqual((reservation.status, reservation.cancel_reason), ("CANCELLED", "FAULT_CONFIRMED"))
+        self.assertEqual(
+            (confirmed.status, confirmed.confirmed_by_id, confirmed.confirmed_at, confirmed.confirmation_note),
+            ("CONFIRMED", self.peer.pk, ctx.now, "private diagnostic"),
+        )
+        self.device.refresh_from_db()
+        self.assertEqual((self.device.status, self.device.booking_open), ("FAULTED", False))
+        self.assertTrue(ActiveFault.objects.filter(fault=self.fault, equipment=self.device).exists())
+        self.assertNotIn("private", row.content)
+        self.assertEqual(AuditLog.objects.get().target_id, row.pk)
+        with self.assertRaises(StateConflict), self.operation() as ctx:
+            confirm_fault_report(ctx=ctx, equipment_id=self.device.pk, fault_id=self.fault.pk,
+                                 confirmation_note="duplicate")
+
+    def test_scrap_requires_processed_reservations_and_does_not_advertise_repair(self):
+        reservation = self.pending_reservation()
+        with self.assertRaises(StateConflict), self.operation() as ctx:
+            scrap_fault_report(ctx=ctx, equipment_id=self.device.pk, fault_id=self.fault.pk,
+                               closure_note="Beyond repair")
+        self.assert_confirmed_and_closed_for_booking()
+
+        with self.operation() as ctx:
+            cancel_unstarted_reservations(ctx=ctx, reservation_ids=[reservation.pk], reason_code="FAULT_CONFIRMED")
+            scrapped = scrap_fault_report(ctx=ctx, equipment_id=self.device.pk, fault_id=self.fault.pk,
+                                          closure_note="Beyond repair")
+        self.device.refresh_from_db()
+        self.assertEqual((self.device.status, self.device.booking_open), ("ARCHIVED", False))
+        self.assertEqual((scrapped.status, scrapped.closed_by_id, scrapped.closed_at, scrapped.closure_note),
+                         ("SCRAPPED", self.leader.pk, ctx.now, "Beyond repair"))
+        self.assertFalse(ActiveFault.objects.filter(fault=self.fault).exists())
+        self.assertFalse(FaultBookingRecovery.objects.exists())
+        self.assertFalse(Announcement.objects.exists())
+        with self.assertRaises(StateConflict), self.operation() as ctx:
+            self.reopen(ctx)
 
     def test_confirmed_safe_stop_is_required_to_reopen_after_repair(self):
         end = self.fault.reported_at + timedelta(hours=1)

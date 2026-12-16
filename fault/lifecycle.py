@@ -1,12 +1,19 @@
-"""Internal FAULT repair persistence for a caller-owned business transaction."""
+"""Internal FAULT lifecycle persistence for a caller-owned business transaction."""
 
 from common.context import OperationContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
 from common.transactions import business_savepoint
 from equipment.models import Equipment
-from equipment.services import complete_equipment_repair, reopen_equipment_booking
+from equipment.services import (
+    archive_scrapped_equipment,
+    complete_equipment_repair,
+    confirm_equipment_fault,
+    dismiss_equipment_fault,
+    reopen_equipment_booking,
+)
 from org.permissions import require_lab_leader
+from reservation.selectors import list_unstarted_reservation_ids
 
 from .models import ActiveFault, FaultBookingRecovery, FaultReport
 
@@ -47,6 +54,101 @@ def _has_confirmed_fact(fault, now):
     )
 
 
+def _lock_open_marker(*, ctx, equipment, fault, expected_status):
+    if expected_status == FaultReport.Status.CONFIRMED:
+        history_matches = _has_confirmed_fact(fault, ctx.now)
+    else:
+        history_matches = (
+            fault.confirmed_by_id is None and fault.confirmed_at is None and fault.reported_at <= ctx.now
+        )
+    if (fault.status != expected_status or fault.closed_at is not None or fault.closed_by_id is not None
+            or not history_matches or FaultBookingRecovery.objects.filter(fault_id=fault.pk).exists()):
+        raise StateConflict("当前故障状态不允许此操作。")
+    marker = ActiveFault.objects.select_for_update().filter(
+        equipment_id=equipment.pk, fault_id=fault.pk,
+    ).first()
+    if marker is None:
+        raise StateConflict("缺少对应的开放故障标记。")
+    return marker
+
+
+def _note(note):
+    if not isinstance(note, str):
+        raise InvalidInput()
+    note = note.strip()
+    if not 0 < len(note) <= 500:
+        raise InvalidInput("故障处理说明须包含 1～500 个字符。")
+    return note
+
+
+def _close_fault(*, ctx, fault, marker, status, note):
+    fault.status = status
+    fault.closed_by_id = ctx.actor_id
+    fault.closed_at = ctx.now
+    fault.closure_note = note
+    fault.save(update_fields=("status", "closed_by", "closed_at", "closure_note"))
+    marker.delete()
+
+
+def confirm_fault_report(
+    *, ctx: OperationContext, equipment_id: int, fault_id: int, confirmation_note: str,
+) -> FaultReport:
+    """Confirm the currently reported fault and stop booking in the caller's savepoint.
+
+    The caller revalidates Session under locks and owns reservation cancellation,
+    the business audit, and required notifications and publication.
+    """
+    with business_savepoint():
+        equipment, fault = _lock_target(ctx=ctx, equipment_id=equipment_id, fault_id=fault_id)
+        note = _note(confirmation_note)
+        _lock_open_marker(ctx=ctx, equipment=equipment, fault=fault, expected_status=FaultReport.Status.REPORTED)
+        fault.status = FaultReport.Status.CONFIRMED
+        fault.confirmed_by_id = ctx.actor_id
+        fault.confirmed_at = ctx.now
+        fault.confirmation_note = note
+        fault.save(update_fields=("status", "confirmed_by", "confirmed_at", "confirmation_note"))
+        changed = confirm_equipment_fault(ctx=ctx, equipment_id=equipment.pk, fault_id=fault.pk)
+        if changed != equipment.pk:
+            raise StateConflict("确认故障须对应本次设备停用。")
+        return fault
+
+
+def dismiss_fault_report(
+    *, ctx: OperationContext, equipment_id: int, fault_id: int, closure_note: str,
+) -> FaultReport:
+    """Dismiss a reported fault while preserving reservations and keeping booking closed."""
+    with business_savepoint():
+        equipment, fault = _lock_target(ctx=ctx, equipment_id=equipment_id, fault_id=fault_id)
+        note = _note(closure_note)
+        marker = _lock_open_marker(
+            ctx=ctx, equipment=equipment, fault=fault, expected_status=FaultReport.Status.REPORTED,
+        )
+        _close_fault(ctx=ctx, fault=fault, marker=marker, status=FaultReport.Status.DISMISSED, note=note)
+        changed = dismiss_equipment_fault(ctx=ctx, equipment_id=equipment.pk, fault_id=fault.pk)
+        if changed != equipment.pk:
+            raise StateConflict("误报关闭须对应本次设备健康状态变化。")
+        return fault
+
+
+def scrap_fault_report(
+    *, ctx: OperationContext, equipment_id: int, fault_id: int, closure_note: str,
+) -> FaultReport:
+    """Close a confirmed fault as scrapped after pending reservations are processed."""
+    with business_savepoint():
+        equipment, fault = _lock_target(ctx=ctx, equipment_id=equipment_id, fault_id=fault_id)
+        note = _note(closure_note)
+        marker = _lock_open_marker(
+            ctx=ctx, equipment=equipment, fault=fault, expected_status=FaultReport.Status.CONFIRMED,
+        )
+        if list_unstarted_reservation_ids(lab_id=ctx.lab_id, equipment_id=equipment.pk):
+            raise StateConflict("须先处理未执行预约才可报废归档。")
+        _close_fault(ctx=ctx, fault=fault, marker=marker, status=FaultReport.Status.SCRAPPED, note=note)
+        changed = archive_scrapped_equipment(ctx=ctx, equipment_id=equipment.pk, fault_id=fault.pk)
+        if changed != equipment.pk:
+            raise StateConflict("报废须对应本次设备归档。")
+        return fault
+
+
 def _record_actual_reopening(*, ctx, equipment, fault, with_repair):
     previous = FaultBookingRecovery.objects.select_for_update().filter(fault_id=fault.pk).first()
     if previous is not None and not equipment.booking_open:
@@ -75,26 +177,14 @@ def complete_fault_repair(
     in the same caller-owned savepoint. A repair without reopening returns None.
     """
     with business_savepoint():
-        if type(reopen_booking) is not bool or not isinstance(closure_note, str):
+        if type(reopen_booking) is not bool:
             raise InvalidInput()
-        closure_note = closure_note.strip()
-        if not 0 < len(closure_note) <= 500:
-            raise InvalidInput("维修说明须包含 1～500 个字符。")
         equipment, fault = _lock_target(ctx=ctx, equipment_id=equipment_id, fault_id=fault_id)
-        marker = ActiveFault.objects.select_for_update().filter(
-            equipment_id=equipment.pk, fault_id=fault.pk,
-        ).first()
-        if (fault.status != FaultReport.Status.CONFIRMED or fault.closed_at is not None
-                or fault.closed_by_id is not None or not _has_confirmed_fact(fault, ctx.now)
-                or marker is None or FaultBookingRecovery.objects.filter(fault_id=fault.pk).exists()):
-            raise StateConflict("仅当前已确认故障可完成维修。")
-
-        fault.status = FaultReport.Status.RESOLVED
-        fault.closed_by_id = ctx.actor_id
-        fault.closed_at = ctx.now
-        fault.closure_note = closure_note
-        fault.save(update_fields=("status", "closed_by", "closed_at", "closure_note"))
-        marker.delete()
+        note = _note(closure_note)
+        marker = _lock_open_marker(
+            ctx=ctx, equipment=equipment, fault=fault, expected_status=FaultReport.Status.CONFIRMED,
+        )
+        _close_fault(ctx=ctx, fault=fault, marker=marker, status=FaultReport.Status.RESOLVED, note=note)
         changed = complete_equipment_repair(ctx=ctx, equipment_id=equipment.pk, fault_id=fault.pk)
         if changed != equipment.pk:
             raise StateConflict("维修须对应本次设备健康状态变化。")

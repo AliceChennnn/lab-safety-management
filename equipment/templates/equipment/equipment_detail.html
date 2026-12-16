@@ -6,5 +6,8 @@
 <p>型号：{{ item.model|default:"未填写" }}</p><p>位置：{{ item.location|default:"未填写" }}</p>
 <p>状态：{{ item.status }} · {% if item.booking_open %}已开放预约{% else %}未开放预约{% endif %}</p>
 <p>{{ item.description|default:"暂无描述"|linebreaksbr }}</p></section>
+<p><a href="{% url 'reservation:availability' lab.id item.id %}">查询预约时段</a> ·
+<a href="{% url 'fault:device_status' lab.id item.id %}">故障状态</a>
+{% if item.status != 'ARCHIVED' %} · <a href="{% url 'fault:report' lab.id %}?equipment_id={{ item.id }}">报告故障</a>{% endif %}</p>
 {% if leader and item.status != 'ARCHIVED' %}<p><a class="button" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a></p>{% endif %}
 {% endblock %}
