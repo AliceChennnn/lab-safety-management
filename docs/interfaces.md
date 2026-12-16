@@ -68,9 +68,9 @@ M3.B01 基础批已提供：
 
 成功审计动作分别为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`target_type="USER"`，仅接受 `PLATFORM_ADMIN` 的 `OperationContext`，快照分别为 `{"status":"ACTIVE"} → {"status":"DISABLED"}` 和 `{"status":"DISABLED"} → {"status":"ACTIVE"}`，不记录密码、Session、IP 以外请求正文或业务私人字段。成功审计返回的审计主键用于账号通知稳定键。拒绝及已确认回滚失败在事务外按既有标准原因码调用 `record_denial`；`CommitOutcomeUnknown`、`PostCommitError` 不补写失败审计、不自动重试。
 
-A 已确认账号生命周期通知不延后：真实状态变化和成功审计写入后，在同一外层事务调用 NOTICE；禁用和恢复均通知实际目标账号本人，包含 ADMIN 与 BUSINESS。事件为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`scope=PLATFORM`、`lab_id=None`、`target_type="USER"`、`target_id=实际账号 ID`、`data={}`，不提供跳转目标。稳定键分别为 `user:{uid}:{audit_id}:disabled`、`user:{uid}:{audit_id}:restored`，其中 `audit_id` 是本次实际状态转换的成功审计主键。重复禁用/恢复在状态保护阶段拒绝，不产生新审计或通知；通知失败随业务事务回滚。NOTICE 事件模板、USER 目标绑定和 ADMIN/BUSINESS 接收人校验由 A 在 NOTICE 模块补齐；在该注册合入前，B 工作流保留真实 `notice.create_notification` 调用，B 侧 MySQL 用例在 NOTICE 服务边界使用 mock 校验参数，不把该 mock 声称为 NOTICE 真实联调通过。
+A 已确认账号生命周期通知不延后：真实状态变化和成功审计写入后，在同一外层事务调用 NOTICE；禁用和恢复均通知实际目标账号本人，包含 ADMIN 与 BUSINESS。事件为 `ACCOUNT_DISABLED`、`ACCOUNT_RESTORED`，`scope=PLATFORM`、`lab_id=None`、`target_type="USER"`、`target_id=实际账号 ID`、`data={}`，不提供跳转目标。稳定键分别为 `user:{uid}:{audit_id}:disabled`、`user:{uid}:{audit_id}:restored`，其中 `audit_id` 是本次实际状态转换的成功审计主键。重复禁用/恢复在状态保护阶段拒绝，不产生新审计或通知；通知失败随业务事务回滚。#45 已注册事件、USER 目标和 ADMIN/BUSINESS 接收人校验；B01 已通过真实 workflow 落库联合测试，`data={}` 是写入服务调用入参，`Notification` 模型不持久化独立 data 字段。
 
-禁用 `BUSINESS` 账号时，本批在同一事务调用 `leave.lifecycle.cancel_disabled_user_pending`。`due_ids` 与 `changed_ids` 分开处理：自然到期/完成记录使用 SYSTEM 上下文和 `LEAVE_EXPIRED`/`LEAVE_COMPLETED` 审计，其中待审到期复用既有 `LEAVE_EXPIRED` 通知；实际因禁用取消的待审请假使用 `LEAVE_CANCELLED` 审计和 `LEAVE_CANCELLED_BY_DISABLE` 通知。已批准未到期请假保留，恢复账号不恢复已取消、到期或完成的旧请假。设备创建类待审策略已接入下文受限接口；预约批量取消和使用异常/占用仍以对应 owner 正式批量接口为准，接口未就绪前不得在账号 workflow 中直接改这些模块内部状态。
+禁用 `BUSINESS` 账号时，本批在同一事务调用 `leave.lifecycle.cancel_disabled_user_pending`。`due_ids` 与 `changed_ids` 分开处理：自然到期/完成记录使用 SYSTEM 上下文和 `LEAVE_EXPIRED`/`LEAVE_COMPLETED` 审计，其中待审到期复用既有 `LEAVE_EXPIRED` 通知；实际因禁用取消的待审请假使用 `LEAVE_CANCELLED` 审计和 `LEAVE_CANCELLED_BY_DISABLE` 通知。已批准未到期请假保留，恢复账号不恢复已取消、到期或完成的旧请假。设备创建类待审策略已接入下文受限接口。预约侧现有 `list_unstarted_reservation_ids`、`cancel_unstarted_reservations`、`expire_reservations` 均以具体 LAB/成员关系或显式预约 ID 为边界，取消原因白名单尚无 `ACCOUNT_DISABLED`；使用侧 `record_usage_anomaly_state` 虽接受 `ACCOUNT_DISABLED` 且不释放 `ActiveUsage`，但缺少按账号枚举活动使用及平台跨实验室编排。C 的账号级批量契约就绪前，B01 不直接改预约/使用模块内部状态。
 
 业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
 
@@ -549,7 +549,7 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 | `has_active_usage_in_lab(lab_id)` | bool | 判断实验室解散前置条件 |
 | `has_active_usage_for_member(membership_id)` | bool | 判断成员正常退出/移除前置条件 |
 | `has_usage_leave_conflict(*, membership_id, start_at, end_at, now)` | bool | 同成员同 lab 的未结束实际使用，预约区间重叠或存在未结束超时使用 |
-| `mark_usage_anomaly(*, usage_id, anomaly_type, occurred_at, ctx)` | UsageAnomaly | (usage,type) 唯一；首次终止授权时间/原因不可复活；通知/审计；不得释放 ActiveUsage |
+| `record_usage_anomaly_state(*, usage_id, anomaly_type, occurred_at, ctx)` | `(UsageAnomaly, created)` | (usage,type) 唯一；首次终止授权时间/原因不可复活；不释放 `ActiveUsage`。调用方负责审计/通知及实际停止后的结束流程 |
 | `finish_usage(*, usage_id, condition, remark, reason, ctx)` | UsageRecord | 本人有效身份或当地负责人、确认实际安全停止；处理此前到期/超时；释放实际与完整剩余 slot；发现故障由 workflow 协调 |
 | `get_open_fault(equipment_id)` | FaultReport or None | 通过 ActiveFault，内部范围查询 |
 | `report_fault(*, equipment_id, description, occurrence_stage, usage_id=None, ctx)` | FaultReportResult | 有效当地成员（或合法代结束流程），锁内校验有效实验室、设备同 lab 且非 ARCHIVED；不要求资格、有效预约、开始窗口、无请假冲突或空闲；可选 usage_id 必须由服务端核实关联及授权，不允许借此读他人记录；同设备开放事件唯一；重复提示、原报告不覆盖；C 创建 FaultReport 与 ActiveFault，返回 FaultReportResult(report, created) 供同事务的故障 workflow 完成联动 |
@@ -563,6 +563,8 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 - `expire_reservations` 仅接受 SYSTEM / LAB，`now` 与 `ctx.now` 须为同一时刻。PENDING 在 `start_at <= now` 时过期，APPROVED 在 `start_at + 15 分钟 <= now` 时过期。未到期、缺失、跨范围及不适用的状态跳过。过期不写取消人、取消时间或取消原因。
 - `cancel_unstarted_reservations` 对缺失或越界 ID 整批抛 `ResourceNotFound`，对尚未物化的已到期预约抛 `StateConflict`。确认本批原因与上下文角色的对应关系为 `LEAVE_APPROVED`、`MEMBER_REMOVED`、`FAULT_CONFIRMED` 对应 LEADER，`MEMBER_EXIT` 对应 MEMBER，`LAB_DISSOLVED` 对应 LAB 范围内的 PLATFORM_ADMIN。触发业务负责进一步核验实际对象与权限。取消记录保存实际取消人、时间及受限原因码。
 - 触发 workflow 是预约取消审计与通知的唯一生成层，按实际取消 ID 写入。同一入口中的独立到期协调逻辑仅按实际过期 ID 写 SYSTEM 审计和必要通知，并在用户操作保存点之前运行。正式故障确认用 `RESERVATION_CANCELLED_BY_FAULT`，其他被动取消用 `RESERVATION_CANCELLED`。原因文案白名单及 AUDIT 对应动作联调待完成。RES 内部服务只写预约及其时段。
+
+账号禁用场景尚缺 C 侧批量契约：需要从平台 `user_id` 跨实验室解析成员关系、锁内区分自然到期与禁用取消并返回实际 ID，同时把 `ACCOUNT_DISABLED` 纳入取消原因、角色/审计/通知白名单。使用侧需要按账号枚举未结束实际使用的只读/锁定入口，并明确平台禁用时逐条写 `ACCOUNT_DISABLED` 异常、审计和负责人通知的编排边界；异常写入不得删除 `ActiveUsage` 或自动结束实际使用。现有 `record_usage_anomaly_state` 可作为单条使用记录的底层写服务，但不能替代上述账号级查询与 workflow 契约。
 
 C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其内部 `report_fault_in_transaction` 与 C 服务 `report_fault` 接受相同的关键字参数，返回相同的 FaultReportResult，要求调用方持有已授权外层事务。普通报告使用自己的外层事务，开始/结束使用入口在原有已授权事务和保存点内复用同一协调逻辑。C 的 `report_fault` 返回 `FaultReportResult(report: FaultReport, created: bool)`，此结果仅供内部使用。created=True 时，协调者调用 B 的 `mark_equipment_suspected_fault`、C 的 `mark_usage_anomaly`（有实际使用时），并调用 A 的 NOTICE 与 B 的 AUDIT 各记录首次报告应有的消息与成功审计。使用异常为独立事件，按自身规则去重、通知及审计。created=False 时保留原报告并提示已有事件，跳过首次报告全部联动。故障确认时才批量取消未执行预约。
 

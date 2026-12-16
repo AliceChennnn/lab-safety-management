@@ -1,7 +1,6 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -15,12 +14,13 @@ from audit.models import AuditLog, Result
 from audit.services import Action
 from common.context import OperationContext, RequestContext
 from common.enums import ActorRole, Scope
-from common.exceptions import AccessDenied, AuthRequired, StateConflict
+from common.exceptions import AccessDenied, AuthRequired, ResourceNotFound, StateConflict
 from common.transactions import business_transaction, lock_users
 from equipment.models import EquipmentPolicyRequest
 from equipment.services import invalidate_disabled_user_creation_requests
 from leave.models import LeaveRequest
 from notice.models import Notification
+from notice.selectors import get_my_notification, get_unread_count, list_my_notifications
 from org.models import Lab, LabMembership
 from tests.mysql import BusinessMySQLTestCase
 from workflows.accounts import disable_account, restore_account
@@ -37,19 +37,6 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         self.member = self.user("b01-member")
         self.admin_key = self.login(self.admin)
         self.other_admin_key = self.login(self.other_admin)
-
-        # A owns ACCOUNT_DISABLED/RESTORED registration and USER target binding.
-        # Keep B workflow tests at the NOTICE service boundary until that lands.
-        account_notice_patcher = patch(
-            "workflows.accounts.notice.create_notification",
-            side_effect=self.fake_account_notice,
-        )
-        self.account_notice = account_notice_patcher.start()
-        self.addCleanup(account_notice_patcher.stop)
-
-    @staticmethod
-    def fake_account_notice(*, recipient_id, **kwargs):
-        return SimpleNamespace(recipient_id=recipient_id, **kwargs)
 
     def user(self, username, account_type=User.AccountType.BUSINESS):
         user = User(username=username, account_type=account_type)
@@ -208,19 +195,14 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         disabled_audit = AuditLog.objects.get(
             action=Action.ACCOUNT_DISABLED, target_id=self.member.pk, result=Result.SUCCESS,
         )
-        disable_notice = next(
-            call.kwargs for call in self.account_notice.call_args_list
-            if call.kwargs["event_type"] == "ACCOUNT_DISABLED"
+        disable_notice = Notification.objects.get(
+            event_type="ACCOUNT_DISABLED", recipient_id=self.member.pk,
+            target_type="USER", target_id=self.member.pk, lab_id__isnull=True,
         )
-        self.assertEqual(disable_notice["recipient_id"], self.member.pk)
-        self.assertEqual(disable_notice["target_type"], "USER")
-        self.assertEqual(disable_notice["target_id"], self.member.pk)
-        self.assertEqual(disable_notice["data"], {})
         self.assertEqual(
-            disable_notice["event_key"],
+            disable_notice.event_key,
             f"user:{self.member.pk}:{disabled_audit.pk}:disabled",
         )
-        self.assertIsNone(disable_notice["ctx"].lab_id)
 
         restored = restore_account(
             request_ctx=self.context(self.admin, self.admin_key),
@@ -238,15 +220,14 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         restored_audit = AuditLog.objects.get(
             action=Action.ACCOUNT_RESTORED, target_id=self.member.pk, result=Result.SUCCESS,
         )
-        restore_notice = next(
-            call.kwargs for call in self.account_notice.call_args_list
-            if call.kwargs["event_type"] == "ACCOUNT_RESTORED"
+        restore_notice = Notification.objects.get(
+            event_type="ACCOUNT_RESTORED", recipient_id=self.member.pk,
+            target_type="USER", target_id=self.member.pk, lab_id__isnull=True,
         )
         self.assertEqual(
-            restore_notice["event_key"],
+            restore_notice.event_key,
             f"user:{self.member.pk}:{restored_audit.pk}:restored",
         )
-        self.assertEqual(restore_notice["recipient_id"], self.member.pk)
         self.assertTrue(
             AuditLog.objects.filter(
                 action=Action.ACCOUNT_RESTORED,
@@ -256,6 +237,108 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
                 after_data={"status": "ACTIVE"},
             ).exists()
         )
+
+    def test_real_account_notifications_support_cycles_admin_and_read_history(self):
+        from notice import services as notice_services
+
+        notice_spy = patch(
+            "workflows.accounts.notice.create_notification",
+            wraps=notice_services.create_notification,
+        )
+        account_notice = notice_spy.start()
+        self.addCleanup(notice_spy.stop)
+        expected_keys = set()
+        for _ in range(2):
+            disable_account(
+                request_ctx=self.context(self.admin, self.admin_key),
+                target_user_id=self.member.pk,
+            )
+            disabled_audit = AuditLog.objects.filter(
+                action=Action.ACCOUNT_DISABLED, target_id=self.member.pk, result=Result.SUCCESS,
+            ).order_by("-pk").first()
+            disabled_key = f"user:{self.member.pk}:{disabled_audit.pk}:disabled"
+            disabled_notice = Notification.objects.get(event_key=disabled_key)
+            self.assertEqual(disabled_notice.event_type, "ACCOUNT_DISABLED")
+            self.assertEqual(disabled_notice.recipient_id, self.member.pk)
+            self.assertEqual(disabled_notice.target_type, "USER")
+            self.assertEqual(disabled_notice.target_id, self.member.pk)
+            self.assertIsNone(disabled_notice.lab_id)
+            expected_keys.add(disabled_key)
+
+            self.assertEqual(get_unread_count(self.member.pk), 0)
+            self.assertFalse(list_my_notifications(user_id=self.member.pk).exists())
+            with self.assertRaises(ResourceNotFound):
+                get_my_notification(user_id=self.member.pk, notification_id=disabled_notice.pk)
+
+            restore_account(
+                request_ctx=self.context(self.admin, self.admin_key),
+                target_user_id=self.member.pk,
+            )
+            restored_audit = AuditLog.objects.filter(
+                action=Action.ACCOUNT_RESTORED, target_id=self.member.pk, result=Result.SUCCESS,
+            ).order_by("-pk").first()
+            restored_key = f"user:{self.member.pk}:{restored_audit.pk}:restored"
+            restored_notice = Notification.objects.get(event_key=restored_key)
+            self.assertEqual(restored_notice.event_type, "ACCOUNT_RESTORED")
+            self.assertEqual(restored_notice.recipient_id, self.member.pk)
+            self.assertEqual(restored_notice.target_type, "USER")
+            self.assertEqual(restored_notice.target_id, self.member.pk)
+            expected_keys.add(restored_key)
+
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient_id=self.member.pk,
+                event_type__in=["ACCOUNT_DISABLED", "ACCOUNT_RESTORED"],
+            ).count(),
+            4,
+        )
+        self.assertEqual(
+            list_my_notifications(user_id=self.member.pk).count(),
+            4,
+        )
+        for notice in Notification.objects.filter(recipient_id=self.member.pk).order_by("pk"):
+            detail = get_my_notification(user_id=self.member.pk, notification_id=notice.pk)
+            self.assertEqual(detail["id"], notice.pk)
+            self.assertTrue(detail["content"])
+        self.assertEqual(
+            {notice.event_key for notice in Notification.objects.filter(recipient_id=self.member.pk)},
+            expected_keys,
+        )
+
+        disable_account(
+            request_ctx=self.context(self.admin, self.admin_key),
+            target_user_id=self.other_admin.pk,
+        )
+        admin_audit = AuditLog.objects.get(
+            action=Action.ACCOUNT_DISABLED, target_id=self.other_admin.pk, result=Result.SUCCESS,
+        )
+        admin_notice = Notification.objects.get(
+            event_type="ACCOUNT_DISABLED", recipient_id=self.other_admin.pk,
+        )
+        self.assertEqual(
+            admin_notice.event_key,
+            f"user:{self.other_admin.pk}:{admin_audit.pk}:disabled",
+        )
+        self.assertFalse(list_my_notifications(user_id=self.other_admin.pk).exists())
+
+        restore_account(
+            request_ctx=self.context(self.admin, self.admin_key),
+            target_user_id=self.other_admin.pk,
+        )
+        self.assertEqual(
+            get_my_notification(
+                user_id=self.other_admin.pk, notification_id=admin_notice.pk,
+            )["id"],
+            admin_notice.pk,
+        )
+        account_calls = [
+            call.kwargs for call in account_notice.call_args_list
+            if call.kwargs["event_type"] in {"ACCOUNT_DISABLED", "ACCOUNT_RESTORED"}
+        ]
+        self.assertEqual(len(account_calls), 6)
+        self.assertTrue(all(call["data"] == {} for call in account_calls))
+        self.assertTrue(all(call["target_type"] == "USER" for call in account_calls))
+        self.assertTrue(all(call["ctx"].event_key == call["event_key"] for call in account_calls))
 
     def test_permission_self_last_admin_and_repeated_transitions_are_denied(self):
         member_key = self.login(self.member)
@@ -375,6 +458,20 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
             1,
         )
 
+        restore_account(
+            request_ctx=self.context(self.admin, self.admin_key),
+            target_user_id=self.member.pk,
+        )
+        pending.refresh_from_db()
+        approved.refresh_from_db()
+        self.assertEqual(pending.status, LeaveRequest.Status.CANCELLED)
+        self.assertEqual(pending.termination_reason, "ACCOUNT_DISABLED")
+        self.assertEqual(approved.status, LeaveRequest.Status.APPROVED)
+        self.assertEqual(
+            AuditLog.objects.filter(action=Action.LEAVE_CANCELLED, target_id=pending.pk).count(),
+            1,
+        )
+
     def test_due_pending_leave_uses_system_expiry_audit_and_notice(self):
         now = timezone.now()
         lab = Lab.objects.create(name="B01 Due Lab", created_by=self.admin)
@@ -460,6 +557,35 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(self.member.session_version, 1)
         self.assertFalse(
             AuditLog.objects.filter(action=Action.ACCOUNT_DISABLED, result=Result.SUCCESS).exists()
+        )
+        self.assertTrue(
+            AuditLog.objects.filter(
+                action=Action.ACCOUNT_DISABLED,
+                result=Result.FAILED,
+                reason_code="SERVICE_UNAVAILABLE",
+                target_id=self.member.pk,
+            ).exists()
+        )
+
+    def test_account_notice_failure_rolls_back_state_version_audit_and_notification(self):
+        with self.assertRaises(DatabaseError):
+            with patch(
+                "workflows.accounts.notice.create_notification",
+                side_effect=DatabaseError("injected account notice failure"),
+            ):
+                disable_account(
+                    request_ctx=self.context(self.admin, self.admin_key),
+                    target_user_id=self.member.pk,
+                )
+
+        self.member.refresh_from_db()
+        self.assertTrue(self.member.is_active)
+        self.assertEqual(self.member.session_version, 1)
+        self.assertFalse(
+            AuditLog.objects.filter(action=Action.ACCOUNT_DISABLED, result=Result.SUCCESS).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(event_type="ACCOUNT_DISABLED").exists()
         )
         self.assertTrue(
             AuditLog.objects.filter(

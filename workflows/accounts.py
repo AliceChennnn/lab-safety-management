@@ -1,8 +1,9 @@
 """Platform account disable/restore workflow.
 
 Cross-module side effects are limited to public lifecycle services whose contracts
-are present on the current main branch. Reservation, equipment policy, usage
-anomaly and notice orchestration gaps are intentionally not faked here.
+are present on the current main branch. Account NOTICE, leave cancellation/expiry
+and pending equipment-request invalidation are integrated. Reservation batch
+cancellation and usage anomaly/occupation orchestration gaps are not faked here.
 """
 from __future__ import annotations
 

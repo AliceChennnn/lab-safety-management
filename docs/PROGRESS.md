@@ -4,6 +4,15 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3.B01 真实 ACCOUNT NOTICE 联合验收（B，IN_PROGRESS）
+
+- `feature/account-disable-restore` 已同步最新 `origin/main=89da0c6`（含 #45、#46、#47）。rebase 后三个 B01 提交为 `f44d9af`、`758bdc5`、`6fbd802`；真实 NOTICE 联调、测试修正和文档更新作为后续独立增量提交。
+- 本轮未改变账号 workflow 的业务写入顺序：`workflows/accounts.py` 在账号状态、Session 版本和成功审计落库后，已直接调用 `notice.create_notification`。仅更新模块说明，去掉“NOTICE/设备策略仍为缺口”的过期描述。
+- `workflows/test_account_disable_mysql.py` 删除全局 `notice.create_notification` 假实现和 `SimpleNamespace` 回执，改为查询真实 `Notification` 与 `notice.selectors`。新增/加强覆盖：BUSINESS 连续两轮禁用→恢复产生 4 条独立通知；ADMIN 禁用/恢复接收人绑定；`target_type=USER`、`target_id`、空实验室、稳定键、`ctx.event_key == event_key` 和调用入参 `data={}`；禁用期间未读数、列表和详情均不可见，恢复并重新登录后本人历史可读；账号 NOTICE 注入失败时账号状态、`session_version`、成功审计和通知整体回滚并保留确认失败审计；恢复不复活旧 Session、已取消请假或已失效设备申请。
+- 使用一次性 MySQL 8.0.46/InnoDB 实例仅运行 `workflows.test_account_disable_mysql`：**13/13 通过，最终干净工作区复跑 25.428 秒，0 失败/错误/跳过**，测试库与临时实例自动清理。未重复运行 #45、#46、#47、#48 的独立测试，未运行 M2 全量或 P09。
+- C 侧除最新 `origin/main=89da0c6` 外，另核查最新未合并分支 `origin/feature/m2-c-res-usage-fault@8fe19dd`：`reservation.selectors.list_unstarted_reservation_ids` 仍以 LAB/可选 membership 为边界，`cancel_unstarted_reservations` 的原因/角色白名单仍为 `LEAVE_APPROVED`、`MEMBER_EXIT`、`MEMBER_REMOVED`、`LAB_DISSOLVED`、`FAULT_CONFIRMED`，没有 `ACCOUNT_DISABLED` 或跨实验室 `user_id` 批量入口；`expire_reservations` 与取消接口均返回实际 ID，但需调用方先给显式预约 ID。`usage.services.record_usage_anomaly_state(*, usage_id, anomaly_type, occurred_at, ctx)` 与 `UsageAnomaly.Type.ACCOUNT_DISABLED` 已存在且不删除 `ActiveUsage`，但仍要求 LAB 上下文、具体 `usage_id` 和活动占用标记，没有按账号枚举使用记录或平台账号 workflow 编排。
+- 因此 B01 当前只接入已具备契约的 LEAVE 与设备创建申请失效；未伪造预约批量取消或使用异常接口，未修改 C 生产代码。B01 在 C 账号级预约/使用依赖闭合前保持 `IN_PROGRESS`。本批真实 NOTICE 增量可提交并推送远端分支，但不创建完整正式 PR。
+
 ## 2026-12-16 M3.A03 账号通知（A，子项 TESTED）
 
 - `feature/account-notice`，UC-02/21、BR-AUTH-08/09/11、BR-NOTICE-11/24/26/27、SEC-REQ-04/06/15/21/24。按 B01 `40376fc` 补齐首次投递的成功审计、动作、精确快照及状态绑定，解除 12-15 的契约阻塞。接口见 §6。
@@ -1402,7 +1411,7 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 - C/P08：需要按用户批量取消未开始预约的平台 workflow 公共入口、禁用原因码与授权角色；需要按用户查询仍占用/实际使用记录及“账号禁用”异常类型，且异常不得释放 `ActiveUsage`。当前预约取消服务以 LAB 负责人上下文和预约 ID 为中心，使用异常服务以 usage/异常类型为中心，不能由平台账号 workflow 直接绕过权限和锁序调用。
 - B/EQUIP：需要按用户失效待审设备策略申请的批量公共入口，返回真实变更 ID，并明确 PLATFORM_ADMIN 触发时的 LAB 审计/通知上下文；现有 `invalidate_creation_requests` 面向实验室负责人失权检查且只返回数量，不足以稳定绑定逐条审计和通知。
-- A/NOTICE：事件名、接收人、PLATFORM/USER 目标和 `user:{uid}:{audit_id}:disabled|restored` 稳定键已由 A 确认，B 调用已预留；仍待 A 在 `notice.events` 注册 `ACCOUNT_DISABLED/ACCOUNT_RESTORED`，放开 ADMIN 与 BUSINESS 本人接收校验并完成真实对象绑定。A 合入前不宣称账号通知真实 MySQL 联调通过，也不推送/建 B01 PR。
+- A/NOTICE：事件名、接收人、PLATFORM/USER 目标和 `user:{uid}:{audit_id}:disabled|restored` 稳定键已由 A 确认，B 调用已预留；仍待 A 在 `notice.events` 注册 `ACCOUNT_DISABLED/ACCOUNT_RESTORED`，放开 ADMIN 与 BUSINESS 本人接收校验并完成真实对象绑定。A 合入前不宣称账号通知真实 MySQL 联调通过，也不推送/建 B01 PR。【2026-12-16 更新：#45 已合入 `main`，B01 真实 workflow 联合测试已通过，见文首 2026-12-16 章节；本轮仍按指令不提交、不推送、不建 PR。】
 - QUAL：main 上没有“禁用即撤销资格”的规则；当前通过账号有效性、有效负责人查询和 Session/权限重验拒绝继续操作，资格是否保留或失效仍按 BR-QUAL 与 B03 后续契约处理。
 - B04 审计查询可从最新 main 另开独立分支：`AuditLog` 字段和 `scope/lab/occurred_at`、actor、action 索引已具备，但尚无查询 selector/view/url、筛选分页、字段输出白名单和“审计访问”动作；90 天保留在应用内只追加、不提供修改删除导出，归档/清理策略仍需按部署文档确认。
 
@@ -1412,4 +1421,4 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - 增加禁用 BUSINESS 用户的跨实验室创建类待审申请受限失效入口，返回实际变化 ID；原单实验室接口及返回数量保持兼容。B01 对实际变化逐条写入平台管理员真实身份的 LAB 失效审计及既有设备通知，和账号状态、Session 版本、请假联动同事务；恢复不复活旧申请。
 - 上文 B/EQUIP 待办描述为增量前历史状态；本增量仅覆盖账号禁用导致的创建类申请失效。负责人免职和成员终止接入仍需 A 的触发 workflow 联调。
 - 测试时的未提交增量基于 `40376fc`，独立 MySQL 8.0.46/InnoDB 运行 `workflows.test_account_disable_mysql equipment.test_creation_mysql notice.test_equipment_notifications_mysql`，37/37 通过、48.466 秒、0 跳过；测试库创建和销毁、独立实例清理均确认，开发库未连接。EQUIP 通知使用真实服务，账号生命周期通知仍为 mock。增加角色反例的中间一轮因 SYSTEM 上下文误填 actor ID 发生 1 项测试构造错误，修正后重跑通过。Django 系统检查通过；未运行 M2 全量或 P09。
-- ACCOUNT NOTICE 真实审计绑定由 A 实现，账号通知仍为测试替身；C 的按账号预约取消、实际使用异常及跨模块锁序仍待确认。不得据此宣称 B01 或 M2.P09 全链路通过。
+- ACCOUNT NOTICE 真实审计绑定由 A 实现，账号通知仍为测试替身；C 的按账号预约取消、实际使用异常及跨模块锁序仍待确认。不得据此宣称 B01 或 M2.P09 全链路通过。【2026-12-16 更新：B01 测试替身已移除并完成真实落库联合验收；C 的账号级预约/使用契约仍未闭合，见文首最新章节。】
