@@ -4,6 +4,19 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3 公告审计契约独立增量（B，PR #49，A/C P2 整改）
+
+- 基于 `origin/main=5235ad8`（PR #48 已合入）创建 `feature/announcement-audit-contract`，PR [#49](https://github.com/AliceChennnn/lab-safety-management/pull/49) 初始提交 `2218a4e`；本批只交付审计动作注册、白名单校验、版本转换、系统事件同保存点重放校验与定向测试，不开放公告业务写入口，不实现标题/正文持久化或公告 workflow。
+- 新增 `audit/announcement_contract.py` 并接入 `audit.services.record_event()`：
+  - `ANNOUNCEMENT_PUBLISHED`：手动公告，支持 `PLATFORM_ADMIN` + `PLATFORM`（`lab_id=None`）或当地 `LEADER` + `LAB`（实际 `lab_id`），目标 `ANNOUNCEMENT`，`None -> {source=MANUAL,status=PUBLISHED,revision_no=1}`。
+  - `ANNOUNCEMENT_EDITED`：手动公告，支持 `PLATFORM_ADMIN` + `PLATFORM` 或当地 `LEADER` + `LAB`，完整快照由 `revision_no=n` 增至 `n+1`，`source/status` 保持 `MANUAL/PUBLISHED`。
+  - `ANNOUNCEMENT_WITHDRAWN`：手动公告，支持 `PLATFORM_ADMIN` + `PLATFORM` 或当地 `LEADER` + `LAB`，`PUBLISHED -> WITHDRAWN` 且撤回不递增版本号。
+  - `SYSTEM_ANNOUNCEMENT_CREATED`：`SYSTEM` + `LAB`、无人类 actor，`None -> {source=SYSTEM,status=PUBLISHED,revision_no=1}`。
+- P2-01 根因：初版 `_SUCCESS_RULES` 把发布固定为 `PLATFORM_ADMIN/PLATFORM`、把编辑和撤回固定为 `LEADER/LAB`，漏掉 A/B 冻结契约中三个手动动作均支持两种角色/范围组合的要求。整改后按动作维护允许组合集合；仍拒绝 `PLATFORM_ADMIN/LAB`、`LEADER/PLATFORM`、`MEMBER`、`BUSINESS_USER`、`SYSTEM` 执行手动动作；`SYSTEM_ANNOUNCEMENT_CREATED` 仅允许 `SYSTEM/LAB`。
+- P2-02 根因：初版系统公告重放只按 `action/result/target_type/target_id` 查已有成功审计即返回，未核对实验室、actor、reason 与前后快照。整改后必须同时满足 `action=SYSTEM_ANNOUNCEMENT_CREATED`、`result=SUCCESS`、`actor_role=SYSTEM`、`actor_id=None`、`scope=LAB`、`lab_id` 与当前可信上下文一致、`target_type=ANNOUNCEMENT`、`target_id` 一致、`reason_code` 空、`before_data=None`、`after_data={source=SYSTEM,status=PUBLISHED,revision_no=1}` 才返回原记录；存在同目标但语义冲突的记录时抛出 `ValueError` 并回滚外层业务保存点，不新增审计。合法跨请求重试不要求相同 `request_id` 或 `occurred_at`；跨请求并发仍由公告 `event_key` 唯一约束、父行锁及 `created` 门控负责，不引入迁移。
+- `before_data/after_data` 只允许 `source`、`status`、`revision_no` 三个键；标题、正文、修改原因、事件键及其他自由文本/扩展字段均拒绝。版本必须为非布尔正整数，并校验初始版本、编辑递增和撤回版本不变。系统公告手动编辑/撤回被拒绝。ORG 既有审计动作未修改。
+- 初版 10/10（0.288 秒）证据保留为历史记录；P2 整改后使用一次性独立 MySQL 8.0.46/InnoDB 仅运行 `audit.test_announcement_contract` 与 `audit.test_announcement_contract_mysql`：**16/16 通过（离线 7 + MySQL 9），0.693 秒，0 失败/错误/跳过**，测试库和临时实例已清理。覆盖六种手动角色/范围组合真实落库、错误组合、系统公告手动编辑/撤回拒绝、合法同语义重放返回原审计 ID 且不新增记录、跨实验室重放拒绝、快照及其他审计语义冲突拒绝且不新增成功审计、冲突后外层业务事务回滚、非法载荷与审计写入失败回滚。未重复 QUAL 5 项、A 公告业务测试、M2 全量或 P09。Django check 与 `git diff --check` 通过。
+
 ## 2026-12-16 M3.C02 故障恢复记录与范围查询（C，首批 TESTED）
 
 - 基于 `main` `5235ad8`，关联 UC-19、BR-FAULT-19～23/26/27、BR-NOTICE-28/29 和 SEC-REQ-23。`FaultBookingRecovery` 按故障一对一保存真实恢复主键、操作者、开放时间和 `with_repair`。`fault.selectors.get_booking_recovery_in_lab` 同时核验实验室、故障和恢复记录，供 A03 使用实际 `recovery_id` 绑定公告。[接口及事件契约](interfaces.md#c02-故障恢复记录与-a03-系统公告)
