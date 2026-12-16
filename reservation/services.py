@@ -9,20 +9,34 @@ from common.exceptions import (
     AccessDenied, InvalidInput, ResourceConflict, ResourceNotFound, ServiceUnavailable, StateConflict,
 )
 from common.transactions import business_savepoint
+from equipment.models import EquipmentCategory
+from equipment.selectors import get_equipment_in_lab, get_equipment_policy, require_booking_open
+from fault.selectors import get_open_fault
+from leave.selectors import has_approved_leave_conflict
+from org.models import LabMembership
+from org.permissions import (
+    ReviewAction, SoleLeaderAction, is_sole_leader_exception_applicable,
+    require_cross_approval, require_lab_member,
+)
+from org.selectors import get_effective_leader_user_ids
+from qualification.selectors import require_qualification_for_interval
 
 from .models import Reservation, ReservationSlot
-from .selectors import _UNSTARTED_STATUSES, _reservations_in_lab
+from .selectors import _UNSTARTED_STATUSES, _reservations_in_lab, has_reservation_conflict
 from .validation import (
-    SLOT_DURATION, START_GRACE_PERIOD, _normalize_time, _validate_id, validate_reservation_interval,
+    SLOT_DURATION, START_GRACE_PERIOD, _normalize_range, _normalize_time, _validate_id,
+    validate_reservation_interval,
 )
 
 
 _CANCELLATION_ROLES = {
-    "LEAVE_APPROVED": ActorRole.LEADER,
-    "MEMBER_EXIT": ActorRole.MEMBER,
-    "MEMBER_REMOVED": ActorRole.LEADER,
-    "LAB_DISSOLVED": ActorRole.PLATFORM_ADMIN,
-    "FAULT_CONFIRMED": ActorRole.LEADER,
+    "LEAVE_APPROVED": (ActorRole.LEADER,),
+    "MEMBER_EXIT": (ActorRole.MEMBER,),
+    "MEMBER_REMOVED": (ActorRole.LEADER,),
+    "LAB_DISSOLVED": (ActorRole.PLATFORM_ADMIN,),
+    "FAULT_CONFIRMED": (ActorRole.LEADER,),
+    "OWNER_CANCELLED": (ActorRole.MEMBER, ActorRole.LEADER),
+    "LEADER_CANCELLED": (ActorRole.LEADER,),
 }
 
 
@@ -163,12 +177,16 @@ def cancel_unstarted_reservations(*, reservation_ids, reason_code: str, ctx: Ope
         _require_lab_context(ctx)
         if not isinstance(reason_code, str) or reason_code not in _CANCELLATION_ROLES:
             raise InvalidInput()
-        if ctx.actor_role is not _CANCELLATION_ROLES[reason_code]:
+        if ctx.actor_role not in _CANCELLATION_ROLES[reason_code]:
             raise AccessDenied()
         ids = _reservation_id_set(reservation_ids)
         rows = _lock_reservations(ctx.lab_id, ids)
         if len(rows) != len(ids):
             raise ResourceNotFound()
+        if reason_code in ("OWNER_CANCELLED", "LEADER_CANCELLED"):
+            actor = _require_current_actor(ctx)
+            if reason_code == "OWNER_CANCELLED" and any(row.membership_id != actor.pk for row in rows):
+                raise ResourceNotFound()
 
         now = _normalize_time(ctx.now)
         unstarted = [row for row in rows if row.status in _UNSTARTED_STATUSES]
@@ -199,3 +217,165 @@ def expire_reservations(*, now: datetime, reservation_ids, ctx: OperationContext
         for row in due:
             _store_unstarted_transition(row, Reservation.Status.EXPIRED, ctx=ctx)
         return [row.pk for row in due]
+
+
+def _require_current_actor(ctx: OperationContext) -> LabMembership:
+    _require_lab_context(ctx)
+    if ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER):
+        raise AccessDenied()
+    membership = require_lab_member(ctx.actor_id, ctx.lab_id)
+    if membership.role != ctx.actor_role.value:
+        raise AccessDenied()
+    return membership
+
+
+def require_reservation_access(
+    reservation_id: int, *, ctx: OperationContext, review: bool = False,
+) -> Reservation:
+    """Bind the actual row before resolving effects such as independent expiry."""
+    actor = _require_current_actor(ctx)
+    reservation = _scoped_reservation(reservation_id, ctx)
+    if reservation.membership_id != actor.pk and ctx.actor_role is not ActorRole.LEADER:
+        raise ResourceNotFound()
+    if review and (
+        ctx.actor_role is not ActorRole.LEADER or reservation.membership.user_id == ctx.actor_id
+    ):
+        raise AccessDenied()
+    return reservation
+
+
+def _require_available_interval(*, equipment_id, membership_id, start_at, end_at, now):
+    equipment = require_booking_open(equipment_id)
+    if get_open_fault(equipment.pk) is not None:
+        raise StateConflict("设备有尚未关闭的故障。")
+    require_qualification_for_interval(
+        membership_id=membership_id, equipment_id=equipment.pk, start_at=start_at, end_at=end_at, now=now,
+    )
+    if has_approved_leave_conflict(membership_id=membership_id, start_at=start_at, end_at=end_at, now=now):
+        raise StateConflict("预约时段与已批准请假冲突。")
+    if has_reservation_conflict(equipment_id=equipment.pk, start_at=start_at, end_at=end_at, now=now):
+        raise ResourceConflict()
+
+
+def submit_reservation(
+    *, equipment_id: int, start_at: datetime, end_at: datetime, ctx: OperationContext,
+) -> Reservation:
+    """Write a validated submission inside the caller's authenticated transaction."""
+    with business_savepoint():
+        member = _require_current_actor(ctx)
+        equipment = get_equipment_in_lab(ctx.lab_id, equipment_id)
+        start_at, end_at = _normalize_range(start_at, end_at)
+        validate_reservation_interval(start_at=start_at, end_at=end_at, now=ctx.now)
+        _require_available_interval(
+            equipment_id=equipment.pk, membership_id=member.pk,
+            start_at=start_at, end_at=end_at, now=ctx.now,
+        )
+        policy = get_equipment_policy(equipment.pk)
+        picked_method = Reservation.ApprovalMethod.AUTO
+        status = Reservation.Status.APPROVED
+        if policy.approval_mode == EquipmentCategory.ApprovalMode.MANUAL:
+            sole_leader = is_sole_leader_exception_applicable(
+                lab_id=ctx.lab_id, actor_user_id=ctx.actor_id, beneficiary_membership_id=member.pk,
+                action=SoleLeaderAction.SUBMIT_MANUAL_RESERVATION,
+            )
+            if sole_leader:
+                picked_method = Reservation.ApprovalMethod.SOLE_LEADER
+            else:
+                if not any(user_id != ctx.actor_id for user_id in get_effective_leader_user_ids(ctx.lab_id)):
+                    raise StateConflict("当前没有可审批此预约的其他有效负责人。")
+                picked_method = Reservation.ApprovalMethod.MANUAL
+                status = Reservation.Status.PENDING
+
+        reservation = Reservation.objects.create(
+            membership=member,
+            equipment=equipment,
+            start_at=start_at,
+            end_at=end_at,
+            effective_end_at=end_at,
+            status=status,
+            approval_method=picked_method,
+            reviewed_by_id=ctx.actor_id if picked_method == Reservation.ApprovalMethod.SOLE_LEADER else None,
+            reviewed_at=ctx.now if status == Reservation.Status.APPROVED else None,
+            created_at=ctx.now,
+            updated_at=ctx.now,
+            lab_name_snapshot=equipment.lab.name,
+            equipment_name_snapshot=equipment.name,
+        )
+        if status == Reservation.Status.APPROVED:
+            allocate_reservation_slots(reservation.pk, ctx=ctx)
+        return reservation
+
+
+def _reviewable_reservation(reservation_id: int, ctx: OperationContext) -> Reservation:
+    reservation = require_reservation_access(reservation_id, ctx=ctx, review=True)
+    if (
+        reservation.status != Reservation.Status.PENDING
+        or reservation.approval_method != Reservation.ApprovalMethod.MANUAL
+        or _is_due(reservation, ctx.now)
+    ):
+        raise StateConflict()
+    require_cross_approval(
+        lab_id=ctx.lab_id,
+        reviewer_user_id=ctx.actor_id,
+        beneficiary_membership_id=reservation.membership_id,
+        action=ReviewAction.RESERVATION,
+    )
+    return reservation
+
+
+def approve_reservation(*, reservation_id: int, ctx: OperationContext) -> Reservation:
+    with business_savepoint():
+        reservation = _reviewable_reservation(reservation_id, ctx)
+        _require_available_interval(
+            equipment_id=reservation.equipment_id, membership_id=reservation.membership_id,
+            start_at=reservation.start_at, end_at=reservation.end_at, now=ctx.now,
+        )
+        reservation.status = Reservation.Status.APPROVED
+        reservation.reviewed_by_id = ctx.actor_id
+        reservation.reviewed_at = reservation.updated_at = ctx.now
+        reservation.save(update_fields=("status", "reviewed_by", "reviewed_at", "updated_at"))
+        allocate_reservation_slots(reservation.pk, ctx=ctx)
+        return reservation
+
+
+def reject_reservation(*, reservation_id: int, reason: str, ctx: OperationContext) -> Reservation:
+    with business_savepoint():
+        reservation = _reviewable_reservation(reservation_id, ctx)
+        if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500:
+            raise InvalidInput("请输入不超过 500 字的驳回理由。")
+        reservation.review_reason = reason.strip()
+        reservation.reviewed_by_id = ctx.actor_id
+        reservation.reviewed_at = ctx.now
+        _store_unstarted_transition(
+            reservation, Reservation.Status.REJECTED, ctx=ctx,
+            fields=("review_reason", "reviewed_by", "reviewed_at"),
+        )
+        return reservation
+
+
+def cancel_reservation(*, reservation_id: int, ctx: OperationContext, reason: str = "") -> Reservation:
+    with business_savepoint():
+        reservation = require_reservation_access(reservation_id, ctx=ctx)
+        if reservation.status not in _UNSTARTED_STATUSES:
+            raise StateConflict()
+        code = reservation_cancellation_reason(reservation, ctx=ctx)
+        if not isinstance(reason, str) or len(reason) > 500:
+            raise InvalidInput()
+        explanation = reason.strip()
+        if code == "LEADER_CANCELLED" and not explanation:
+            raise InvalidInput("负责人取消他人预约时须填写理由。")
+        changed = cancel_unstarted_reservations(
+            reservation_ids=(reservation_id,), reason_code=code, ctx=ctx,
+        )
+        if changed != [reservation_id]:
+            raise ServiceUnavailable()
+        reservation.refresh_from_db()
+        if explanation:
+            reservation.cancellation_note = explanation
+            reservation.save(update_fields=("cancellation_note",))
+        return reservation
+
+
+def reservation_cancellation_reason(reservation: Reservation, *, ctx: OperationContext) -> str:
+    actor = _require_current_actor(ctx)
+    return "OWNER_CANCELLED" if reservation.membership_id == actor.pk else "LEADER_CANCELLED"
