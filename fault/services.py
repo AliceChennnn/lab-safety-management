@@ -78,8 +78,8 @@ def close_fault_for_lab_dissolution(*, equipment_id: int, ctx: OperationContext)
     """Close the equipment's open fault in its caller's authorized dissolution transaction.
 
     ORG revalidates the Session, rejects any unfinished usage in the lab, and
-    archives the lab before calling. For a changed ID, ORG uses the locked
-    previous fault status to write the closure audit and coordinates any notice.
+    archives the lab before calling. The closure audit will be written here
+    once its shared policy is registered.
     """
     if not isinstance(ctx, OperationContext) or type(equipment_id) is not int or not 0 < equipment_id < 2**63:
         raise InvalidInput()

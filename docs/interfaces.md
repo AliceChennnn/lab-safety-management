@@ -305,7 +305,7 @@ M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审�
 - 扩展 `RESERVATION_CANCELLED` 成功审计原因与角色映射：新增 `MEMBER_EXIT → MEMBER`、`MEMBER_REMOVED → LEADER`、`LAB_DISSOLVED → PLATFORM_ADMIN`；统一要求 `scope=LAB`、`target_type=RESERVATION`、`target_id=实际取消预约 ID`、`result=SUCCESS`、原因写入独立 `reason_code` 而非状态快照，`before_data` 为 `{"status":"PENDING"}` 或 `{"status":"APPROVED"}`、`after_data={"status":"CANCELLED"}`。原有 `LEAVE_APPROVED`（LEADER）、`OWNER_CANCELLED`（MEMBER/LEADER）、`LEADER_CANCELLED`（LEADER）及自然到期 `RESERVATION_EXPIRED`（SYSTEM/LAB、空原因码、用户保存点之前独立处理）保持不变；其他预约动作及 `DENIED`/`FAILED` 契约不放宽。A01 按实际取消 ID 写 `RESERVATION_CANCELLED`，不修改 RES 生产服务。
 - 新增 AUDIT `LAB_JOIN_INVALIDATED`：完整契约为 `actor_role=PLATFORM_ADMIN`、`scope=LAB`、`target_type=LAB_JOIN_REQUEST`、`target_id=实际失效加入申请 ID`、`result=SUCCESS`、`reason_code=None`、`before_data={"status":"PENDING"}`、`after_data={"status":"INVALIDATED","invalidated_reason":"LAB_DISSOLVED"}`；仅允许上述状态转换与字段，不复用 `LAB_JOIN_REJECTED`，不允许平台管理员借此执行实验室内部审批，不记录自由文本或私人信息。A01 负责实际 `PENDING → INVALIDATED` 变更、调用本审计、向实际申请人发送必要通知并保留历史终态；原 `LAB_JOIN_APPROVED`/`LAB_JOIN_REJECTED` 白名单保持兼容。B 仅负责 AUDIT 注册及严格白名单，不修改 ORG 业务生产代码。
 - 解散事务顺序：公共事务与真实身份/Session 重验 → 用户业务保存点前独立处理自然到期 → 解散保存点内实际占用门禁 → 实验室归档及成员关系结束事实 → 各模块撤权、预约取消、加入申请失效及设备预约关闭 → 实际变化对应的成功审计及必要通知 → 最终 `LAB_DISSOLVED`。任一必要状态、审计或通知失败整体回滚解散保存点；独立自然到期按外层事务实际提交结果处理。审计职责：`RESERVATION_CANCELLED`、`LAB_JOIN_INVALIDATED`、`EQUIPMENT_POLICY_INVALIDATED`、`LAB_DISSOLVED` 由 A01 写入，`EQUIPMENT_BOOKING_CLOSED` 由 B 受限服务逐台写入，不重复记录。
-- **待 A/C 确认（本批未实现，不加入白名单）**：现有 FAULT 审计仅有 `FAULT_REPORTED`（首报，目标 `FAULT_REPORT`）与 `USAGE_ANOMALY_MARKED`，没有覆盖 `FaultReport.Status.LAB_CLOSED` 关闭的成功审计动作；BR-ORG-16 要求解散时关闭故障事件并注明解散而非修复。建议新增独立成功动作 `FAULT_CLOSED`：`actor_role=PLATFORM_ADMIN`、`scope=LAB`、`target_type=FAULT_REPORT`、`target_id=实际关闭的故障 ID`、`result=SUCCESS`、`reason_code=LAB_DISSOLVED`、`before_data={"status":"REPORTED"}` 或 `{"status":"CONFIRMED"}`、`after_data={"status":"LAB_CLOSED"}`，仅允许状态快照且排除 `closure_note`、故障描述、自由文本及额外对象标识；建议由 A01 按 C 的 `close_fault_for_lab_dissolution` 返回的实际关闭 ID 写一次，不复用 `FAULT_REPORTED`，不写未实际关闭记录。动作名与写入方可按 A/C 确认调整，确认前不修改审计白名单。
+- **待 A/C 确认（本批未实现，不加入白名单）**：现有 FAULT 审计仅有 `FAULT_REPORTED`（首报，目标 `FAULT_REPORT`）与 `USAGE_ANOMALY_MARKED`，没有覆盖 `FaultReport.Status.LAB_CLOSED` 关闭的成功审计动作；BR-ORG-16 要求解散时关闭故障事件并注明解散而非修复。建议新增独立成功动作 `FAULT_CLOSED`：`actor_role=PLATFORM_ADMIN`、`scope=LAB`、`target_type=FAULT_REPORT`、`target_id=实际关闭的故障 ID`、`result=SUCCESS`、`reason_code=LAB_DISSOLVED`、`before_data={"status":"REPORTED"}` 或 `{"status":"CONFIRMED"}`、`after_data={"status":"LAB_CLOSED"}`，仅允许状态快照且排除 `closure_note`、故障描述、自由文本及额外对象标识；A/C 已确认由 C 的 `close_fault_for_lab_dissolution` 在关闭保存点内按实际关闭 ID 写一次，A01 消费返回值，待 B 加入审计白名单。
 
 ### QUAL 成员关系失效首批（M3.B03，待评审）
 
@@ -584,7 +584,7 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 A01 先持公共写事务和必要锁重验 Session、实际启用的 ADMIN 及实验室范围，并在归档前检查全实验室无未结束实际使用。`close_fault_for_lab_dissolution` 重验 `PLATFORM_ADMIN / LAB`、`ARCHIVED`、`archived_at == ctx.now` 及设备和类别范围。开放故障与 `ActiveFault` 必须一致。服务只将 `REPORTED` 或 `CONFIRMED` 改为 `LAB_CLOSED`，记录真实关闭人和时间，移除对应开放标记并保留历史。设备停约由 `equipment.lifecycle.close_dissolved_lab_booking` 负责。
 
-C 已确认 A01 按实际变化 ID 写一条 `FAULT_CLOSED` 成功审计，使用 `PLATFORM_ADMIN / LAB`、`FAULT_REPORT` 目标及 `LAB_DISSOLVED` 原因码。快照为锁内真实旧状态 `REPORTED` 或 `CONFIRMED` 到 `LAB_CLOSED`，只含 `status`。审计白名单待 B 交付。此关闭分支不生成维修、报废或恢复开放公告。业务、审计和必要通知在 A01 的同一业务保存点完成。
+A/C 确认 `FAULT_CLOSED` 成功审计使用 `PLATFORM_ADMIN / LAB`、真实 `FAULT_REPORT` 及 `LAB_DISSOLVED` 原因码。快照为锁内真实旧状态 `REPORTED` 或 `CONFIRMED` 到 `LAB_CLOSED`，只含 `status`。B 交付白名单后由 C 在服务内按实际变化写一次，与故障关闭和开放标记删除一起提交或回滚。A01 只消费实际关闭 ID 或 None，并协调必要通知。此关闭分支不生成维修、报废或恢复开放公告。
 
 ### RES 未执行预约取消与到期
 
