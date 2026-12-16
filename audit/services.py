@@ -7,10 +7,15 @@ from django.db import Error, connection
 
 from common.context import AnonymousAuditContext, DeniedAuditContext, OperationContext
 from common.enums import ActorRole, Scope
-from common.transactions import business_savepoint
+from common.transactions import business_savepoint, observed_outer_transaction
 from org.models import LabRequestStatus
 
 from .models import AuditLog, Result
+from .announcement_contract import ANNOUNCEMENT_ACTIONS
+from .announcement_contract import target_for as announcement_target
+from .announcement_contract import validate_fields as validate_announcement_fields
+from .announcement_contract import validate_payload as validate_announcement_payload
+from .announcement_contract import system_created_replay_matches
 from .lifecycle_contract import LIFECYCLE_ACTIONS, target_for, validate_fields, validate_payload
 from .reservation_contract import RESERVATION_ACTIONS, validate_reservation_fields, validate_reservation_payload
 from .usage_contract import USAGE_ACTIONS, validate_usage_fields, validate_usage_payload
@@ -33,16 +38,19 @@ class Action(StrEnum):
     PROTECTED_ACCESS = "AUTH_PROTECTED_ACCESS"
     ACCOUNT_DISABLED = "ACCOUNT_DISABLED"
     ACCOUNT_RESTORED = "ACCOUNT_RESTORED"
+    AUDIT_QUERIED = "AUDIT_QUERIED"
     LAB_CREATION_SUBMITTED = "LAB_CREATION_SUBMITTED"
     LAB_CREATION_APPROVED = "LAB_CREATION_APPROVED"
     LAB_CREATION_REJECTED = "LAB_CREATION_REJECTED"
     LAB_JOIN_SUBMITTED = "LAB_JOIN_SUBMITTED"
     LAB_JOIN_APPROVED = "LAB_JOIN_APPROVED"
     LAB_JOIN_REJECTED = "LAB_JOIN_REJECTED"
+    LAB_JOIN_INVALIDATED = "LAB_JOIN_INVALIDATED"
     EQUIPMENT_CATEGORY_CREATED = "EQUIPMENT_CATEGORY_CREATED"
     EQUIPMENT_CREATED = "EQUIPMENT_CREATED"
     EQUIPMENT_CATEGORY_EDITED = "EQUIPMENT_CATEGORY_EDITED"
     EQUIPMENT_EDITED = "EQUIPMENT_EDITED"
+    EQUIPMENT_BOOKING_CLOSED = "EQUIPMENT_BOOKING_CLOSED"
     EQUIPMENT_POLICY_SUBMITTED = "EQUIPMENT_POLICY_SUBMITTED"
     EQUIPMENT_POLICY_APPROVED = "EQUIPMENT_POLICY_APPROVED"
     EQUIPMENT_POLICY_REJECTED = "EQUIPMENT_POLICY_REJECTED"
@@ -77,9 +85,14 @@ class Action(StrEnum):
     QUALIFICATION_GRANTED = "QUALIFICATION_GRANTED"
     QUALIFICATION_EXPIRED = "QUALIFICATION_EXPIRED"
     QUALIFICATION_INVALIDATED = "QUALIFICATION_INVALIDATED"
+    QUALIFICATION_REVOKED = "QUALIFICATION_REVOKED"
     QUALIFICATION_REQUEST_INVALIDATED = "QUALIFICATION_REQUEST_INVALIDATED"
     FAULT_REPORTED = "FAULT_REPORTED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
+    ANNOUNCEMENT_PUBLISHED = "ANNOUNCEMENT_PUBLISHED"
+    ANNOUNCEMENT_EDITED = "ANNOUNCEMENT_EDITED"
+    ANNOUNCEMENT_WITHDRAWN = "ANNOUNCEMENT_WITHDRAWN"
+    SYSTEM_ANNOUNCEMENT_CREATED = "SYSTEM_ANNOUNCEMENT_CREATED"
 
 
 _POLICY_STATUS = {
@@ -93,6 +106,7 @@ _EQUIP_TARGETS = {
     Action.EQUIPMENT_CATEGORY_EDITED: "EQUIPMENT_CATEGORY",
     Action.EQUIPMENT_CREATED: "EQUIPMENT",
     Action.EQUIPMENT_EDITED: "EQUIPMENT",
+    Action.EQUIPMENT_BOOKING_CLOSED: "EQUIPMENT",
     **{action: "EQUIPMENT_POLICY_REQUEST" for action in _POLICY_STATUS},
 }
 
@@ -140,6 +154,7 @@ _REASONS = {
     (Action.CHANGE_PASSWORD, Result.DENIED): {"INVALID_INPUT"},
     (Action.PROTECTED_ACCESS, Result.DENIED): {"AUTH_REQUIRED", "PERMISSION_DENIED"},
 }
+_QUERY_ACTIONS = {Action.AUDIT_QUERIED}
 _ACCOUNT_TRANSITIONS = {
     Action.ACCOUNT_DISABLED: ("ACTIVE", "DISABLED"),
     Action.ACCOUNT_RESTORED: ("DISABLED", "ACTIVE"),
@@ -215,6 +230,33 @@ def _validate_account_payload(action, before_data, after_data):
         raise ValueError("Invalid account status transition snapshot.")
 
 
+def _validate_query_fields(ctx, action, result, reason_code):
+    if action not in _QUERY_ACTIONS or result != Result.SUCCESS or reason_code:
+        raise ValueError("Audit query access is a successful event without a failure reason.")
+    if not isinstance(ctx, OperationContext):
+        raise ValueError("Audit query access requires an operation context.")
+    if ctx.scope is Scope.PLATFORM:
+        if ctx.actor_role is not ActorRole.PLATFORM_ADMIN or ctx.lab_id is not None:
+            raise ValueError("Platform audit query requires a platform administrator.")
+    elif ctx.scope is Scope.LAB:
+        if ctx.actor_role is not ActorRole.LEADER or not _valid_id(ctx.lab_id):
+            raise ValueError("Lab audit query requires the current local leader scope.")
+    else:
+        raise ValueError("Invalid audit query scope.")
+
+
+def _validate_query_payload(action, before_data, after_data):
+    if action not in _QUERY_ACTIONS:
+        raise ValueError("Not an audit query action.")
+    if before_data is not None or not isinstance(after_data, dict):
+        raise ValueError("Invalid audit query payload.")
+    if set(after_data) != {"returned_count"}:
+        raise ValueError("Audit query payload may only contain returned_count.")
+    count = after_data["returned_count"]
+    if type(count) is not int or isinstance(count, bool) or not 0 <= count <= 100:
+        raise ValueError("Invalid audit query result count.")
+
+
 def _fields(ctx, action, result, reason_code, target_type, target_id):
     org_rule = _ORG_ACTIONS.get(action)
     if action in QUAL_LIFECYCLE_ACTIONS:
@@ -224,12 +266,26 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in QUAL_ACTIONS:
         validate_qualification_fields(ctx, action, result, reason_code, target_id)
         allowed_target = qualification_target(action)
+    elif (action is Action.EQUIPMENT_POLICY_INVALIDATED and result == Result.SUCCESS
+          and isinstance(ctx, OperationContext) and ctx.scope is Scope.LAB
+          and ctx.actor_role in (ActorRole.MEMBER, ActorRole.PLATFORM_ADMIN) and reason_code in (None, "")):
+        allowed_target = "EQUIPMENT_POLICY_REQUEST"
+    elif action is Action.LAB_JOIN_INVALIDATED:
+        if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
+                or ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.PLATFORM_ADMIN
+                or ctx.actor_id is None or reason_code not in (None, "")):
+            raise ValueError("LAB_JOIN_INVALIDATED requires a platform admin in LAB scope.")
+        allowed_target = "LAB_JOIN_REQUEST"
     elif action in _EQUIP_TARGETS:
         allowed_target = _EQUIP_TARGETS[action]
-        if result == Result.SUCCESS:
-            allowed_roles = (ActorRole.LEADER, ActorRole.PLATFORM_ADMIN) if action is Action.EQUIPMENT_POLICY_INVALIDATED else (ActorRole.LEADER,)
+        if action is Action.EQUIPMENT_BOOKING_CLOSED:
+            if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
+                    or ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.PLATFORM_ADMIN
+                    or ctx.actor_id is None or reason_code != "LAB_DISSOLVED"):
+                raise ValueError("EQUIPMENT_BOOKING_CLOSED requires a platform admin and LAB_DISSOLVED.")
+        elif result == Result.SUCCESS:
             if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
-                    or ctx.actor_role not in allowed_roles or reason_code not in (None, "")):
+                    or ctx.actor_role is not ActorRole.LEADER or reason_code not in (None, "")):
                 raise ValueError("EQUIP requires an authorized local leader.")
         else:
             reasons = _BUSINESS_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS
@@ -263,6 +319,12 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
                     or ctx.actor_role not in (ActorRole.BUSINESS_USER, ActorRole.MEMBER, ActorRole.LEADER)
                     or target_id is not None or reason_code not in reasons):
                 raise ValueError("Invalid C08 denial metadata.")
+    elif action in _QUERY_ACTIONS:
+        _validate_query_fields(ctx, action, result, reason_code)
+        allowed_target = ""
+    elif action in ANNOUNCEMENT_ACTIONS:
+        validate_announcement_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = announcement_target(action)
     elif org_rule is None:
         _validate_auth_fields(ctx, action, result, reason_code, target_id)
         allowed_target = "USER"
@@ -273,7 +335,7 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     if target_type or target_id is not None:
         if action is Action.PROTECTED_ACCESS or target_type != allowed_target or not _valid_id(target_id):
             raise ValueError("Target is not allowed for this audit action.")
-    elif result == Result.SUCCESS:
+    elif result == Result.SUCCESS and action not in _QUERY_ACTIONS:
         raise ValueError("Success requires a target.")
 
     return dict(
@@ -305,6 +367,19 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     anonymous_login = action is Action.LOGIN and result != Result.SUCCESS
     if isinstance(ctx, AnonymousAuditContext) != anonymous_login:
         raise ValueError("Anonymous audit context is required only for unsuccessful login attempts.")
+    if action in _QUERY_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Audit query access must use a successful event.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_query_payload(action, before_data, after_data)
+        audit_fields = {**fields, "before_data": before_data, "after_data": after_data}
+        if connection.in_atomic_block:
+            return AuditLog.objects.create(**audit_fields)
+        # HEAD and non-document GET requests do not enter the foreground
+        # session-refresh transaction. The access event is the only write, so
+        # give it its own observed audit transaction instead of skipping it.
+        with observed_outer_transaction(request_id=ctx.request_id):
+            return AuditLog.objects.create(**audit_fields)
     if action in QUAL_LIFECYCLE_ACTIONS:
         validate_qualification_lifecycle(ctx, action, result, reason_code, before_data, after_data)
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
@@ -315,6 +390,13 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
             raise ValueError("Unsuccessful qualification events must use record_denial.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         validate_qualification_payload(action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action is Action.LAB_JOIN_INVALIDATED:
+        if result != Result.SUCCESS:
+            raise ValueError("LAB_JOIN_INVALIDATED only accepts verified success.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_lab_join_invalidated_payload(before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _EQUIP_TARGETS:
@@ -350,6 +432,26 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         _validate_c08_payload(action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in ANNOUNCEMENT_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful announcement events must use the protected denial boundary.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_announcement_payload(action, before_data, after_data)
+        with business_savepoint():
+            if action == Action.SYSTEM_ANNOUNCEMENT_CREATED:
+                existing_rows = list(AuditLog.objects.filter(
+                    action=action,
+                    target_type=fields["target_type"],
+                    target_id=fields["target_id"],
+                ).order_by("pk"))
+                if existing_rows:
+                    if not all(
+                        system_created_replay_matches(row, lab_id=fields["lab_id"])
+                        for row in existing_rows
+                    ):
+                        raise ValueError("Conflicting system announcement audit record.")
+                    return existing_rows[0]
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _ACCOUNT_TRANSITIONS:
         if result != Result.SUCCESS:
             raise ValueError("Unsuccessful account events must use record_denial.")
@@ -357,7 +459,6 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         _validate_account_payload(action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
-
     org_rule = _ORG_ACTIONS.get(action)
     if org_rule is not None:
         if result != Result.SUCCESS:
@@ -402,7 +503,19 @@ def record_denial(*, ctx, action, result, reason_code, target_type=None, target_
     return _write_independent(fields)
 
 
+def _validate_lab_join_invalidated_payload(before_data, after_data):
+    if (type(before_data) is not dict or before_data != {"status": "PENDING"}
+            or type(after_data) is not dict
+            or after_data != {"status": "INVALIDATED", "invalidated_reason": "LAB_DISSOLVED"}):
+        raise ValueError("Invalid lab join invalidation snapshot.")
+
+
 def _validate_equipment_payload(action, before, after):
+    if action is Action.EQUIPMENT_BOOKING_CLOSED:
+        if (type(before) is not dict or set(before) != {"booking_open"} or before["booking_open"] is not True
+                or type(after) is not dict or set(after) != {"booking_open"} or after["booking_open"] is not False):
+            raise ValueError("Equipment booking closure requires boolean booking_open true to false.")
+        return
     status = _POLICY_STATUS.get(action)
     expected = {"status": "PENDING"} if status and status != "PENDING" else None
     if (before is not None and type(before) is not dict) or before != expected or type(after) is not dict:

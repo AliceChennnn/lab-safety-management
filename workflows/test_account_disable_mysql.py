@@ -129,7 +129,7 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         row = self.policy_request(lab, self.member)
         with business_transaction():
             for role, action in ((ActorRole.SYSTEM, Action.EQUIPMENT_POLICY_INVALIDATED),
-                                 (ActorRole.MEMBER, Action.EQUIPMENT_POLICY_INVALIDATED),
+                                 (ActorRole.MEMBER, Action.EQUIPMENT_POLICY_REJECTED),
                                  (ActorRole.PLATFORM_ADMIN, Action.EQUIPMENT_POLICY_REJECTED)):
                 actor_id = None if role is ActorRole.SYSTEM else self.admin.pk
                 ctx = OperationContext(actor_id, role, Scope.LAB, lab.pk, timezone.now(), "audit", "audit", None)

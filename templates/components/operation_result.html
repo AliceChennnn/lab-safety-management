@@ -3,6 +3,7 @@
 {% block content %}
     <h1>访问提示</h1>
     <p class="message message--danger">{{ message }}</p>
+    {% if result_hint %}<p>{{ result_hint }}</p>{% endif %}
     {% if result_url %}<a class="button" href="{{ result_url }}">{{ result_label }}</a>{% endif %}
     <a class="button button--secondary" href="{% url 'accounts:home' %}">返回账号主页</a>
 {% endblock %}

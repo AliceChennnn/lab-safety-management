@@ -1,0 +1,13 @@
+{% extends "workspace.html" %}
+{% block title %}提交预约{% endblock %}
+{% block content %}
+<h1>提交预约</h1>
+<p>{{ equipment.name }} · {{ equipment.asset_code }}</p>
+<p>请选择未来 14 天内的整点或半点，单次 30 分钟至 4 小时。</p>
+<form method="post" class="card">
+    {% csrf_token %}
+    {% include "components/form_fields.html" %}
+    <button class="button" type="submit">提交预约</button>
+</form>
+<p><a href="{% url 'reservation:availability' lab.id equipment.id %}">返回时段查询</a></p>
+{% endblock %}
