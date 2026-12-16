@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from unittest.mock import patch
@@ -7,7 +8,10 @@ from django.db import IntegrityError, connection
 
 from accounts.models import User
 from audit.models import AuditLog
-from common.exceptions import InvalidInput
+from common.context import OperationContext
+from common.enums import ActorRole, Scope
+from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable
+from common.transactions import business_transaction, lock_users
 from equipment.models import Equipment, EquipmentCategory
 from notice.models import Notification
 from org.models import Lab, LabMembership
@@ -159,6 +163,96 @@ class UsageOverdueMySQLTests(BusinessMySQLTestCase):
         with connection.execute_wrapper(reject_leader), self.assertRaises(IntegrityError) as raised:
             self.process(self.cutoff, usage.pk)
         self.assertEqual(raised.exception.args[0], 3819)
+        usage.refresh_from_db()
+        self.assertIsNone(usage.authorization_ended_at)
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertFalse(UsageAnomaly.objects.exists())
+        self.assertFalse(AuditLog.objects.exists())
+        self.assertFalse(Notification.objects.exists())
+
+    def eligibility_ctx(self, actor, role=ActorRole.LEADER):
+        return OperationContext(
+            actor.pk, role, Scope.LAB, self.lab.pk, self.cutoff - timedelta(minutes=5),
+            "eligibility-request", "eligibility-event", None,
+        )
+
+    def mark_eligibility(self, ctx, *usages, **kwargs):
+        options = {"anomaly_type": UsageAnomaly.Type.POLICY_CHANGED} | kwargs
+        ids = [usage.pk for usage in usages]
+        with business_transaction():
+            lock_users(user_ids={
+                ctx.actor_id, self.owner.user_id, self.leader.user_id,
+                *(usage.reservation.membership.user_id for usage in usages),
+            })
+            list(Reservation.objects.filter(pk__in=[usage.reservation_id for usage in usages])
+                 .select_for_update().order_by("pk"))
+            list(UsageRecord.objects.filter(pk__in=ids).select_for_update().order_by("pk"))
+            list(ActiveUsage.objects.filter(usage_id__in=ids).select_for_update().order_by("pk"))
+            return usage_overdue.mark_usage_anomalies_with_events(ctx=ctx, usage_ids=ids, **options)
+
+    def test_eligibility_revalidates_lab_leader_and_all_target_ids(self):
+        local = self.usage(self.owner, "elig-local")
+        foreign = self.usage(self.other_owner, "elig-foreign")
+        local_leader = self.eligibility_ctx(self.leader.user)
+        outsider = self.eligibility_ctx(self.other_owner.user)
+        with self.assertRaises(ResourceNotFound):
+            self.mark_eligibility(outsider, local)
+        with self.assertRaises(ResourceNotFound):
+            self.mark_eligibility(local_leader, local, foreign)
+        with self.assertRaises(AccessDenied):
+            self.mark_eligibility(replace(local_leader, actor_role=ActorRole.MEMBER), local)
+        with self.assertRaises(InvalidInput):
+            self.mark_eligibility(local_leader, local, anomaly_type=UsageAnomaly.Type.MEMBERSHIP_LOST)
+        with self.assertRaises(InvalidInput):
+            self.mark_eligibility(local_leader, local, occurred_at=local_leader.now + timedelta(seconds=1))
+        with self.assertRaises(InvalidInput):
+            self.mark_eligibility(local_leader, local, occurred_at=local.started_at - timedelta(seconds=1))
+        self.assertFalse(UsageAnomaly.objects.exists())
+
+    def test_account_eligibility_binds_only_the_disabled_business_owner(self):
+        admin = User.objects.create_user(username="elig-admin", account_type=User.AccountType.ADMIN)
+        ctx = self.eligibility_ctx(admin, ActorRole.PLATFORM_ADMIN)
+        disabled = self.usage(self.owner, "elig-disabled")
+        unrelated = self.usage(self.leader, "elig-unrelated")
+        options = {"anomaly_type": UsageAnomaly.Type.ACCOUNT_DISABLED, "affected_user_id": self.owner.user_id}
+
+        with self.assertRaises(ResourceNotFound):
+            self.mark_eligibility(ctx, disabled, **options)
+        User.objects.filter(pk=self.owner.user_id).update(is_active=False)
+        with self.assertRaises(ResourceNotFound):
+            self.mark_eligibility(ctx, disabled, unrelated, **options)
+        with self.assertRaises(AccessDenied):
+            self.mark_eligibility(replace(ctx, actor_id=self.leader.user_id), disabled, **options)
+        User.objects.filter(pk=admin.pk).update(is_active=False)
+        with self.assertRaises(AccessDenied):
+            self.mark_eligibility(ctx, disabled, **options)
+        self.assertFalse(UsageAnomaly.objects.exists())
+
+    def test_eligibility_rechecks_actual_marker_and_avoids_stopped_usage(self):
+        stopped = self.usage(self.owner, "elig-stopped", stopped=True)
+        unbound = self.usage(self.owner, "elig-no-marker")
+        ActiveUsage.objects.filter(usage=unbound).delete()
+        ctx = self.eligibility_ctx(self.leader.user)
+        self.assertEqual(self.mark_eligibility(ctx, stopped), [])
+        with self.assertRaises(ServiceUnavailable):
+            self.mark_eligibility(ctx, unbound)
+        self.assertFalse(UsageAnomaly.objects.exists())
+
+    def test_eligibility_rejected_audit_receipt_rolls_back_anomaly_and_authorization(self):
+        usage = self.usage(self.owner, "elig-audit-rejected")
+        ctx = self.eligibility_ctx(self.leader.user)
+
+        def reject(**params):
+            self.assertTrue(UsageAnomaly.objects.filter(
+                usage=usage, anomaly_type=UsageAnomaly.Type.QUALIFICATION_LOST,
+            ).exists())
+            self.assertEqual(params["ctx"].actor_id, ctx.actor_id)
+            self.assertEqual(params["target_id"], usage.pk)
+            self.assertEqual(params["after_data"], {"anomaly_type": "QUALIFICATION_LOST"})
+            return None
+
+        with patch.object(usage_overdue.audit, "record_event", side_effect=reject), self.assertRaises(ServiceUnavailable):
+            self.mark_eligibility(ctx, usage, anomaly_type=UsageAnomaly.Type.QUALIFICATION_LOST)
         usage.refresh_from_db()
         self.assertIsNone(usage.authorization_ended_at)
         self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())

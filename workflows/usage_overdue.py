@@ -1,24 +1,28 @@
-"""Materialize overdue use and notify its actual user and effective local leaders."""
+"""Materialize actual usage anomalies and their required audit and notifications."""
 from dataclasses import replace
+from datetime import UTC, datetime
 
 from django.utils import timezone
 
+from accounts.models import User
 from audit import services as audit
 from audit.models import AuditLog, Result
 from common.context import OperationContext, system_context
 from common.enums import ActorRole, Scope
-from common.exceptions import AccessDenied, ExpectedBusinessError, InvalidInput, ServiceUnavailable
+from common.exceptions import AccessDenied, ExpectedBusinessError, InvalidInput, ResourceNotFound, ServiceUnavailable
 from common.transactions import business_savepoint, business_transaction, lock_users
 from notice import services as notice
 from notice.models import Notification
+from org.permissions import require_active_lab, require_lab_leader
 from org.selectors import get_effective_leader_user_ids
+from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
-from usage.models import ActiveUsage, UsageAnomaly
-from usage.selectors import MAX_USAGE_EXPIRY_BATCH, _unreported_overdue_usages, _validate_id
+from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
+from usage.selectors import MAX_USAGE_EXPIRY_BATCH, _actual_usage_rows, _unreported_overdue_usages, _validate_id
 from usage.services import record_usage_anomaly_state
 
 
-def _notify(ctx, anomaly, owner, leaders):
+def _write_anomaly_events(ctx, anomaly, owner, leaders):
     purpose = anomaly.anomaly_type.lower()
     event = replace(ctx, event_key=f"usage_anomaly:{anomaly.pk}:1:{purpose}")
     action = (audit.Action.USAGE_OVERDUE if anomaly.anomaly_type == UsageAnomaly.Type.OVERDUE
@@ -31,7 +35,7 @@ def _notify(ctx, anomaly, owner, leaders):
     if (
         not isinstance(log, AuditLog) or log.pk is None
         or (log.action, log.result, log.scope, log.lab_id) != (action, Result.SUCCESS, Scope.LAB, event.lab_id)
-        or (log.actor_id, log.actor_role) != (None, ActorRole.SYSTEM)
+        or (log.actor_id, log.actor_role) != (event.actor_id, event.actor_role)
         or (log.request_id, log.occurred_at, log.reason_code) != (event.request_id, event.now, "")
         or (log.target_type, log.target_id) != ("USAGE_RECORD", anomaly.usage_id)
         or (log.before_data, log.after_data) != (None, snapshot)
@@ -53,7 +57,7 @@ def _notify(ctx, anomaly, owner, leaders):
             or (row.target_type, row.target_id) != ("USAGE_RECORD", anomaly.usage_id)
             for row, recipient in zip(deliveries, recipients)
         ):
-            raise notice.NotificationContractError("Incomplete overdue notifications.")
+            raise notice.NotificationContractError("Incomplete usage anomaly notifications.")
 
 
 def record_usage_overdue_with_events(*, ctx: OperationContext, usage_id, owner_id, cutoff, leader_ids) -> bool:
@@ -61,6 +65,23 @@ def record_usage_overdue_with_events(*, ctx: OperationContext, usage_id, owner_i
         ctx=ctx, usage_id=usage_id, owner_id=owner_id, occurred_at=cutoff,
         leader_ids=leader_ids, anomaly_type=UsageAnomaly.Type.OVERDUE,
     )
+
+
+def _record_anomaly_with_events(*, ctx, usage_id, owner_id, occurred_at, leader_ids, anomaly_type) -> bool:
+    try:
+        anomaly, created = record_usage_anomaly_state(
+            usage_id=usage_id, anomaly_type=anomaly_type, occurred_at=occurred_at, ctx=ctx,
+        )
+    except ExpectedBusinessError as error:
+        raise ServiceUnavailable() from error
+    if not created:
+        return False
+    if (anomaly.usage_id, anomaly.anomaly_type, anomaly.occurred_at, anomaly.detected_at) != (
+        usage_id, anomaly_type, occurred_at, ctx.now,
+    ):
+        raise ServiceUnavailable()
+    _write_anomaly_events(ctx, anomaly, owner_id, leader_ids)
+    return True
 
 
 def record_system_usage_anomaly_with_events(
@@ -72,20 +93,92 @@ def record_system_usage_anomaly_with_events(
     if anomaly_type not in (UsageAnomaly.Type.OVERDUE, UsageAnomaly.Type.QUALIFICATION_LOST):
         raise InvalidInput()
     with business_savepoint():
-        try:
-            anomaly, created = record_usage_anomaly_state(
-                usage_id=usage_id, anomaly_type=anomaly_type, occurred_at=occurred_at, ctx=ctx,
+        return _record_anomaly_with_events(
+            ctx=ctx, usage_id=usage_id, owner_id=owner_id, occurred_at=occurred_at,
+            leader_ids=leader_ids, anomaly_type=anomaly_type,
+        )
+
+
+def _authorize_eligibility_anomaly(ctx, anomaly_type, affected_user_id):
+    if anomaly_type == UsageAnomaly.Type.ACCOUNT_DISABLED:
+        _validate_id(affected_user_id)
+        if ctx.actor_role is not ActorRole.PLATFORM_ADMIN or not User.objects.filter(
+            pk=ctx.actor_id, account_type=User.AccountType.ADMIN, is_active=True,
+        ).exists():
+            raise AccessDenied()
+        require_active_lab(ctx.lab_id)
+        if not User.objects.filter(
+            pk=affected_user_id, account_type=User.AccountType.BUSINESS, is_active=False,
+        ).exists():
+            raise ResourceNotFound()
+        return
+    if affected_user_id is not None:
+        raise InvalidInput()
+    if ctx.actor_role is not ActorRole.LEADER:
+        raise AccessDenied()
+    require_lab_leader(ctx.actor_id, ctx.lab_id)
+
+
+def mark_usage_anomalies_with_events(
+    *, ctx: OperationContext, usage_ids, anomaly_type: UsageAnomaly.Type, occurred_at: datetime | None = None,
+    affected_user_id: int | None = None,
+) -> list[int]:
+    """Apply vetted account, policy or qualification loss to still-active usage.
+
+    The caller holds the public transaction plus affected account, Session and business
+    row locks, revalidates the triggering event, and gives this service the exact usage IDs.
+    """
+    if not isinstance(ctx, OperationContext):
+        raise InvalidInput()
+    if ctx.scope is not Scope.LAB:
+        raise AccessDenied()
+    if anomaly_type not in (
+        UsageAnomaly.Type.ACCOUNT_DISABLED, UsageAnomaly.Type.POLICY_CHANGED, UsageAnomaly.Type.QUALIFICATION_LOST,
+    ):
+        raise InvalidInput()
+    if not isinstance(usage_ids, (list, tuple, set, frozenset)) or len(usage_ids) > MAX_USAGE_EXPIRY_BATCH:
+        raise InvalidInput()
+    for pk in usage_ids:
+        _validate_id(pk)
+    ids = set(usage_ids)
+    occurred_at = ctx.now if occurred_at is None else occurred_at
+    if not isinstance(occurred_at, datetime) or not timezone.is_aware(occurred_at):
+        raise InvalidInput()
+    try:
+        occurred_at = occurred_at.astimezone(UTC)
+    except (ValueError, OverflowError) as error:
+        raise InvalidInput() from error
+    if occurred_at > ctx.now:
+        raise InvalidInput()
+
+    with business_savepoint():
+        _authorize_eligibility_anomaly(ctx, anomaly_type, affected_user_id)
+        scoped = UsageRecord.objects.filter(pk__in=ids, reservation__in=_reservations_in_lab(ctx.lab_id))
+        if affected_user_id is not None:
+            scoped = scoped.filter(reservation__membership__user_id=affected_user_id)
+        usage_states = list(scoped.values_list("pk", "ended_at", "reservation__status", "activeusage__pk"))
+        if {pk for pk, _, _, _ in usage_states} != ids:
+            raise ResourceNotFound()
+        actual_rows = list(_actual_usage_rows(ctx.lab_id).filter(pk__in=ids).order_by("pk").values_list(
+            "pk", "reservation__membership__user_id", "started_at",
+        ))
+        actual_ids = {pk for pk, _, _ in actual_rows}
+        for pk, ended_at, status, marker_id in usage_states:
+            if pk not in actual_ids and (ended_at is None or status == Reservation.Status.IN_USE or marker_id is not None):
+                raise ServiceUnavailable()
+        if any(occurred_at < started_at for _, _, started_at in actual_rows):
+            raise InvalidInput()
+        if not actual_rows:
+            return []
+
+        leaders = get_effective_leader_user_ids(ctx.lab_id)
+        return [
+            pk for pk, owner, _ in actual_rows
+            if _record_anomaly_with_events(
+                ctx=ctx, usage_id=pk, owner_id=owner, occurred_at=occurred_at,
+                leader_ids=leaders, anomaly_type=anomaly_type,
             )
-        except ExpectedBusinessError as error:
-            raise ServiceUnavailable() from error
-        if not created:
-            return False
-        if (anomaly.usage_id, anomaly.anomaly_type, anomaly.occurred_at, anomaly.detected_at) != (
-            usage_id, anomaly_type, occurred_at, ctx.now,
-        ):
-            raise ServiceUnavailable()
-        _notify(ctx, anomaly, owner_id, leader_ids)
-        return True
+        ]
 
 
 def process_due_usages(*, lab_id: int, usage_ids) -> list[int]:
