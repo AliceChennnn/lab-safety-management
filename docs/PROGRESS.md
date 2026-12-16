@@ -4,6 +4,12 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3.B04 C02 `FAULT_CLOSED` 审计白名单（B，定向 TESTED）
+
+- 基于 `origin/main=9ade2ccd1e95424c906c355a22f9bceb7c6e6ab6` 创建 `feature/c02-fault-audit-actions`，新增 `audit/fault_contract.py` 并接入 `Action.FAULT_CLOSED` 与 `record_event` 严格校验：仅 `PLATFORM_ADMIN/LAB`、实际非空操作者、`FAULT_REPORT` 真实目标 ID、`SUCCESS`、`reason_code=LAB_DISSOLVED`、`before_data={"status":"REPORTED"|"CONFIRMED"}`、`after_data={"status":"LAB_CLOSED"}`；拒绝拒绝/失败记录、其他角色/范围/原因/目标、额外字段及自由文本（含 `closure_note`）。
+- 审计服务只写成功行并共用调用方保存点；C 在 `close_fault_for_lab_dissolution` 内部同保存点写一次，A01 不重复写。其余 `FAULT_CONFIRMED`、`FAULT_DISMISSED`、`FAULT_RESOLVED`、`FAULT_SCRAPPED`、`EQUIPMENT_BOOKING_REOPENED` 待与 C 确认后注册，不新增通用 `EQUIPMENT_STATUS_CHANGED`。
+- 一次性独立 MySQL 8.0.46/InnoDB 运行 `audit.test_fault_closed_contract audit.test_fault_closed_mysql`：**6/6 通过，0.202 秒，0 失败/错误/跳过**；测试库 `authm2test44ea1ff90e931692` 与临时目录已清理。覆盖严格白名单、REPORTED/CONFIRMED 真实落库、不同审计事件 ID、非法输入不落库、拒绝记录不可写及调用方保存点回滚。未运行 AUDIT/QUAL/M2 全量或 P09。
+
 ## 2026-12-16 M3.B03 资格自然到期公共能力（B，首批 TESTED，待评审）
 
 - 基于 `origin/main=be04823517afde3c729d9d718723520de560ef1e` 创建独立分支 `feature/qualification-expiry`。本批仅新增 C03 统一调度所需的候选查询和批量物化接口，复用既有 `expire_membership_qualifications` 的核心状态转换；不实现 C03 定时任务、不写审计或通知、不联动 RES/USAGE，不改变 PR #51 主动撤销分支及历史证据。
