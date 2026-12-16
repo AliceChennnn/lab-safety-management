@@ -19,6 +19,20 @@ class MembershipQualificationChanges:
     request_ids: frozenset[int]
 
 
+def _materialize_expired_rows(rows: list[Qualification], *, lab_id: int) -> list[int]:
+    if any(row.category.lab_id != lab_id for row in rows):
+        raise StateConflict("资格类别与成员关系不属于同一实验室。")
+    changed = []
+    for row in rows:
+        row.status = Qualification.Status.EXPIRED
+        row.active_marker = None
+        row.invalidated_at = row.expires_at
+        row.invalidated_reason = "EXPIRED"
+        row.save(update_fields=("status", "active_marker", "invalidated_at", "invalidated_reason"))
+        changed.append(row.pk)
+    return changed
+
+
 def expire_membership_qualifications(*, ctx: OperationContext, membership_id: int) -> frozenset[int]:
     """Materialize due facts before the caller's rejectable membership operation."""
     if not isinstance(ctx, OperationContext) or type(membership_id) is not int or not 0 < membership_id < 2**63:
@@ -30,15 +44,49 @@ def expire_membership_qualifications(*, ctx: OperationContext, membership_id: in
         rows = list(Qualification.objects.select_for_update().filter(
             membership_id=membership_id, status=Qualification.Status.ACTIVE, expires_at__lte=ctx.now,
         ).select_related("category").order_by("pk"))
-        if any(row.category.lab_id != ctx.lab_id for row in rows):
-            raise StateConflict("资格类别与成员关系不属于同一实验室。")
-        for row in rows:
-            row.status = Qualification.Status.EXPIRED
-            row.active_marker = None
-            row.invalidated_at = row.expires_at
-            row.invalidated_reason = "EXPIRED"
-            row.save(update_fields=("status", "active_marker", "invalidated_at", "invalidated_reason"))
-        return frozenset(row.pk for row in rows)
+        return frozenset(_materialize_expired_rows(rows, lab_id=ctx.lab_id))
+
+
+def _qualification_id_set(value) -> set[int]:
+    if not isinstance(value, (list, tuple, set, frozenset)):
+        raise InvalidInput()
+    ids = set()
+    for pk in value:
+        if type(pk) is not int or not 0 < pk < 2**63:
+            raise InvalidInput()
+        ids.add(pk)
+    return ids
+
+
+def expire_qualifications(
+    *, ctx: OperationContext, qualification_ids: list[int] | tuple[int, ...] | set[int] | frozenset[int],
+) -> list[int]:
+    """Materialize explicit due temporary ACTIVE grants in one SYSTEM/LAB scope.
+
+    C03 or another authorized coordinator holds the public transaction, planned
+    User locks and revalidated scope, then passes only real candidate IDs for
+    ``ctx.lab_id``. Missing, cross-lab, future, permanent, already-terminal and
+    non-due IDs are skipped. Changed IDs are returned in ascending primary-key
+    order; callers write SYSTEM/LAB QUALIFICATION_EXPIRED audits and required
+    notifications from those actual IDs. This service never releases
+    ActiveUsage, revives reservations or touches terminated authorizations.
+    """
+    if not isinstance(ctx, OperationContext):
+        raise InvalidInput()
+    ids = _qualification_id_set(qualification_ids)
+    with business_savepoint():
+        if ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.SYSTEM:
+            raise AccessDenied()
+        if not ids:
+            return []
+        rows = list(Qualification.objects.select_for_update().filter(
+            pk__in=ids,
+            membership__lab_id=ctx.lab_id,
+            status=Qualification.Status.ACTIVE,
+            expires_at__isnull=False,
+            expires_at__lte=ctx.now,
+        ).select_related("category").order_by("pk"))
+        return _materialize_expired_rows(rows, lab_id=ctx.lab_id)
 
 
 def invalidate_ended_membership_qualifications(*, ctx: OperationContext, membership_id: int) -> MembershipQualificationChanges:

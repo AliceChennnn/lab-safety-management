@@ -125,6 +125,32 @@ def list_own_qualification_history(*, user_id: int) -> list[QualificationSummary
     return _summaries(qualifications)
 
 
+def list_due_qualification_ids(
+    *, now: datetime, lab_id: int | None = None, after_id: int = 0, limit: int = 100,
+) -> list[int]:
+    """Read-only bounded candidate IDs for C03 scheduling, ordered by primary key.
+
+    Includes due ACTIVE temporary grants even when their lab is archived, their
+    membership has ended, or the account is disabled. Permanent grants
+    (``expires_at=None``), future grants, and non-ACTIVE terminal history are
+    excluded. Pass ``after_id`` as the last processed ID to resume stably.
+    """
+    if (not isinstance(now, datetime) or not is_aware(now)
+            or type(after_id) is not int or not 0 <= after_id < 2**63
+            or type(limit) is not int or not 0 < limit < 2**63
+            or (lab_id is not None and (type(lab_id) is not int or not 0 < lab_id < 2**63))):
+        raise InvalidInput()
+    rows = Qualification.objects.filter(
+        status=Qualification.Status.ACTIVE,
+        expires_at__isnull=False,
+        expires_at__lte=now,
+        pk__gt=after_id,
+    )
+    if lab_id is not None:
+        rows = rows.filter(membership__lab_id=lab_id)
+    return list(rows.order_by("pk").values_list("pk", flat=True)[:limit])
+
+
 # M2.B12 page read models. These only project fields the calling page is
 # authorized to show; write authorization and object binding stay in workflows.
 
