@@ -288,6 +288,15 @@ QUAL 的只读接口位于 `qualification.selectors`。调用方从已核实的�
 - 审批发现申请人失权、类别不再属于本实验室、资格要求变化或策略版本不匹配时返回 INVALIDATED，无人工审批结果。调用方须按实际状态处理，不能当作批准或驳回成功，也不能通过抛错撤销失效。恢复权限不复活旧单。审批时的检查无法感知已经恢复的历史失权，撤权入口必须同步接入失效服务。
 - B07 负责绑定实际对象、Session 重验、成功审计和必要通知的原子性，B08 接入页面。此批不开放存量设备或类别安全策略变更。
 
+### QUAL 成员关系失效首批（M3.B03，待评审）
+
+- `qualification.lifecycle.expire_membership_qualifications(*, ctx, membership_id) -> frozenset[int]`：可信 SYSTEM / LAB 上下文，指定真实成员关系；在公共锁和必要账号锁内、用户决定保存点前物化截至锁后时间到期的 ACTIVE 资格，返回实际变化 ID。失效时间为原 `expires_at`，原因 `EXPIRED`，清除 `active_marker`。触发 workflow 在外层事务逐条写 SYSTEM 审计和必要通知，后续预期拒绝不应丢失已发生的到期事实。
+- `qualification.lifecycle.invalidate_ended_membership_qualifications(*, ctx, membership_id) -> MembershipQualificationChanges`：仅供已持公共事务、必要 User 锁并完成 Session 重验的可信 A01 workflow，在同事务终止对应成员关系后调用；要求 `ended_at == ctx.now`、`active_marker is None`。本人退出和负责人移除要求目标为 MEMBER、实验室 ACTIVE，分别核验实际 BUSINESS 身份和 `LEFT`、当地有效 LEADER 和 `REMOVED`。解散要求 PLATFORM_ADMIN / LAB、实际启用的管理员、实验室 ARCHIVED 且 `archived_at == ctx.now`、成员终止原因 `LAB_DISSOLVED`；目标可为 MEMBER 或 LEADER。不接受客户端指定撤权原因，不追加 User 锁。
+- 返回不可变 `expired_ids`、`invalidated_ids`、`request_ids`，分别为自然到期资格、成员终止失效资格、受影响待审资格申请的实际变化 ID；重复调用返回空集合。未先物化的到期资格兜底分流，触发方仍需写 SYSTEM 审计与必要通知。其他成员关系不变，账号禁用、负责人降职不触发。
+- 待评审 AUDIT：`QUALIFICATION_EXPIRED` 目标 QUALIFICATION、SYSTEM/LAB、`ACTIVE → EXPIRED`；`QUALIFICATION_INVALIDATED` 目标 QUALIFICATION、`ACTIVE → INVALIDATED`；`QUALIFICATION_REQUEST_INVALIDATED` 目标 QUALIFICATION_REQUEST、`PENDING → INVALIDATED`。后两者 `after_data` 额外仅含 `invalidated_reason`，`MEMBER_EXIT` 对应 MEMBER、`MEMBER_REMOVED` 对应 LEADER、`LAB_DISSOLVED` 对应 PLATFORM_ADMIN。`reason_code` 不传，不含培训证明等私人信息。服务不写审计或通知，A01 按实际 ID 逐条绑定。
+- A 已确认 NOTICE：`QUALIFICATION_EXPIRED`、`QUALIFICATION_INVALIDATED`、`QUALIFICATION_REVOKED` 分别使用 `qualification:{id}:2:expired|invalidated|revoked`，目标为 QUALIFICATION、接收人为原 membership.user_id；`QUALIFICATION_REQUEST_INVALIDATED` 使用 `qualification_request:{id}:2:invalidated`，目标为 QUALIFICATION_REQUEST、接收人是与原受益成员账号一致的 requested_by_id。均为 LAB、空 data、固定文案、无详情链接；允许向失权或禁用的实际当事人保存，历史重放返回原回执。事件注册和真实对象绑定由 A 实现，本分支未实现 NOTICE 服务。
+- A 已确认 EQUIP 范围：免职失效当地该负责人的待审申请；退出/移除按实际结束成员关系；解散按实验室。新入口需返回实际变化 ID，调用方写审计通知；现有 `invalidate_creation_requests` 仅返回数量，不在本批泛化 B01 禁用入口。
+
 ### EQUIP 前台写流程（B07）
 
 `workflows.equipment` 对外提供 `create_category`、`add_equipment`、`edit_category_details`、`edit_equipment_details`、`approve_creation_request`、`reject_creation_request`。关键字参数与 B06 对应入口一致，将 `ctx` 替换为 `request_ctx: RequestContext` 和 `lab_id`。返回实际落库的类别、设备或申请。页面须区分 PENDING、APPROVED、REJECTED、INVALIDATED，禁止把失效当作批准成功。

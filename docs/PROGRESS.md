@@ -1364,3 +1364,16 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - 真实登录会话 GET 预检：`b13_l1` 13 个、`b13_l2` 3 个、`b13_m1` 5 个核心路由均返回 HTTP 200，共 21/21；仅证明路由、会话和服务端模板渲染可达，不替代人工视觉检查。
 - 只读核对 PR #36：仍为 Draft、未合并，HEAD `8fe19dd`，base `ec8b4af`，PR 状态 dirty，无新增 PR 评论；C 分支 PROGRESS 与 PR 正文仍将 C13 标为 IN_PROGRESS。可引用的 C 正式发布阶段性/合成证据为：#39 合并后 `811ef06` C13 workflow 18/18（5.420s）；`f808cfd` C 分支 30/30（3.615s）；与 #39/#41 初版合成 34/34（3.795s）；使用 #41 `3437c83` 白名单的临时合成预验 5/5（0.222s）。#41 后共同基线最终 C13 落库、回执和回滚证据仍待 C 发布，B 未重跑 C 业务测试。
 - B 按 L1/L2/M1 页面清单完成浏览器轻量浏览并反馈“全部正常”，未见明显布局、中文显示、表单/按钮缺失或导航异常。本次不强制截图，未执行批准、驳回、授予或新增提交等写操作；该记录只覆盖核心页面显示检查，完整功能走查和截图仍按 A 口径延至最终演示/课程报告。
+
+### M3.B03 成员关系资格失效首批（IN_PROGRESS）
+
+- 基于 main `73ec421ec4892d0628463faa4c83818455eecfb6`，开发分支 `feature/qualification-membership-invalidation`；测试时为本地未提交增量，不包含 B01/B04。新增成员退出/移除的受限资格失效和 SYSTEM 自然到期预处理，返回实际变化 ID，配套三项仅成功的审计白名单；触发方负责真实对象绑定、审计及通知。
+- 独立 MySQL 8.0.46/InnoDB 运行 `qualification.test_membership_lifecycle_mysql qualification.test_services_mysql audit.test_qualification_contract`，27/27 通过、4.405 秒、0 跳过；测试库及临时实例已销毁，未连接开发库。执行方式 `.venv/Scripts/python.exe -B ../run_qual_membership_mysql.py`，脚本使用随机端口及一次性测试库。Django 系统检查随测试通过；未运行 M2 全量或 P09。
+- 实验室解散时成员终止原因待 A 确认，因此本批尚不支持解散入口和管理员对应审计，不宣称解散验收。QUAL 通知目标绑定、申请失效通知、A01 事务联调与 C 的预约/使用协同待确认；现有结果通知模板不代表真实绑定已验收。账号禁用和负责人降职不触发资格失效。
+- A 已确认 EQUIP 失权处理范围：免职为指定负责人和实验室，退出/移除按结束的具体成员关系，解散为指定实验室；均返回实际变化 ID，由触发方组合审计及必要通知。现有接口只返回数量，兼容扩展及调用方联调待后续独立批。
+
+### M3.B03 实验室解散资格失效增量（IN_PROGRESS）
+
+- A 已确认解散成员结束原因 `LAB_DISSOLVED` 及四类 QUAL NOTICE 事件、实际接收人和稳定键；本批扩展成员失效入口及 AUDIT 支持真实平台管理员、同一锁后时间归档的实验室，以及 MEMBER / LEADER 两种实际成员。历史上方“解散未支持”是前一提交的状态。
+- 独立 MySQL 8.0.46/InnoDB 执行 `qualification.test_membership_lifecycle_mysql qualification.test_services_mysql audit.test_qualification_contract`，30/30 通过，5.657 秒，0 跳过；测试库及实例已清理，未连接开发库。Django 系统检查通过。前次 27/27 为上一提交历史证据，两轮不累加。
+- NOTICE 事件及对象绑定仍由 A 交付，本批仅记录已确认契约。A01 真实 workflow 集成及主动撤销、重授、预约和使用联动仍待后续；不运行 M2 全量或 P09。
