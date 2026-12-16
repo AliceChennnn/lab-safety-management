@@ -52,6 +52,9 @@ class M2IntegrationMySQLTests(BusinessMySQLTestCase):
 
     def test_register_to_qualified_usage_completion_and_independent_fault_report(self):
         self.assert_innodb_tables(User, AuditLog, Reservation, ActiveUsage, Notification, ActiveFault)
+        reference = timezone.now() + timedelta(minutes=10)
+        start = reference.replace(second=0, microsecond=0) + timedelta(minutes=30 - reference.minute % 30)
+        self.enterContext(patch("django.utils.timezone.now", return_value=start - timedelta(minutes=5)))
         admin, platform = self.login("p09-admin", admin=True)
         leader, reviewer = self.login("p09-leader")
         user, member = self.login("p09-member")
@@ -75,8 +78,6 @@ class M2IntegrationMySQLTests(BusinessMySQLTestCase):
                   name="P09 meter", asset_code="P09-01", reason="Integration equipment")
         device = Equipment.objects.get(category=category)
 
-        reference = timezone.now() + timedelta(minutes=2)
-        start = reference.replace(second=0, microsecond=0) + timedelta(minutes=15 - reference.minute % 15)
         interval = {"start_at": start.isoformat(), "end_at": (start + timedelta(hours=1)).isoformat()}
         self.post(member, "reservation:create", (lab_id, device.pk), status=409, **interval)
         self.assertFalse(Reservation.objects.exists())

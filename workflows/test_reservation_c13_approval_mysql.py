@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
-from audit.models import AuditLog
+from audit.models import AuditLog, Result
 from common.context import RequestContext
 from common.exceptions import StateConflict
 from common.models import SystemWriteLock
@@ -134,8 +134,11 @@ class ReservationC13FollowupTests(BusinessMySQLTestCase):
         self.assertEqual(rejection, "STATE_CONFLICT")
         self.assertEqual((approved.status, approved.reviewed_by_id), ("APPROVED", self.first.pk))
         self.assertEqual(booking.slots.count(), 2)
-        event = AuditLog.objects.get(action="RESERVATION_APPROVED", target_type="RESERVATION", target_id=booking.pk)
+        events = AuditLog.objects.filter(action="RESERVATION_APPROVED", target_type="RESERVATION", target_id=booking.pk)
+        event = events.get(result=Result.SUCCESS)
         self.assertEqual((event.actor_id, event.actor_role, event.lab_id), (self.first.pk, "LEADER", self.lab.pk))
+        denial = events.get(result=Result.DENIED)
+        self.assertEqual((denial.actor_id, denial.reason_code, denial.lab_id), (self.second.pk, "STATE_CONFLICT", None))
         notice = Notification.objects.get(
             event_type="MANUAL_RESERVATION_APPROVED", target_type="RESERVATION", target_id=booking.pk,
         )
@@ -160,7 +163,9 @@ class ReservationC13FollowupTests(BusinessMySQLTestCase):
             ("PENDING", None, None),
         )
         self.assertFalse(booking.slots.exists())
-        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_APPROVED", target_id=booking.pk).exists())
+        denial = AuditLog.objects.get(action="RESERVATION_APPROVED", target_id=booking.pk)
+        self.assertEqual((denial.result, denial.reason_code, denial.actor_id, denial.lab_id),
+                         (Result.DENIED, "STATE_CONFLICT", self.first.pk, None))
         self.assertFalse(Notification.objects.filter(
             event_type="MANUAL_RESERVATION_APPROVED", target_id=booking.pk,
         ).exists())
@@ -175,5 +180,7 @@ class ReservationC13FollowupTests(BusinessMySQLTestCase):
         self.assertIn("预约时段", raised.exception.safe_message)
         self.assertFalse(Reservation.objects.exists())
         self.assertFalse(ReservationSlot.objects.exists())
-        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_SUBMITTED").exists())
+        denial = AuditLog.objects.get(action="RESERVATION_SUBMITTED")
+        self.assertEqual((denial.result, denial.reason_code, denial.actor_id, denial.lab_id, denial.target_id),
+                         (Result.DENIED, "STATE_CONFLICT", self.member.pk, None, None))
         self.assertFalse(Notification.objects.filter(event_type="MANUAL_RESERVATION_SUBMITTED").exists())
