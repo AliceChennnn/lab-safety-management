@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 
 from accounts.models import User
+from audit.models import Result
+from audit.services import Action, record_event
 from common.context import OperationContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
@@ -78,8 +80,8 @@ def close_fault_for_lab_dissolution(*, equipment_id: int, ctx: OperationContext)
     """Close the equipment's open fault in its caller's authorized dissolution transaction.
 
     ORG revalidates the Session, rejects any unfinished usage in the lab, and
-    archives the lab before calling. The closure audit will be written here
-    once its shared policy is registered.
+    archives the lab before calling. Record the actual closure in the same
+    savepoint as the report update and removal of its open marker.
     """
     if not isinstance(ctx, OperationContext) or type(equipment_id) is not int or not 0 < equipment_id < 2**63:
         raise InvalidInput()
@@ -119,9 +121,17 @@ def close_fault_for_lab_dissolution(*, equipment_id: int, ctx: OperationContext)
                 or fault.closed_at is not None or fault.closed_by_id is not None):
             raise ServiceUnavailable()
 
+        before_status = fault.status
         fault.status = FaultReport.Status.LAB_CLOSED
         fault.closed_by_id = ctx.actor_id
         fault.closed_at = ctx.now
         fault.save(update_fields=("status", "closed_by", "closed_at"))
         marker.delete()
+        audit = record_event(
+            ctx=ctx, action=Action.FAULT_CLOSED, target_type="FAULT_REPORT", target_id=fault.pk,
+            result=Result.SUCCESS, reason_code="LAB_DISSOLVED",
+            before_data={"status": before_status}, after_data={"status": FaultReport.Status.LAB_CLOSED},
+        )
+        if audit is None:
+            raise ServiceUnavailable()
         return fault.pk

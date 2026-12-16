@@ -1,16 +1,19 @@
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.transaction import TransactionManagementError
 from django.utils import timezone
 
 from accounts.models import User
-from audit.models import AuditLog
+from audit.models import AuditLog, Result
+from audit.services import Action
 from common.context import OperationContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
 from common.transactions import business_transaction, lock_users
+from equipment.lifecycle import close_dissolved_lab_booking
 from equipment.models import Equipment, EquipmentCategory
 from notice.models import Notification
 from org.models import Lab, LabMembership
@@ -25,7 +28,7 @@ from .services import close_fault_for_lab_dissolution
 class DissolvedLabFaultClosureTests(BusinessMySQLTestCase):
     def setUp(self):
         super().setUp()
-        self.assert_innodb_tables(FaultReport, ActiveFault, ActiveUsage, UsageRecord, Reservation)
+        self.assert_innodb_tables(AuditLog, FaultReport, ActiveFault, ActiveUsage, UsageRecord, Reservation)
         self.now = timezone.now()
         self.admin = User.objects.create(username="fault-dissolution-admin", account_type=User.AccountType.ADMIN)
         member = User.objects.create(username="fault-dissolution-member")
@@ -118,7 +121,16 @@ class DissolvedLabFaultClosureTests(BusinessMySQLTestCase):
                                     (confirmed_equipment, Equipment.Status.FAULTED)):
             equipment.refresh_from_db()
             self.assertEqual((equipment.status, equipment.booking_open, equipment.policy_version), (expected, False, 2))
-        self.assertFalse(AuditLog.objects.exists())
+        self.assertEqual(AuditLog.objects.count(), 2)
+        for fault, previous in ((reported, "REPORTED"), (confirmed, "CONFIRMED")):
+            audit = AuditLog.objects.get(target_id=fault.pk)
+            self.assertEqual((audit.actor_id, audit.actor_role, audit.scope, audit.lab_id),
+                             (self.admin.pk, ActorRole.PLATFORM_ADMIN, Scope.LAB, self.lab.pk))
+            self.assertEqual((audit.action, audit.result, audit.target_type, audit.reason_code),
+                             (Action.FAULT_CLOSED, Result.SUCCESS, "FAULT_REPORT", "LAB_DISSOLVED"))
+            self.assertEqual((audit.occurred_at, audit.request_id), (self.now, self.ctx.request_id))
+            self.assertEqual((audit.before_data, audit.after_data, audit.detail),
+                             ({"status": previous}, {"status": "LAB_CLOSED"}, ""))
         self.assertFalse(Notification.objects.exists())
 
     def test_requires_real_admin_lab_scope_and_current_archival_time(self):
@@ -245,12 +257,54 @@ class DissolvedLabFaultClosureTests(BusinessMySQLTestCase):
             self.assertIsNone(self.close(equipment=empty_equipment))
             self.assertEqual(self.close(), report.pk)
             self.assertFalse(ActiveFault.objects.filter(pk=marker.pk).exists())
+            self.assertTrue(AuditLog.objects.filter(action=Action.FAULT_CLOSED, target_id=report.pk).exists())
             raise RuntimeError("later dissolution write failed")
         report.refresh_from_db()
         self.lab.refresh_from_db()
         self.assertEqual((report.status, report.closed_by_id, report.closed_at, self.lab.status),
                          (FaultReport.Status.REPORTED, None, None, Lab.Status.ACTIVE))
         self.assertTrue(ActiveFault.objects.filter(pk=marker.pk, fault=report).exists())
+        self.assertFalse(AuditLog.objects.exists())
+
+    def test_second_fault_audit_insert_failure_rolls_back_dissolution_writes(self):
+        first = self.make_fault()
+        second_equipment = self.make_equipment("A01-F-05")
+        second = self.make_fault(equipment=second_equipment)
+        first_marker = self.mark_open(first)
+        second_marker = self.mark_open(second)
+        bookable = self.make_equipment("A01-F-06", status=Equipment.Status.AVAILABLE)
+        bookable.booking_open = True
+        bookable.save(update_fields=("booking_open",))
+        create = AuditLog.objects.create
+
+        def reject_second_closure(**fields):
+            if fields["action"] == Action.FAULT_CLOSED and fields["target_id"] == second.pk:
+                self.assertTrue(AuditLog.objects.filter(action=Action.FAULT_CLOSED, target_id=first.pk).exists())
+                self.assertFalse(ActiveFault.objects.filter(pk__in=(first_marker.pk, second_marker.pk)).exists())
+                fields["target_id"] = 0
+            return create(**fields)
+
+        with (
+            patch.object(AuditLog.objects, "create", side_effect=reject_second_closure),
+            self.assertRaises(IntegrityError) as raised,
+            business_transaction(),
+        ):
+            lock_users(user_ids={self.admin.pk})
+            self.archive_lab()
+            self.assertEqual(close_dissolved_lab_booking(ctx=self.ctx, lab_id=self.lab.pk), [bookable.pk])
+            self.assertEqual(self.close(), first.pk)
+            self.close(equipment=second_equipment)
+
+        self.assertEqual(raised.exception.args[0], 3819)  # MySQL enforced the positive audit target CHECK.
+        self.lab.refresh_from_db()
+        bookable.refresh_from_db()
+        self.assertEqual(self.lab.status, Lab.Status.ACTIVE)
+        self.assertTrue(bookable.booking_open)
+        self.assertCountEqual(ActiveFault.objects.values_list("pk", flat=True), [first_marker.pk, second_marker.pk])
+        for fault in (first, second):
+            fault.refresh_from_db()
+            self.assertEqual((fault.status, fault.closed_by_id, fault.closed_at), ("REPORTED", None, None))
+        self.assertFalse(AuditLog.objects.exists())
 
     def test_requires_the_caller_public_transaction(self):
         self.archive_lab()

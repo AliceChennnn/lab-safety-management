@@ -305,7 +305,7 @@ M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审�
 - 扩展 `RESERVATION_CANCELLED` 成功审计原因与角色映射：新增 `MEMBER_EXIT → MEMBER`、`MEMBER_REMOVED → LEADER`、`LAB_DISSOLVED → PLATFORM_ADMIN`；统一要求 `scope=LAB`、`target_type=RESERVATION`、`target_id=实际取消预约 ID`、`result=SUCCESS`、原因写入独立 `reason_code` 而非状态快照，`before_data` 为 `{"status":"PENDING"}` 或 `{"status":"APPROVED"}`、`after_data={"status":"CANCELLED"}`。原有 `LEAVE_APPROVED`（LEADER）、`OWNER_CANCELLED`（MEMBER/LEADER）、`LEADER_CANCELLED`（LEADER）及自然到期 `RESERVATION_EXPIRED`（SYSTEM/LAB、空原因码、用户保存点之前独立处理）保持不变；其他预约动作及 `DENIED`/`FAILED` 契约不放宽。A01 按实际取消 ID 写 `RESERVATION_CANCELLED`，不修改 RES 生产服务。
 - 新增 AUDIT `LAB_JOIN_INVALIDATED`：完整契约为 `actor_role=PLATFORM_ADMIN`、`scope=LAB`、`target_type=LAB_JOIN_REQUEST`、`target_id=实际失效加入申请 ID`、`result=SUCCESS`、`reason_code=None`、`before_data={"status":"PENDING"}`、`after_data={"status":"INVALIDATED","invalidated_reason":"LAB_DISSOLVED"}`；仅允许上述状态转换与字段，不复用 `LAB_JOIN_REJECTED`，不允许平台管理员借此执行实验室内部审批，不记录自由文本或私人信息。A01 负责实际 `PENDING → INVALIDATED` 变更、调用本审计、向实际申请人发送必要通知并保留历史终态；原 `LAB_JOIN_APPROVED`/`LAB_JOIN_REJECTED` 白名单保持兼容。B 仅负责 AUDIT 注册及严格白名单，不修改 ORG 业务生产代码。
 - 解散事务顺序：公共事务与真实身份/Session 重验 → 用户业务保存点前独立处理自然到期 → 解散保存点内实际占用门禁 → 实验室归档及成员关系结束事实 → 各模块撤权、预约取消、加入申请失效及设备预约关闭 → 实际变化对应的成功审计及必要通知 → 最终 `LAB_DISSOLVED`。任一必要状态、审计或通知失败整体回滚解散保存点；独立自然到期按外层事务实际提交结果处理。审计职责：`RESERVATION_CANCELLED`、`LAB_JOIN_INVALIDATED`、`EQUIPMENT_POLICY_INVALIDATED`、`LAB_DISSOLVED` 由 A01 写入，`EQUIPMENT_BOOKING_CLOSED` 由 B 受限服务逐台写入，不重复记录。
-- **待 A/C 确认（本批未实现，不加入白名单）**：现有 FAULT 审计仅有 `FAULT_REPORTED`（首报，目标 `FAULT_REPORT`）与 `USAGE_ANOMALY_MARKED`，没有覆盖 `FaultReport.Status.LAB_CLOSED` 关闭的成功审计动作；BR-ORG-16 要求解散时关闭故障事件并注明解散而非修复。建议新增独立成功动作 `FAULT_CLOSED`：`actor_role=PLATFORM_ADMIN`、`scope=LAB`、`target_type=FAULT_REPORT`、`target_id=实际关闭的故障 ID`、`result=SUCCESS`、`reason_code=LAB_DISSOLVED`、`before_data={"status":"REPORTED"}` 或 `{"status":"CONFIRMED"}`、`after_data={"status":"LAB_CLOSED"}`，仅允许状态快照且排除 `closure_note`、故障描述、自由文本及额外对象标识；A/C 已确认由 C 的 `close_fault_for_lab_dissolution` 在关闭保存点内按实际关闭 ID 写一次，A01 消费返回值，待 B 加入审计白名单。
+- BR-ORG-16 解散关闭使用独立成功动作 `FAULT_CLOSED`。审计范围为实际 `PLATFORM_ADMIN / LAB`，目标为 `FAULT_REPORT` 和实际关闭的故障 ID，原因码为 `LAB_DISSOLVED`。快照仅含锁内真实旧状态 `REPORTED` 或 `CONFIRMED` 到 `LAB_CLOSED`，排除故障描述、关闭备注及额外字段。C 的 `close_fault_for_lab_dissolution` 在同一保存点写入审计、关闭故障并删除开放标记，A01 只消费实际关闭 ID 或 `None`。
 
 ### QUAL 成员关系失效首批（M3.B03，待评审）
 
@@ -584,7 +584,7 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 A01 先持公共写事务和必要锁重验 Session、实际启用的 ADMIN 及实验室范围，并在归档前检查全实验室无未结束实际使用。`close_fault_for_lab_dissolution` 重验 `PLATFORM_ADMIN / LAB`、`ARCHIVED`、`archived_at == ctx.now` 及设备和类别范围。开放故障与 `ActiveFault` 必须一致。服务只将 `REPORTED` 或 `CONFIRMED` 改为 `LAB_CLOSED`，记录真实关闭人和时间，移除对应开放标记并保留历史。设备停约由 `equipment.lifecycle.close_dissolved_lab_booking` 负责。
 
-A/C 确认 `FAULT_CLOSED` 成功审计使用 `PLATFORM_ADMIN / LAB`、真实 `FAULT_REPORT` 及 `LAB_DISSOLVED` 原因码。快照为锁内真实旧状态 `REPORTED` 或 `CONFIRMED` 到 `LAB_CLOSED`，只含 `status`。B 交付白名单后由 C 在服务内按实际变化写一次，与故障关闭和开放标记删除一起提交或回滚。A01 只消费实际关闭 ID 或 None，并协调必要通知。此关闭分支不生成维修、报废或恢复开放公告。
+A/C 确认 `FAULT_CLOSED` 成功审计使用 `PLATFORM_ADMIN / LAB`、真实 `FAULT_REPORT` 及 `LAB_DISSOLVED` 原因码。快照为锁内真实旧状态 `REPORTED` 或 `CONFIRMED` 到 `LAB_CLOSED`，只含 `status`。C 在服务内按实际变化写一次，与故障关闭和开放标记删除一起提交或回滚。A01 只消费实际关闭 ID 或 None，并协调必要通知。此关闭分支不生成维修、报废或恢复开放公告。
 
 ### RES 未执行预约取消与到期
 
@@ -612,7 +612,7 @@ PR #53 整改：设备状态实际变化要求对应本次确认/关闭操作者
 - `reopen_equipment_booking(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `RESOLVED` 或 `DISMISSED`、存在真实关闭字段且为该设备最新故障，无任何未解决故障报告或开放标记；设备必须 `AVAILABLE` 且未归档，无 `ActiveUsage`；仅将 `booking_open` 从 `False` 改为 `True`。C workflow 仅在返回实际变化 ID 时创建恢复记录及合并/分步公告；本入口不恢复旧预约或已终止授权。
 - `archive_scrapped_equipment(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `SCRAPPED` 且 `closed_by=ctx.actor_id`、`closed_at` 非空，无其他开放故障或开放标记，无 `ActiveUsage`；仅 `FAULTED → ARCHIVED`，保持 `booking_open=False`。归档后不可恢复、开放或通过普通设备编辑绕过。
 
-职责与锁序：C 负责 FAULT workflow、故障状态及恢复记录、逐事件通知/公告编排；A 负责通知与系统公告；B 负责上述 EQUIP 受限服务及最终确认的 AUDIT 白名单。共同事务内按公共全局锁 → 用户/成员重验 → 实验室/设备/故障及开放标记核验 → 实际占用只读门禁执行；这些入口不追加 User 锁、不提交事务，业务失败随调用方保存点回滚。**AUDIT 待 A/C 确认（本批未注册 Action）**：建议确认 `FAULT_CONFIRMED`、`FAULT_DISMISSED`、`FAULT_RESOLVED`、`FAULT_SCRAPPED`（`LAB/LEADER`、目标 `FAULT_REPORT`、实际故障 ID、`SUCCESS`、空原因码、before/after 仅状态字段且排除备注/自由文本）由 FAULT workflow 写入；设备状态或预约开放是否需要另写 `EQUIPMENT_STATUS_CHANGED`/`EQUIPMENT_BOOKING_REOPENED`（`target_type=EQUIPMENT`、实际设备 ID、仅变更字段快照）待确认，未确认前不冻结、不注册，不阻塞上述受限服务交付。故障解散关闭 `FAULT_CLOSED`（`reason_code=LAB_DISSOLVED`）仍待 A/C 确认，本批不注册。
+职责与锁序：C 负责 FAULT workflow、故障状态及恢复记录、逐事件通知/公告编排；A 负责通知与系统公告；B 负责上述 EQUIP 受限服务及最终确认的 AUDIT 白名单。共同事务内按公共全局锁 → 用户/成员重验 → 实验室/设备/故障及开放标记核验 → 实际占用只读门禁执行；这些入口不追加 User 锁、不提交事务，业务失败随调用方保存点回滚。**AUDIT 待 A/C 确认（本批未注册 Action）**：建议确认 `FAULT_CONFIRMED`、`FAULT_DISMISSED`、`FAULT_RESOLVED`、`FAULT_SCRAPPED`（`LAB/LEADER`、目标 `FAULT_REPORT`、实际故障 ID、`SUCCESS`、空原因码、before/after 仅状态字段且排除备注/自由文本）由 FAULT workflow 写入；设备状态或预约开放是否需要另写 `EQUIPMENT_STATUS_CHANGED`/`EQUIPMENT_BOOKING_REOPENED`（`target_type=EQUIPMENT`、实际设备 ID、仅变更字段快照）待确认，未确认前不冻结、不注册，不阻塞上述受限服务交付。故障解散关闭按 A01 已确认的 `FAULT_CLOSED` 契约执行。
 
 ## 8 audit（B）
 
