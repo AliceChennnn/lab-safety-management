@@ -348,6 +348,92 @@ def _qualification_subject(fields, ctx):
     return member.user_id
 
 
+_LEADER_CHANGES = {
+    "LAB_LEADER_APPOINTED": ("MEMBER", "LEADER", "appointed"),
+    "LAB_LEADER_REMOVED": ("LEADER", "MEMBER", "removed"),
+}
+_GOVERNANCE = frozenset(_LEADER_CHANGES) | {"LAB_DISSOLVED"}
+
+
+def _governance_key(kind, key, ctx, target):
+    if ctx.actor_role is not ActorRole.PLATFORM_ADMIN or ctx.event_key != key:
+        raise NotificationContractError("Invalid governance context.")
+    if kind == "LAB_DISSOLVED":
+        if target != ctx.lab_id or key != f"lab:{target}:1:dissolved":
+            raise NotificationContractError("Invalid dissolution key.")
+    else:
+        audit_id = int(key.split(":")[2])
+        purpose = _LEADER_CHANGES[kind][2]
+        if not _is_id(audit_id) or key != f"lab_membership:{target}:{audit_id}:{purpose}":
+            raise NotificationContractError("Invalid leadership key.")
+
+
+def _dissolved_members(ctx):
+    return LabMembership.objects.filter(
+        lab_id=ctx.lab_id, lab__status=Lab.Status.ARCHIVED, lab__archived_at=ctx.now,
+        status=LabMembership.Status.ENDED, active_marker=None, ended_at=ctx.now,
+        end_reason="LAB_DISSOLVED", role__in=LabMembership.Role.values,
+        user__account_type=User.AccountType.BUSINESS,
+    )
+
+
+def notify_lab_dissolved(*, ctx, recipient_ids):
+    """ORG calls after archiving and auditing, with the prelocked affected users."""
+    with business_savepoint():
+        if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
+                or ctx.actor_role is not ActorRole.PLATFORM_ADMIN):
+            raise NotificationContractError("Invalid dissolution context.")
+        return create_notifications(
+            recipient_ids=recipient_ids, event_type="LAB_DISSOLVED", event_key=ctx.event_key,
+            target_type="LAB", target_id=ctx.lab_id, ctx=ctx, data={},
+        )
+
+
+def _validate_governance(ids, fields, ctx):
+    """Only first deliveries need a current transition. Never infer one from a role alone."""
+    kind, target = fields["event_type"], fields["target_id"]
+    if not User.objects.filter(pk=ctx.actor_id, account_type=User.AccountType.ADMIN, is_active=True).exists():
+        raise NotificationContractError("Invalid governance operator.")
+    logs = AuditLog.objects.filter(
+        result=Result.SUCCESS, scope=Scope.LAB, lab_id=ctx.lab_id, target_id=target,
+        target_type=fields["target_type"], actor_id=ctx.actor_id, actor_role=ctx.actor_role,
+        action=kind, request_id=ctx.request_id, occurred_at=ctx.now, reason_code="",
+    )
+    if kind == "LAB_DISSOLVED":
+        before, after = {"status": "ACTIVE"}, {"status": "ARCHIVED"}
+        members = _dissolved_members(ctx)
+    else:
+        old, new, _ = _LEADER_CHANGES[kind]
+        before, after = {"role": old}, {"role": new}
+        audit_id = int(ctx.event_key.split(":")[2])
+        logs = logs.filter(pk=audit_id)
+        members = LabMembership.objects.filter(
+            lab_id=ctx.lab_id, user__account_type=User.AccountType.BUSINESS,
+            pk=target, lab__status=Lab.Status.ACTIVE, role=new,
+            status=LabMembership.Status.ACTIVE, active_marker=1,
+        )
+        if kind == "LAB_LEADER_APPOINTED":
+            members = members.filter(user__is_active=True)
+        # A later cycle may have reached the same role again.
+        if AuditLog.objects.filter(
+            pk__gt=audit_id, result=Result.SUCCESS, scope=Scope.LAB, lab_id=ctx.lab_id,
+            target_type="LAB_MEMBERSHIP", target_id=target, action__in=list(_LEADER_CHANGES),
+        ).exists():
+            raise NotificationContractError("Superseded leadership change.")
+    matches = list(logs[:2])
+    if len(matches) != 1:
+        raise NotificationContractError("Missing or ambiguous governance audit.")
+    log = matches[0]
+    if (log.action != kind or log.request_id != ctx.request_id or log.actor_role != ctx.actor_role
+            or log.target_type != fields["target_type"] or log.result != Result.SUCCESS
+            or log.scope != Scope.LAB or log.reason_code != ""
+            or log.before_data != before or log.after_data != after):
+        raise NotificationContractError("Governance audit mismatch.")
+    recipients = members.filter(user_id__in=ids).values_list("user_id", flat=True)
+    if set(recipients) != set(ids):
+        raise NotificationContractError("Unrelated governance recipient.")
+
+
 def _validate_account_event(fields, event_key, ctx):
     uid = fields["target_id"]
     if (ctx.actor_role is not ActorRole.PLATFORM_ADMIN or not _is_id(ctx.actor_id)
@@ -373,6 +459,8 @@ def _validate_account_event(fields, event_key, ctx):
 
 
 def _validate_new_recipients(ids, event, fields, event_key, ctx):
+    if fields["event_type"] in _GOVERNANCE:
+        return _validate_governance(ids, fields, ctx)
     if event.target_type == "USER":
         return _validate_account_event(fields, event_key, ctx)
     lab_id = fields["lab_id"]
@@ -479,9 +567,13 @@ def create_notifications(
             raise NotificationContractError("A qualification change requires exactly one subject.")
         if target_type == "USER" and (ids != [target_id] or ctx.event_key != event_key):
             raise NotificationContractError("Account recipient or context key mismatch.")
-        if not ids:
+        if event_type in _GOVERNANCE:
+            _governance_key(event_type, event_key, ctx, target_id)
+            if not ids or (event_type in _LEADER_CHANGES and len(ids) != 1):
+                raise NotificationContractError("Invalid governance recipient count.")
+        elif not ids:
             return []
-        if target_type in {"LAB_MEMBERSHIP", "LEAVE_REQUEST"}:
+        elif target_type in {"LAB_MEMBERSHIP", "LEAVE_REQUEST"}:
             canonical = f"{target_type.lower()}:{target_id}:1:{event_type.lower()}"
             if event_key != canonical or ctx.event_key != canonical:
                 raise NotificationContractError("Invalid membership or leave event key.")
@@ -499,6 +591,10 @@ def create_notifications(
             _require_same_event(row, event_key, fields)
         pending_ids = [user_id for user_id in ids if user_id not in existing]
         if pending_ids:
+            if event_type == "LAB_DISSOLVED":
+                actual = set(_dissolved_members(ctx).values_list("user_id", flat=True))
+                if set(ids) != actual:
+                    raise NotificationContractError("Dissolution recipient set changed.")
             _validate_new_recipients(pending_ids, event, fields, event_key, ctx)
         for user_id in pending_ids:
             row, created = Notification.objects.get_or_create(

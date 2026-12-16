@@ -1,0 +1,17 @@
+{% extends "workspace.html" %}
+{% block title %}设备故障状态{% endblock %}
+{% block content %}
+<h1>设备故障状态</h1>
+<div class="card">
+    <h2>{{ equipment.name }}</h2>
+    {% if has_open_fault %}
+    <p>当前有未关闭的故障报告。</p>
+    {% if open_fault_id %}<p><a href="{% url 'fault:detail' lab.id open_fault_id %}">查看开放故障</a></p>{% endif %}
+    {% else %}
+    <p>当前没有未关闭的故障报告。</p>
+    {% endif %}
+    {% if equipment.status != 'ARCHIVED' %}
+    <a class="button button--secondary" href="{% url 'fault:report' lab.id %}?equipment_id={{ equipment.pk }}">报告故障</a>
+    {% endif %}
+</div>
+{% endblock %}

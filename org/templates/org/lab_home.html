@@ -6,6 +6,14 @@
     {% if review_lab %}
         <p><a class="button" href="{% url 'org:join_review_list' lab.id %}">加入审批{% include "components/pending_badge.html" %}</a></p>
     {% endif %}
+    <p><a href="{% url 'equipment:equipment_list' lab.id %}">选择设备并预约</a> ·
+       <a href="{% url 'reservation:mine' lab.id %}">我的预约</a> ·
+       <a href="{% url 'usage:mine' lab.id %}">我的使用</a> ·
+       <a href="{% url 'fault:report' lab.id %}">快速故障报告</a></p>
+    {% if role == "LEADER" %}
+       <p><a href="{% url 'reservation:manage_list' lab.id %}">当地预约管理</a> ·
+          <a href="{% url 'usage:manage_list' lab.id %}">当地实际占用</a> · <a href="{% url 'fault:lab_history' lab.id %}">故障历史</a></p>
+    {% endif %}
     <section class="card">
         <h2>实验室简介</h2>
         <p>{{ lab.description|default:"暂无简介"|linebreaksbr }}</p>
