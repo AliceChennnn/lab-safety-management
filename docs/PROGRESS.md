@@ -1365,6 +1365,15 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - 只读核对 PR #36：仍为 Draft、未合并，HEAD `8fe19dd`，base `ec8b4af`，PR 状态 dirty，无新增 PR 评论；C 分支 PROGRESS 与 PR 正文仍将 C13 标为 IN_PROGRESS。可引用的 C 正式发布阶段性/合成证据为：#39 合并后 `811ef06` C13 workflow 18/18（5.420s）；`f808cfd` C 分支 30/30（3.615s）；与 #39/#41 初版合成 34/34（3.795s）；使用 #41 `3437c83` 白名单的临时合成预验 5/5（0.222s）。#41 后共同基线最终 C13 落库、回执和回滚证据仍待 C 发布，B 未重跑 C 业务测试。
 - B 按 L1/L2/M1 页面清单完成浏览器轻量浏览并反馈“全部正常”，未见明显布局、中文显示、表单/按钮缺失或导航异常。本次不强制截图，未执行批准、驳回、授予或新增提交等写操作；该记录只覆盖核心页面显示检查，完整功能走查和截图仍按 A 口径延至最终演示/课程报告。
 
+### 2026-12-16 M3.A03 QUAL 被动变化通知（A）
+
+- 分支 `feature/qualification-lifecycle-notice`，基于 `73ec421`。UC-12/21、BR-QUAL-14、BR-NOTICE-11/21/22/24、SEC-REQ-15/21/24。通知子能力 REVIEWED，四类绑定见 interfaces §6。未改账号通知、迁移或触发流程。
+- `python manage.py check`、`python manage.py test notice.tests notice.test_page_urls`（30 项）、`git diff --check` 通过。无数据库检查使用临时占位环境。
+- 据成员反馈，评审前 MySQL 定向验收 46/46 通过，耗时 40.348 秒。
+- 据成员反馈，整改后 MySQL 定向复验 7/7 通过，耗时 3.639 秒。R01/R02 已关闭，增量复核 APPROVE。撤销仅保留同语义历史重放。本人退出的两类失效通知校验启用的 BUSINESS 操作者，移除与解散保留禁用当事人接收能力。
+- #47 同步已合入主线的 #45、#46 后，离线检查 38/38 通过。据成员反馈，账号及 QUAL 通知 MySQL 定向复验 54/54 通过，耗时 40.230 秒，冲突解决增量复核 APPROVE。
+- 定向测试构造成功审计记录，B03 实际写入与调用方事务联调仍待验。已核对远程 B03 `48721dad`，补齐解散时原成员和负责人两类失效通知及定向测试。`QUALIFICATION_REVOKED` 审计契约待 B 交付后联调。尚未合并。
+
 ### M3.B03 成员关系资格失效首批（IN_PROGRESS）
 
 - 基于 main `73ec421ec4892d0628463faa4c83818455eecfb6`，开发分支 `feature/qualification-membership-invalidation`；测试时为本地未提交增量，不包含 B01/B04。新增成员退出/移除的受限资格失效和 SYSTEM 自然到期预处理，返回实际变化 ID，配套三项仅成功的审计白名单；触发方负责真实对象绑定、审计及通知。

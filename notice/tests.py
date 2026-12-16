@@ -37,6 +37,7 @@ EXPECTED_EVENT_CONTRACTS = {
     "QUALIFICATION_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "QUALIFICATION_REQUEST"),
     "QUALIFICATION_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION_REQUEST"),
     "QUALIFICATION_REJECTED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION_REQUEST"),
+    "QUALIFICATION_REQUEST_INVALIDATED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION_REQUEST"),
     "QUALIFICATION_GRANTED": (RecipientKind.LAB_MEMBER, Scope.LAB, "QUALIFICATION"),
     "QUALIFICATION_REVOKED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION"),
     "QUALIFICATION_EXPIRED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION"),
@@ -128,7 +129,7 @@ class NotificationContractTests(SimpleTestCase):
             return create_notifications(**(self.params | overrides))
 
     def test_all_templates_use_bounded_fixed_plain_text_and_no_data(self):
-        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 37)
+        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 38)
         self.assertEqual(EVENTS.keys(), EXPECTED_EVENT_CONTRACTS.keys())
         for event_type, (recipient_kind, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             with self.subTest(event_type=event_type):
@@ -160,7 +161,7 @@ class NotificationContractTests(SimpleTestCase):
                         event_key=key, ctx=replace(ctx, event_key=context_key),
                     )
 
-    def test_other_events_still_accept_empty_batches(self):
+    def test_non_account_event_empty_batch_contracts(self):
         for event_type, (_, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             if event_type in {"ACCOUNT_DISABLED", "ACCOUNT_RESTORED"}:
                 continue
@@ -168,6 +169,19 @@ class NotificationContractTests(SimpleTestCase):
                 ctx = self.ctx if scope is Scope.LAB else system_context(
                     now=self.ctx.now, scope=Scope.PLATFORM, event_key="platform_event"
                 )
+                terminal_keys = {
+                    "QUALIFICATION_REQUEST_INVALIDATED": "qualification_request:3:2:invalidated",
+                    "QUALIFICATION_INVALIDATED": "qualification:3:2:invalidated",
+                    "QUALIFICATION_EXPIRED": "qualification:3:2:expired",
+                    "QUALIFICATION_REVOKED": "qualification:3:2:revoked",
+                }
+                if event_type in terminal_keys:
+                    if event_type.endswith("INVALIDATED"):
+                        ctx = replace(ctx, actor_role=ActorRole.MEMBER, actor_id=1)
+                    with self.assertRaisesRegex(NotificationContractError, "exactly one subject"):
+                        self.call_without_database(event_type=event_type, ctx=ctx, target_type=target_type,
+                                                   event_key=terminal_keys[event_type])
+                    continue
                 self.assertEqual(self.call_without_database(
                     event_type=event_type, ctx=ctx, target_type=target_type,
                     event_key={

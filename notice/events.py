@@ -94,6 +94,10 @@ EVENTS = MappingProxyType({
         RecipientKind.SUBJECT, "QUALIFICATION_REQUEST",
         "资格申请已拒绝", "你的资格申请未获批准。",
     ),
+    "QUALIFICATION_REQUEST_INVALIDATED": Event(
+        RecipientKind.SUBJECT, "QUALIFICATION_REQUEST",
+        "资格申请已失效", "你的一项设备使用资格申请已失效。",
+    ),
     "QUALIFICATION_GRANTED": Event(
         RecipientKind.LAB_MEMBER, "QUALIFICATION",
         "已获授资格", "你已获得一项设备使用资格。",
