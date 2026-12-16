@@ -1,10 +1,7 @@
-"""Internal only. Caller owns business_transaction, audit and notification.
-
-Human operations acquire their own row locks under SystemWriteLock. A triggering
-workflow must prelock all affected users, session and records and supply verified
-OperationContext with post-lock time. Run independent SYSTEM expiry outside the
-human savepoint and catch expected refusals before leaving the outer transaction.
+"""LEAVE writes under the caller's global lock. The workflow and individual
+services share one preparation path. Locked helpers never acquire User locks.
 """
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from django.utils import timezone
@@ -21,6 +18,7 @@ from org.permissions import (
     require_active_lab, require_cross_approval, require_lab_leader, require_lab_member,
 )
 from org.selectors import get_effective_leader_user_ids
+from usage.selectors import has_usage_leave_conflict
 
 from .models import LeaveRequest
 from .selectors import has_leave_request_conflict
@@ -53,72 +51,127 @@ def _minute(value):
     return instant
 
 
-def _human(ctx, lab_id, *, leave_id=None, membership_id=None, review=False):
+@dataclass(frozen=True)
+class HumanOperation:
+    actor: LabMembership
+    member: LabMembership
+    row: LeaveRequest | None
+    now: datetime
+    leaders: frozenset[int]
+
+
+def _prepare_human(ctx, lab_id, *, leave_id=None, membership_id=None, review=False,
+                   notify_leaders=False, lock_related=None, on_identity=None):
     if not isinstance(ctx, RequestContext):
         raise InvalidInput()
     _id(lab_id)
     users = {_id(ctx.actor_id)}
-    # Pre-read only to plan the single ordered User lock pass.
+    leaders = frozenset(get_effective_leader_user_ids(lab_id)) if notify_leaders else frozenset()
+    users.update(leaders)
     if leave_id is not None:
         rows = LeaveRequest.objects.filter(pk=_id(leave_id), membership__lab_id=lab_id)
-        users.update(rows.values_list("membership__user_id", flat=True))
-    else:
-        _id(membership_id)
+        planned = rows.values_list("membership_id", "membership__user_id").first()
+        if planned:
+            users.add(planned[1])
     locked = lock_users(user_ids=users)
     lock_session(ctx)
+    Lab.objects.select_for_update().filter(pk=lab_id).first()
+    members = LabMembership.objects.select_for_update().filter(lab_id=lab_id)
+    current = members.filter(user_id=ctx.actor_id, status=LabMembership.Status.ACTIVE).first()
     row = None
     if leave_id is not None:
         row = rows.select_for_update().first()
-        membership_id = row.membership_id if row is not None else None
-    member = LabMembership.objects.select_for_update().filter(
-        pk=membership_id, lab_id=lab_id,
-    ).first()
+        membership_id = row.membership_id if row else None
+        member = members.filter(pk=membership_id).first()
+    elif membership_id is not None:
+        member = members.filter(pk=membership_id).first()
+    else:
+        member = current
+    if member and lock_related:
+        lock_related(member, row)
+
     now = timezone.now()
     actor = revalidate_session(ctx, now=now)
+    if on_identity:
+        on_identity(actor, now)
     if actor.account_type != User.AccountType.BUSINESS:
         raise AccessDenied()
     authorize = require_lab_leader if review else require_lab_member
     actor_member = authorize(actor.pk, lab_id)
-    if member is None:
+    if member is None or (not review and member.pk != actor_member.pk):
         raise ResourceNotFound()
-    if not review and member.pk != actor_member.pk:
-        raise ResourceNotFound()
-    if member.user_id not in locked:
-        # Never acquire another User lock after Session or business locks.
+    if leave_id is not None and planned != (member.pk, member.user_id):
+        raise StateConflict()
+    if member.user_id not in locked or current is None or current.pk != actor_member.pk:
+        raise StateConflict()
+    if notify_leaders and leaders != set(get_effective_leader_user_ids(lab_id)):
         raise StateConflict()
     if review:
         require_cross_approval(
             lab_id=lab_id, reviewer_user_id=actor.pk, action=ReviewAction.LEAVE,
             beneficiary_membership_id=member.pk,
         )
-    return member, row, now
+    return HumanOperation(actor_member, member, row, now, leaders)
+
+
+def _human(ctx, lab_id, **kwargs):
+    op = _prepare_human(ctx, lab_id, **kwargs)
+    return op.member, op.row, op.now
+
+
+def _sole(member):
+    return is_sole_leader_exception_applicable(
+        lab_id=member.lab_id, actor_user_id=member.user_id,
+        beneficiary_membership_id=member.pk, action=SoleLeaderAction.SUBMIT_LEAVE,
+    )
+
+
+def _interval(member, start_at, end_at, now, *, approving, exclude=None):
+    start, end = _minute(start_at), _minute(end_at)
+    if not now < start < end:
+        raise InvalidInput()
+    interval = dict(membership_id=member.pk, start_at=start, end_at=end, now=now)
+    if has_leave_request_conflict(**interval, exclude_request_id=exclude):
+        raise StateConflict()
+    if approving and has_usage_leave_conflict(**interval):
+        raise StateConflict("请假与实际使用冲突，请在结束使用后重试。")
+    return start, end
+
+
+def _submit_locked(member, now, *, start_at, end_at, reason, auto):
+    start, end = _interval(member, start_at, end_at, now, approving=auto)
+    reason = _text("reason", reason)
+    if auto != _sole(member):
+        raise StateConflict()
+    if not auto and not set(get_effective_leader_user_ids(member.lab_id)) - {member.user_id}:
+        raise StateConflict("当前没有其他有效负责人可审批。")
+    method = LeaveRequest.ApprovalMethod
+    return LeaveRequest.objects.create(
+        membership=member, start_at=start, end_at=end, effective_end_at=end,
+        reason=reason, status=Status.APPROVED if auto else Status.PENDING, created_at=now,
+        approval_method=method.SOLE_LEADER if auto else method.MANUAL,
+        reviewed_by_id=member.user_id if auto else None, reviewed_at=now if auto else None,
+        lab_name_snapshot=require_active_lab(member.lab_id).name,
+    )
 
 
 def submit_manual_leave(*, ctx: RequestContext, lab_id, membership_id, start_at, end_at, reason):
     with business_savepoint():
-        member, _, now = _human(ctx, lab_id, membership_id=membership_id)
-        start, end = _minute(start_at), _minute(end_at)
-        if not now < start < end:
-            raise InvalidInput()
-        reason = _text("reason", reason)
-        if is_sole_leader_exception_applicable(
-            lab_id=lab_id, actor_user_id=ctx.actor_id, beneficiary_membership_id=member.pk,
-            action=SoleLeaderAction.SUBMIT_LEAVE,
-        ):
-            raise StateConflict()
-        # No review path yet for a lab without another available reviewer.
-        if not set(get_effective_leader_user_ids(lab_id)) - {ctx.actor_id}:
-            raise StateConflict()
-        if has_leave_request_conflict(
-            membership_id=member.pk, start_at=start, end_at=end, now=now,
-        ):
-            raise StateConflict()
-        return LeaveRequest.objects.create(
-            membership=member, start_at=start, end_at=end, effective_end_at=end,
-            reason=reason, status=Status.PENDING, created_at=now,
-            approval_method=LeaveRequest.ApprovalMethod.MANUAL,
-            lab_name_snapshot=require_active_lab(lab_id).name,
-        )
+        member, _, now = _human(ctx, lab_id, membership_id=_id(membership_id))
+        return _submit_locked(member, now, start_at=start_at, end_at=end_at, reason=reason, auto=False)
+
+
+def _approve_locked(op):
+    row = op.row
+    _pending(row, op.now)
+    if row.effective_end_at != row.end_at:
+        raise StateConflict()
+    require_cross_approval(
+        lab_id=op.member.lab_id, reviewer_user_id=op.actor.user_id, action=ReviewAction.LEAVE,
+        beneficiary_membership_id=op.member.pk,
+    )
+    _interval(op.member, row.start_at, row.end_at, op.now, approving=True, exclude=row.pk)
+    return _transition(row, Status.APPROVED, reviewed_by_id=op.actor.user_id, reviewed_at=op.now)
 
 
 def _transition(row, status, **changes):
@@ -138,29 +191,41 @@ def _pending(row, now):
 def reject_leave(*, ctx: RequestContext, lab_id, leave_id, review_reason):
     with business_savepoint():
         _, row, now = _human(ctx, lab_id, leave_id=_id(leave_id), review=True)
-        _pending(row, now)
-        return _transition(
-            row, Status.REJECTED, reviewed_by_id=ctx.actor_id, reviewed_at=now,
-            review_reason=_text("review_reason", review_reason),
-        )
+        return _reject_leave_locked(row, now, ctx.actor_id, review_reason)
+
+
+def _reject_leave_locked(row, now, actor_id, review_reason):
+    _pending(row, now)
+    return _transition(
+        row, Status.REJECTED, reviewed_by_id=actor_id, reviewed_at=now,
+        review_reason=_text("review_reason", review_reason),
+    )
 
 
 def withdraw_leave(*, ctx: RequestContext, lab_id, leave_id):
     with business_savepoint():
         _, row, now = _human(ctx, lab_id, leave_id=_id(leave_id))
-        _pending(row, now)
-        return _transition(row, Status.WITHDRAWN)
+        return _withdraw_leave_locked(row, now)
+
+
+def _withdraw_leave_locked(row, now):
+    _pending(row, now)
+    return _transition(row, Status.WITHDRAWN)
 
 
 def end_leave_early(*, ctx: RequestContext, lab_id, leave_id):
     with business_savepoint():
         _, row, now = _human(ctx, lab_id, leave_id=_id(leave_id))
-        if row.status != Status.APPROVED or not row.start_at <= now < row.effective_end_at:
-            raise StateConflict()
-        return _transition(
-            row, Status.COMPLETED, effective_end_at=now,
-            terminated_at=now, termination_reason="EARLY_END",
-        )
+        return _end_leave_early_locked(row, now)
+
+
+def _end_leave_early_locked(row, now):
+    if row.status != Status.APPROVED or not row.start_at <= now < row.effective_end_at:
+        raise StateConflict()
+    return _transition(
+        row, Status.COMPLETED, effective_end_at=now,
+        terminated_at=now, termination_reason="EARLY_END",
+    )
 
 
 def _context(ctx):

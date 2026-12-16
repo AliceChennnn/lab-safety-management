@@ -6,12 +6,14 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from accounts.models import User
+from audit.models import AuditLog, Result
 from common.context import OperationContext
-from common.enums import Scope
+from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound
 from common.transactions import business_savepoint
 from equipment.models import EquipmentPolicyRequest
 from fault.models import FaultReport
+from leave.models import LeaveRequest
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
 from org.permissions import require_lab_leader, require_lab_member
 from qualification.models import Qualification, QualificationRequest
@@ -33,6 +35,13 @@ class NotificationEventConflict(NotificationContractError):
 _EVENT_KEY = re.compile(r"[a-z][a-z0-9_]*:[1-9][0-9]*:[1-9][0-9]*:[a-z][a-z0-9_]*")
 
 
+_QUAL_TERMINAL_STATES = {
+    "QUALIFICATION_EXPIRED": Qualification.Status.EXPIRED,
+    "QUALIFICATION_INVALIDATED": Qualification.Status.INVALIDATED,
+    "QUALIFICATION_REVOKED": Qualification.Status.REVOKED,
+    "QUALIFICATION_REQUEST_INVALIDATED": QualificationRequest.Status.INVALIDATED,
+}
+
 _QUAL_REQUEST_STATES = {
     "QUALIFICATION_SUBMITTED": QualificationRequest.Status.PENDING,
     "QUALIFICATION_APPROVED": QualificationRequest.Status.APPROVED,
@@ -40,6 +49,7 @@ _QUAL_REQUEST_STATES = {
 }
 
 
+_LEAVE_CANCELLATION = "因请假已批准，你的一项重叠预约已取消。"
 _RESERVATION_EVENTS = {
     "MANUAL_RESERVATION_SUBMITTED": (Reservation.Status.PENDING, "submitted"),
     "MANUAL_RESERVATION_APPROVED": (Reservation.Status.APPROVED, "approved"),
@@ -108,8 +118,10 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         or not _EVENT_KEY.fullmatch(event_key)
     ):
         raise NotificationContractError("Invalid notification event key.")
-    if not isinstance(data, dict) or data:
-        raise NotificationContractError("This notification event requires an empty data dict.")
+    if type(data) is not dict or (data and not (
+        event_type == "RESERVATION_CANCELLED" and data == {"reason_code": "LEAVE_APPROVED"}
+    )):
+        raise NotificationContractError("Invalid notification data.")
     if (
         not isinstance(ctx, OperationContext)
         or ctx.scope is not event.scope
@@ -118,13 +130,24 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         raise NotificationContractError("Invalid scope for notification event.")
     if not isinstance(target_type, str) or target_type != event.target_type or not _is_id(target_id):
         raise NotificationContractError("Invalid target for notification event.")
+    if target_type == "USER":
+        purpose = event_type.removeprefix("ACCOUNT_").lower()
+        audit_id = int(event_key.split(":")[2])
+        if not _is_id(audit_id) or event_key != f"user:{target_id}:{audit_id}:{purpose}":
+            raise NotificationContractError("Invalid account event key.")
     if target_type == "EQUIPMENT_POLICY_REQUEST":
         action = event_type.removeprefix("EQUIPMENT_POLICY_").lower()
         version = 1 if action == "submitted" else 2
         if event_key != f"equipment_policy_request:{target_id}:{version}:{action}":
             raise NotificationContractError("Equipment policy key does not match event and request.")
-    if event_type in _QUAL_REQUEST_STATES or event_type == "QUALIFICATION_GRANTED":
-        action = event_type.removeprefix("QUALIFICATION_").lower()
+    if target_type in {"QUALIFICATION", "QUALIFICATION_REQUEST"}:
+        action = event_type.rsplit("_", 1)[1].lower()
+        if event_type == "QUALIFICATION_EXPIRED" and ctx.actor_role is not ActorRole.SYSTEM:
+            raise NotificationContractError("Qualification expiry requires SYSTEM.")
+        if action == "invalidated" and ctx.actor_role not in (
+            ActorRole.MEMBER, ActorRole.LEADER, ActorRole.PLATFORM_ADMIN,
+        ):
+            raise NotificationContractError("Unsupported qualification invalidation actor.")
         version = 1 if action in ("submitted", "granted") else 2
         if event_key != f"{target_type.lower()}:{target_id}:{version}:{action}":
             raise NotificationContractError("Qualification key does not match event and target.")
@@ -150,7 +173,7 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         "target_type": event.target_type,
         "target_id": target_id,
         "title": event.title,
-        "content": event.content,
+        "content": _LEAVE_CANCELLATION if data else event.content,
     }
 
 
@@ -204,10 +227,159 @@ def _validate_fault_report(lab_id, target_id):
         raise NotificationContractError("Fault report does not match event and scope.")
 
 
-def _validate_new_recipients(ids, event, fields, event_key):
+def _validate_m3_target(ids, fields, ctx):
+    """Check newly delivered messages only. Existing receipts retain A4 semantics."""
+    target = fields["target_id"]
+    kind = fields["event_type"]
+    if kind == "MEMBER_REMOVED":
+        subject = LabMembership.objects.filter(
+            pk=target, lab_id=ctx.lab_id, status=LabMembership.Status.ENDED,
+            role=LabMembership.Role.MEMBER, end_reason="REMOVED", ended_at=ctx.now,
+        ).values_list("user_id", flat=True).first()
+        if subject is None or ids != [subject]:
+            raise NotificationContractError("Removal recipient or event mismatch.")
+        return
+
+    row = LeaveRequest.objects.filter(pk=target, membership__lab_id=ctx.lab_id).values(
+        "membership__user_id", "status", "approval_method", "termination_reason",
+        "terminated_at", "effective_end_at", "start_at", "reviewed_at", "created_at",
+    ).first()
+    if row is None:
+        raise NotificationContractError("Leave request is outside the event scope.")
+    owner = row["membership__user_id"]
+    status = row["status"]
+    manual = row["approval_method"] == LeaveRequest.ApprovalMethod.MANUAL
+    code = row["termination_reason"]
+    if kind == "LEAVE_SUBMITTED":
+        valid = (manual and status == "PENDING" and owner not in ids
+                 and row["created_at"] == ctx.now < row["start_at"])
+    elif kind == "LEAVE_ENDED_EARLY":
+        valid = (status == "COMPLETED" and code == "EARLY_END" and owner not in ids
+                 and row["start_at"] <= ctx.now == row["terminated_at"] == row["effective_end_at"])
+    elif ids != [owner]:
+        valid = False
+    elif kind == "LEAVE_TERMINATED":
+        valid = (status == "TERMINATED" and row["terminated_at"] == ctx.now
+                 and code in {"MEMBER_EXIT", "MEMBER_REMOVED", "LAB_DISSOLVED"})
+    elif kind == "LEAVE_CANCELLED_BY_DISABLE":
+        valid = (status == "CANCELLED" and code == "ACCOUNT_DISABLED" and row["terminated_at"] == ctx.now
+                 and User.objects.filter(pk=owner, is_active=False).exists())
+    elif kind == "LEAVE_EXPIRED":
+        valid = status == "EXPIRED" and row["start_at"] <= ctx.now
+    else:
+        valid = (manual and row["reviewed_at"] == ctx.now
+                 and (kind, status) in {("LEAVE_APPROVED", "APPROVED"), ("LEAVE_REJECTED", "REJECTED")})
+    if not valid:
+        raise NotificationContractError("Leave event or recipient mismatch.")
+
+
+def _membership_invalidation_reason(member, ctx):
+    if (member.status != LabMembership.Status.ENDED or member.active_marker is not None
+            or member.ended_at != ctx.now):
+        raise NotificationContractError("Expected the original membership to end in this operation.")
+    if ctx.actor_role is ActorRole.PLATFORM_ADMIN:
+        if (member.end_reason != "LAB_DISSOLVED"
+                or member.role not in (LabMembership.Role.MEMBER, LabMembership.Role.LEADER)
+                or member.lab.status != Lab.Status.ARCHIVED or member.lab.archived_at != ctx.now
+                or not User.objects.filter(pk=ctx.actor_id, is_active=True,
+                                           account_type=User.AccountType.ADMIN).exists()):
+            raise NotificationContractError("Invalid laboratory dissolution or administrator.")
+        return "LAB_DISSOLVED"
+    if member.role != LabMembership.Role.MEMBER or member.lab.status != Lab.Status.ACTIVE:
+        raise NotificationContractError("Exit or removal requires a member of an active laboratory.")
+    if (ctx.actor_role is ActorRole.MEMBER and member.end_reason == "LEFT"
+            and ctx.actor_id == member.user_id
+            and User.objects.filter(pk=ctx.actor_id, is_active=True,
+                                    account_type=User.AccountType.BUSINESS).exists()):
+        return "MEMBER_EXIT"
+    if (ctx.actor_role is ActorRole.LEADER and member.end_reason == "REMOVED"
+            and ctx.actor_id != member.user_id):
+        try:
+            require_lab_leader(ctx.actor_id, ctx.lab_id)
+        except (AccessDenied, ResourceNotFound):
+            raise NotificationContractError("Removal requires a local leader.") from None
+        return "MEMBER_REMOVED"
+    raise NotificationContractError("Invalid membership termination actor or reason.")
+
+
+def _qualification_subject(fields, ctx):
+    action = fields["event_type"]
+    # Same-event receipts have already been resolved before new recipient validation.
+    if action == "QUALIFICATION_REVOKED":
+        raise NotificationContractError("New revocation notices require the pending audit contract.")
+    state = _QUAL_TERMINAL_STATES[action]
+    lookup = dict(pk=fields["target_id"], category__lab_id=ctx.lab_id, status=state)
+    after = {"status": state}
+    if action == "QUALIFICATION_REQUEST_INVALIDATED":
+        request = QualificationRequest.objects.select_related("beneficiary_membership__lab").filter(
+            **lookup, beneficiary_membership__lab_id=ctx.lab_id,
+            requested_by_id=F("beneficiary_membership__user_id"),
+        ).first()
+        if request is None:
+            raise NotificationContractError("Invalid qualification request binding.")
+        member = request.beneficiary_membership
+        before = {"status": "PENDING"}
+        after["invalidated_reason"] = _membership_invalidation_reason(member, ctx)
+    else:
+        grant = Qualification.objects.select_related("membership__lab").filter(
+            **lookup, membership__lab_id=ctx.lab_id, active_marker__isnull=True,
+        ).first()
+        if grant is None:
+            raise NotificationContractError("Invalid qualification binding.")
+        member = grant.membership
+        before = {"status": "ACTIVE"}
+        due = grant.expires_at is not None and grant.expires_at <= ctx.now
+        if action == "QUALIFICATION_EXPIRED":
+            if not due or grant.invalidated_at != grant.expires_at or grant.invalidated_reason != "EXPIRED":
+                raise NotificationContractError("Invalid qualification expiry fact.")
+        else:
+            reason = _membership_invalidation_reason(member, ctx)
+            if due or grant.invalidated_at != ctx.now or grant.invalidated_reason != reason:
+                raise NotificationContractError("Invalid qualification invalidation fact.")
+            after["invalidated_reason"] = reason
+
+    audits = AuditLog.objects.filter(
+        request_id=ctx.request_id, occurred_at=ctx.now, scope=Scope.LAB, lab_id=ctx.lab_id,
+        actor_id=ctx.actor_id, actor_role=ctx.actor_role, action=action, result=Result.SUCCESS,
+        target_type=fields["target_type"], target_id=fields["target_id"], reason_code="",
+    ).values_list("before_data", "after_data")
+    if (before, after) not in audits:
+        raise NotificationContractError("Missing matching qualification success audit.")
+    return member.user_id
+
+
+def _validate_account_event(fields, event_key, ctx):
+    uid = fields["target_id"]
+    if (ctx.actor_role is not ActorRole.PLATFORM_ADMIN or not _is_id(ctx.actor_id)
+            or ctx.actor_id == uid or not User.objects.filter(
+                pk=ctx.actor_id, account_type=User.AccountType.ADMIN, is_active=True,
+            ).exists()):
+        raise NotificationContractError("Invalid account event operator.")
+    restoring = fields["event_type"] == "ACCOUNT_RESTORED"
+    if not User.objects.filter(
+        pk=uid, account_type__in=(User.AccountType.ADMIN, User.AccountType.BUSINESS),
+        is_active=restoring,
+    ).exists():
+        raise NotificationContractError("Account state does not match event.")
+    before, after = ("DISABLED", "ACTIVE") if restoring else ("ACTIVE", "DISABLED")
+    audit = AuditLog.objects.filter(pk=int(event_key.split(":")[2])).first()
+    if (audit is None or audit.result != Result.SUCCESS or audit.scope != Scope.PLATFORM
+            or audit.lab_id is not None or audit.target_type != "USER" or audit.target_id != uid
+            or audit.actor_id != ctx.actor_id or audit.actor_role != ctx.actor_role
+            or audit.request_id != ctx.request_id or audit.occurred_at != ctx.now
+            or audit.action != fields["event_type"] or audit.reason_code != ""
+            or audit.before_data != {"status": before} or audit.after_data != {"status": after}):
+        raise NotificationContractError("Account audit binding mismatch.")
+
+
+def _validate_new_recipients(ids, event, fields, event_key, ctx):
+    if event.target_type == "USER":
+        return _validate_account_event(fields, event_key, ctx)
     lab_id = fields["lab_id"]
     if lab_id is not None and not Lab.objects.filter(pk=lab_id).exists():
         raise NotificationContractError("Notification laboratory does not exist.")
+    if event.target_type in {"LAB_MEMBERSHIP", "LEAVE_REQUEST"}:
+        _validate_m3_target(ids, fields, ctx)
     subject_id = None
     event_type = fields["event_type"]
     if event_type in _RESERVATION_EVENTS or event_type in _ANOMALY_EVENTS:
@@ -224,6 +396,8 @@ def _validate_new_recipients(ids, event, fields, event_key):
             raise NotificationContractError("Equipment policy request does not match scope or state.")
         if event.recipient_kind is RecipientKind.LAB_LEADER and subject_id in ids:
             raise NotificationContractError("The applicant cannot receive a review request.")
+    elif event_type in _QUAL_TERMINAL_STATES:
+        subject_id = _qualification_subject(fields, ctx)
     elif fields["event_type"] in _QUAL_REQUEST_STATES:
         subject_id = QualificationRequest.objects.filter(
             pk=fields["target_id"], status=_QUAL_REQUEST_STATES[fields["event_type"]],
@@ -264,6 +438,16 @@ def _validate_new_recipients(ids, event, fields, event_key):
 
 
 def _require_same_event(notification, event_key, fields):
+    if fields["event_type"] == "RESERVATION_CANCELLED" and notification.content != fields["content"]:
+        # Only the two fixed renderings of the same verified cancellation may coexist.
+        if {notification.content, fields["content"]} == {
+            EVENTS["RESERVATION_CANCELLED"].content, _LEAVE_CANCELLATION,
+        } and Reservation.objects.filter(
+            pk=fields["target_id"], membership__lab_id=fields["lab_id"],
+            membership__user_id=notification.recipient_id, status=Reservation.Status.CANCELLED,
+            cancel_reason="LEAVE_APPROVED",
+        ).exists():
+            fields = {**fields, "content": notification.content}
     if notification.event_key != event_key or any(
         getattr(notification, name) != value for name, value in fields.items()
     ):
@@ -291,8 +475,22 @@ def create_notifications(
     with business_savepoint():
         ids = _recipient_ids(recipient_ids)
         event, fields = _event_fields(event_type, event_key, data, ctx, target_type, target_id)
+        if event_type in _QUAL_TERMINAL_STATES and len(ids) != 1:
+            raise NotificationContractError("A qualification change requires exactly one subject.")
+        if target_type == "USER" and (ids != [target_id] or ctx.event_key != event_key):
+            raise NotificationContractError("Account recipient or context key mismatch.")
         if not ids:
             return []
+        if target_type in {"LAB_MEMBERSHIP", "LEAVE_REQUEST"}:
+            canonical = f"{target_type.lower()}:{target_id}:1:{event_type.lower()}"
+            if event_key != canonical or ctx.event_key != canonical:
+                raise NotificationContractError("Invalid membership or leave event key.")
+        if data:
+            owner = _reservation_owner(event_type, event_key, ctx.lab_id, target_id)
+            if ids != [owner] or not Reservation.objects.filter(
+                pk=target_id, cancel_reason="LEAVE_APPROVED",
+            ).exists():
+                raise NotificationContractError("Invalid leave cancellation binding.")
         existing = {
             row.recipient_id: row
             for row in Notification.objects.filter(recipient_id__in=ids, event_key=event_key)
@@ -301,7 +499,7 @@ def create_notifications(
             _require_same_event(row, event_key, fields)
         pending_ids = [user_id for user_id in ids if user_id not in existing]
         if pending_ids:
-            _validate_new_recipients(pending_ids, event, fields, event_key)
+            _validate_new_recipients(pending_ids, event, fields, event_key, ctx)
         for user_id in pending_ids:
             row, created = Notification.objects.get_or_create(
                 recipient_id=user_id, event_key=event_key,
