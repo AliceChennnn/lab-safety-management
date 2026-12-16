@@ -181,7 +181,7 @@ A 随后在本地执行 NOTICE 联合回归，63/63 通过（16 项普通测试�
 | --- | --- | --- | --- |
 | M1 | 第1–4天 | 需求、设计、接口、骨架及公共基础能力 | 骨架 PR #5、公共 MySQL 测试基础 PR #6 已 MERGED；正式需求设计及接口整体评审仍待办，不将工程完成等同于全部门槛完成。 |
 | M2 | 第5–10天 | 注册登录、创建/加入实验室、分类与设备、资格、预约、开始/结束及安全通知审计闭环 | IN_PROGRESS；ORG/NOTICE/LEAVE 基础已合并，ORG 内部服务在独立分支验收，真实 workflow 与全组集成未完成。 |
-| M3 | 第11–16天 | 完成10个 MVP 模块及复杂安全联动；原计划第16天功能冻结 | TODO；各成员本地增量待同步，尚无全组退出验收。 |
+| M3 | 第11–16天 | 完成10个 MVP 模块及复杂安全联动；原计划第16天功能冻结 | A03 公告内部服务 IN_PROGRESS；其他本地增量待同步，尚无全组退出验收。 |
 | M4 | 第17–21天 | 全量回归、安全测试、跨平台、部署及最终交付 | TODO；正式课程材料与汇报由成员独立完成。 |
 
 沿用章程相对排期；正式截止日期及日历安排待全组确认。进入条件、交付物和退出门槛见 [PLAN 第 2 节](PLAN.md#2-里程碑与验收门槛)。
@@ -1547,3 +1547,68 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - **P2-01**：更新 `qualification/revocation.py` docstring 与 `docs/interfaces.md`，按 SDD §4.2 明确未来主动撤销 workflow 六步顺序：公共事务及必要锁 → Session/权限/归属重验 → 可拒绝用户保存点之前独立调用 `expire_membership_qualifications` → 按实际到期 ID 写 SYSTEM/LAB `QUALIFICATION_EXPIRED` 审计及通知 → 进入用户保存点主动撤销及联动 → 用户拒绝仅回滚保存点、独立到期按外层提交结果处理。明确服务内已到期 ACTIVE 分支仅为防御性兜底，不得替代调用方保存点前独立到期，不得将自然到期记作 `QUALIFICATION_REVOKED`；调用方仅在实际变化且结果状态为 `REVOKED` 时写撤销审计。完整 workflow、RES/USAGE 联动及联合事务测试仍留后续。
 - **P3-01**：`revoke_qualification` 在终态隔离后新增强制校验，要求目标资格的原 `LabMembership` 为 `ACTIVE` 且 `active_marker=1`；原关系已结束时遗留 ACTIVE 资格抛 `StateConflict` 且不覆盖历史，同一账号重新加入的新 membership 不得替代旧关系，新关系下合法资格仍可撤销；目标账号禁用不等于关系结束，仍可撤销；负责人本人撤销能力及 `QUALIFICATION_REVOKED` 审计白名单保持不变；合法 `REVOKED` 幂等回执在关系后续结束时仍保留首次事实且不产生新成功变化/审计。
 - 本轮新增 `qualification/test_revocation_review_mysql.py` 5 项真实 MySQL 测试，一次性独立 MySQL 8.0.46/InnoDB 仅运行 `qualification.test_revocation_review_mysql`：**5/5 通过，0.448 秒，0 失败、0 错误、0 跳过**；测试库 `authm2testc905eddacb16baac` 已确认删除，临时数据目录已清理。`manage.py check` 与 `git diff --check` 通过；未重跑原 12 项或 QUAL/AUDIT/M2 全量，未运行 P09。M3.B03 保持 IN_PROGRESS。
+
+## 2026-12-14 M3.A03 整改前记录 · 公告内部服务（A，IN_PROGRESS）
+
+- 基于 `origin/main fc05de5`，独立分支 `feature/announcement-services`。关联 UC-20、BR-NOTICE-01～10/19～20/31、BR-FAULT-24～27、SEC-REQ-05/06/12/13/14/17/20/24。未接入正式审计、业务 workflow 或页面，不涉及 PR #24 的个人通知增量。
+- NOTICE 新增 Announcement、AnnouncementRevision 和增量迁移 0002。手动公告按平台 ADMIN、本地 LEADER 分权。发布写首版，编辑按父锁顺序追加，撤回保留历史。旧页面并发提交暂按锁顺序保留两次修订，冲突提示待确认。普通查询按有效 Session、当前范围及发布状态过滤。管理查询暂仅返回可管理的已发布手动公告，历史及已撤回内容不开放。
+- 历史候选接入点 `notice.announcements.publish_system_announcement`（已由 #55 正式 workflow 契约取代）。触发方锁内重验当地负责人及 Session，写入故障、设备及开放标记事实后以同一时刻的 LAB/LEADER OperationContext 调用。候选事件 FAULT_CONFIRMED、REPAIR_COMPLETED（尚未开放）、BOOKING_REOPENED（维修同时开放），data 仅 fault_id，键 `fault:<故障主键>:1:<小写事件名>` 与 ctx.event_key 一致。模板、键、来源绑定和审计去重待 A/B/C 确认。分步恢复缺少独立恢复事实。公告失败须由 C 回滚外层事务，个人预约取消通知单独处理。
+- 共享虚拟环境离线执行 `python manage.py test notice.tests notice.test_announcements -v 1`，19/19 通过，System Check 通过。Django 离线生成 notice 迁移并以 makemigrations --check --dry-run 核对，无待生成变更。A 随后在本工作树执行 `python manage.py test notice -v 2`，真实 MySQL 52/52 通过，9.365 秒，失败、错误、跳过均为 0。原 NOTICE 37 项、新公告规则 4 项、新 MySQL 公告 11 项。notice.0002_announcement_and_revision 迁移成功，系统检查通过，测试库创建、迁移和销毁正常。第一阶段核心服务 TESTED，M3.A03 整体 IN_PROGRESS。
+
+## 2026-12-14 M3.A03 集中整改（IN_PROGRESS）
+
+- 上节为整改前 TESTED 证据，历史暂行口径以本节及 interfaces.md 为准。N01～N05、N07～N08 已落实内部逻辑，旧版拒绝，已撤回手动公告仅当前管理者可查，设备改名保留原修订。N06 缺独立恢复事实。NOTICE 增加 4 个固定事件及请假对象校验，任免、解散和账号变化事件待真实绑定。
+- 共享虚拟环境、离线占位配置执行 `python manage.py test notice.test_announcements notice.tests.NotificationContractTests -v 1`，16/16，补充版本校验后单跑 notice.test_announcements 5/5（最终 5 项公告、12 项通知契约），Django System Check 通过。整改后 11 项公告及 3 项 MySQL 通知测试已导入发现，未运行。A 独占测试库时执行 `python manage.py test notice.test_announcements_mysql notice.test_m3_notifications_mysql notice.test_notifications_mysql.NotificationMySQLTests -v 2`。未执行全量、开发库迁移或外部业务接入。
+
+
+- A 已执行上述整改后真实 MySQL 定向验收，33/33，11.186 秒。测试库创建、迁移及销毁正常。核心服务整改后定向验收 TESTED，M3.A03 整体 IN_PROGRESS。覆盖公告、M3 通知绑定及受影响的原通知服务。分步恢复事实及系统公告跨模块绑定仍待 C 确认。
+- 通知决策按 A 确认的编号记录。T01 单负责人免审批成功仅页面提示。T02 普通主动成功仅页面提示。T03 账号禁用及实际被动业务变化分别通知。T04 实验室解散及实际被动业务变化分别通知。其他通知规则见 interfaces.md。
+
+## 2026-12-16 M3.A03 主线整合（IN_PROGRESS）
+
+- feature/announcement-services 从 fc05de5 快进至 89da0c6。原有 14 个文件已逐项核验备份。恢复公告模型、0002 迁移、内部服务、查询和专项测试。公共通知实现及契约测试沿用 #42、#45、#47 合入后的主线。上节为同步前历史记录。
+- 离线执行 `python manage.py test notice.test_announcements notice.tests notice.test_page_urls --noinput -v 1`，38/38 通过，0.278 秒。Django System Check 无问题，离线 dummy 配置下 makemigrations --check --dry-run 无变化。公告与 M3 通知 MySQL 专项仅收集 14 项，未执行。公告审计、C02 事件契约、ORG 治理通知、公告 workflow 及页面仍待后续处理。
+
+## 2026-12-16 M3.A03 公告浏览和管理页面（IN_PROGRESS）
+
+- 基于 89da0c6，关联 UC-20、BR-NOTICE-01～10/19/20/31、SEC-REQ-04～06/13/15/20。平台与实验室列表分页展示，详情按当前权限读取。管理仅限对应 ADMIN 或当地有效负责人，只展示手动公告，已撤回内容只读。工作台按范围提供入口。
+- 发布、编辑、撤回表单校验字段白名单、纯文本长度、重复字段、版本号与明确确认。编辑预检旧版本，最终冲突仍由已有服务在父行锁内判断。页面仅开放 GET/HEAD，表单禁用，不调用写服务。公告 AUDIT 与正式 workflow、ORG 治理通知、REPAIR_AND_REOPEN 待契约后接入。
+- 离线执行 `python manage.py test notice.test_announcement_pages notice.test_announcements notice.test_page_urls --noinput -v 1`，25/25 通过，0.142 秒。Django System Check 和 git diff --check 通过。notice.test_announcements_mysql 收集 14 项（含新增页面测试 3 项），未执行，待 A03 集中验收。
+
+### 2026-12-16 M3.A03 公告审计协调与治理通知（IN_PROGRESS）
+
+- UC-20/21、BR-NOTICE。workflows.announcements 在锁后重验手动操作的 Session、角色和范围，按持久化修订构造审计前后值。系统公告沿用 C02 事务，仅首次创建记账。表单已适配 workflow，正式 HTTP 写入口仍关闭。B 已确认四项动作但尚未注册，未注册时拒绝写入。真实成功路径待注册后联调。
+- NOTICE 已实现任免和解散通知。首次投递绑定成功审计与实际终态，任免按审计 ID 区分，解散核对本次结束关系的接收人全集，含禁用账号。重放保留原回执。成员移除沿用 #42。待 ORG 协调层接入，REPAIR_AND_REOPEN 待 C 确认。
+- 离线 python manage.py test notice.tests notice.test_announcement_workflows notice.test_announcements notice.test_announcement_pages notice.test_page_urls -v 1 --noinput 通过 48/48（0.221 秒）。python manage.py check、git diff --check 通过。notice.test_announcements_mysql、notice.test_governance_notifications_mysql、notice.test_m3_notifications_mysql 共 24 项仅收集，未运行 MySQL，留待集中验收。
+
+### 2026-12-16 M3.A03 系统公告契约补齐（IN_PROGRESS）
+
+- UC-20、BR-NOTICE-28/29、BR-FAULT-24～27。按 C 确认的事件字段、固定文案及稳定键区分维修、分步恢复和同时恢复。合并公告与分步公告互斥，保留故障确认及维修公告的历史重放和审计幂等规则。
+- 两种恢复公告待 C02 首批提供真实对象绑定，当前拒绝首次发布及无法验证 recovery_id 的重放。B 注册公告审计和集中 MySQL 验收仍待办。
+- python manage.py test notice.test_announcements notice.test_announcement_workflows -v 1 --noinput 离线 10/10 通过（0.009 秒）。python manage.py check 和 git diff --check 通过。调整旧 MySQL 用例以覆盖恢复证据缺失时拒绝和维修写入回滚，仅做语法检查，未运行 MySQL。
+
+### 2026-12-16 M3.A03 接入 #49、#50 与正式手动写入口（IN_PROGRESS）
+
+- feature/announcement-services 从 89da0c6 快进至 be04823。外部备份 27 个文件逐件通过 SHA-256，另保留独立 stash。选择性恢复 24 个无重叠文件并校验哈希，合并 PLAN、PROGRESS、interfaces，保留各阶段验收证据。
+- UC-20、BR-NOTICE-01～10/19～20/28～29/31、BR-FAULT-24～27。平台 ADMIN 和当地 LEADER 的发布、编辑、撤回均已通过受保护 POST 接入真实 workflow。锁后重验 Session、权限、对象及适用版本，按实际修订同步写 #49 审计，审计不含标题和正文。系统公告无人工入口。
+- #50 恢复记录通过 get_booking_recovery_in_lab 绑定，区分单独维修、分步恢复和同次合并。首次发布核验真实状态，重放验证历史修订及原审计。C02 仍负责触发流程、恢复记录创建、故障业务审计及外层事务。ORG 治理通知由对应 workflow 后续接入。
+- 离线执行 `python manage.py test notice.tests notice.test_announcement_workflows notice.test_announcements notice.test_announcement_pages notice.test_page_urls audit.test_announcement_contract -v 1 --noinput`，60/60 通过（0.221 秒）。python manage.py check、git diff --check 通过。MigrationLoader(None) 与 MigrationAutodetector 离线比对无模型差异、无迁移冲突，包含 notice.0002 和 fault.0003，未连接数据库。
+- 集中 MySQL 命令为 `python manage.py test notice audit.test_announcement_contract_mysql fault.test_booking_recovery_mysql --pattern="test*_mysql.py" -v 2`。初次仅收集 132 项（NOTICE 116、公告审计 9、恢复记录 7）。A 随后执行真实 MySQL 集中验收，132/132 通过（100.157 秒，TESTED）。
+
+### M3.A03 独立评审整改（IN_PROGRESS）
+
+P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0.077 秒）。已核对安全控制与已有测试证据，完整独立安全审查尚未完成。A03 保持 IN_PROGRESS，待 A01、C02 联验。
+
+- P2-01：公告发布和编辑表单在长度校验前将 CRLF、CR 统一为 LF，正文上限仍为 4000 字符。新增多行正文 4000/4001 字符边界测试。离线执行 `python manage.py test notice.test_announcement_pages -v 1 --noinput`，8/8 通过（0.077 秒），Django check 通过。
+- P3-01：同步 PLAN 与验收证据。132/132 为本次表单整改前的独立记录，本轮未重跑 MySQL。A01 治理通知触发与 C02 完整故障事务仍待联验。
+
+### M3.A03 PR #55 远程评审 P2 整改（IN_PROGRESS）
+
+- 依据 BR-FAULT-20/21/26 对齐 #53。仅 BOOKING_REOPENED 增加 DISMISSED 关闭后的独立恢复路径，核验报告、关闭和恢复时间、关闭人、实际恢复人及 with_repair=False。保留实验室范围、权限、首次开放检查和历史重放规则，禁止误报触发故障确认、维修完成或合并公告。
+- 离线执行 `python manage.py test notice.test_announcements notice.test_announcement_workflows -v 1 --noinput`，13/13 通过（0.020 秒），系统检查通过。未重跑历史 132 项。
+- A 随后完成真实 MySQL 单项复验，notice.test_announcements_mysql.AnnouncementMySQLTests.test_dismissed_reopening_reuses_original_revision_and_audit 通过 1/1（0.327 秒）。Django 系统检查通过，全部空库迁移成功。
+
+### M3.A03 PR #55 C 侧评审 P2 调用契约整改（IN_PROGRESS）
+
+- 统一接口总表、A03 调用表和 C02 接入说明。系统公告唯一正式入口为 `workflows.announcements.publish_system_announcement`，业务协调方不得直调 NOTICE 底层同名函数跳过审计。
+- C 侧独立 MySQL 复跑 40/40 通过。本次仅修正文档，未重复运行测试。

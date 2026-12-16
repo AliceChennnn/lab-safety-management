@@ -1,0 +1,31 @@
+{% extends "workspace.html" %}
+{% block title %}{% if lab %}{{ lab.name }}{% else %}平台{% endif %}公告{% if manage %}管理{% endif %}{% endblock %}
+{% block content %}
+<h1>{% if lab %}{{ lab.name }} · 实验室{% else %}平台{% endif %}公告{% if manage %}管理{% endif %}</h1>
+<div class="notice-toolbar">
+    {% if lab %}<a href="{% url 'org:lab_home' lab.id %}">返回实验室</a>{% endif %}
+    {% if manage %}
+        <a class="button button--secondary" href="{{ list_url }}">查看已发布公告</a>
+    {% elif manage_url %}
+        <a class="button button--secondary" href="{{ manage_url }}">管理手动公告</a>
+    {% endif %}
+</div>
+{% if manage %}
+    <details class="card">
+        <summary>发布公告</summary>
+        {% include "notice/announcement_form.html" with form=publish_form action=publish_url label="发布公告" %}
+    </details>
+{% endif %}
+<ul class="card notice-list">
+    {% for row in page_obj %}
+    <li class="notice-row">
+        <span class="notice-state">{% if manage %}{% if row.status == "WITHDRAWN" %}已撤回{% else %}已发布{% endif %}{% elif row.source == "SYSTEM" %}系统公告{% else %}手动公告{% endif %}</span>
+        <a href="{{ row.url }}">{{ row.title }}</a>
+        <time datetime="{{ row.published_at|date:'c' }}">{{ row.published_at|date:"Y-m-d H:i" }}</time>
+    </li>
+    {% empty %}
+    <li class="notice-empty">{% if manage %}暂无手动公告。{% else %}暂无已发布公告。{% endif %}</li>
+    {% endfor %}
+</ul>
+{% include "components/pagination.html" %}
+{% endblock %}
