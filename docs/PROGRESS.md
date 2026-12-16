@@ -7,7 +7,7 @@
 ## 2026-12-16 M3.B01 账号禁用恢复同步 main、管理页与 C 依赖记录（B，定向 TESTED，未闭环）
 
 - 将 `feature/account-disable-restore` 同步至最新 `origin/main=52414ea`（含 #36）：保留 `workflows/accounts.py`、会话版本撤权、待审请假取消、设备策略待办失效、真实账号通知及 `ACCOUNT_DISABLED`/`ACCOUNT_RESTORED` 审计动作；冲突的 `audit/services.py` 在最新 main 上重新接入账号动作与严格 `ACTIVE↔DISABLED` 状态快照，保留 main 既有 QUAL/EQUIP/RES/USAGE/ANNOUNCEMENT/AUDIT 动作。合并时更新既有测试中对 `EQUIPMENT_POLICY_INVALIDATED` 角色的过期断言（当前 main 允许 MEMBER/PLATFORM_ADMIN），其余断言保持。
-- 新增平台账号管理页 `/platform/accounts/`（列表/筛选/禁用/恢复），复用 `disable_account`/`restore_account`，仅平台管理员访问；不提供自我禁用操作，拒绝路径返回 403/409 且不产生成功审计。
+- 账号管理页未开放（保留待后续接入）：在 C 提供账号级未执行预约取消及实际使用异常接口前，按“不得开放缺少必要安全联动的生产入口”撤回页面路由/链接，仅保留已有 workflow 与专项测试；已通过页面试验代码未留在生产入口。后续接入 C 接口后再一次性开放完整 B01 页面并补权限、并发、原子性专项验收。
 - 一次性独立 MySQL 8.0.46/InnoDB 运行 `workflows.test_account_disable_mysql accounts.test_account_pages_mysql`：首轮 16 项中 1 项旧角色断言失败，已按最新 main 修正；随后定向复跑修正断言与页面测试共 4/4 通过（6.357 秒），首轮其余 15 项通过结果未重跑，未运行全量/P09。
 - 明确阻塞：C 的 `reservation.services.cancel_unstarted_reservations` 尚不接受 `ACCOUNT_DISABLED` 原因码，`usage` 仅有底层 `record_usage_anomaly_state` 而无账号禁用使用异常/继续使用授权终止公开 workflow；B 未直接写 RES/USAGE 表，待 C 接口就绪后补齐账号级预约取消、使用异常、完整原子性验收，暂不宣称 B01 闭环。
 

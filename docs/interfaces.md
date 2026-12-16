@@ -59,7 +59,7 @@ AUTH 薄层由 B 接入，只有确认本次未提交的基础设施故障才映
 
 禁用/恢复由 workflows/accounts.py 组织，禁用前保护最后有效 ADMIN 和禁止自禁用；不在认证服务内直接调用全局 workflow。
 
-B01 账号可用性管理页（`/platform/accounts/`、`accounts:platform_accounts`）仅平台管理员可访问；列表只展示账号名、内部 ID、类型与启用状态，支持按账号名筛选，POST 入口复用 `disable_account` / `restore_account`，不自行改状态或写审计。禁用 workflow 在同一业务保存点写成功 `ACCOUNT_DISABLED`/`ACCOUNT_RESTORED` 审计及 `ACCOUNT_DISABLED`/`ACCOUNT_RESTORED` 通知，并完成会话版本撤权、待审请假取消、设备策略待办失效；账号被禁用时不会释放实际占用、不会自动使资格失效、恢复时不会恢复旧 Session/预约/已终止的继续使用授权。**B01 账号级预约取消与使用异常联动待 C 接口就绪**：当前 `reservation.services.cancel_unstarted_reservations` 原因码尚无 `ACCOUNT_DISABLED`，`usage` 仅有底层 `record_usage_anomaly_state` 且无账号级账号禁用异常 workflow；B 已向 C 提出接口需求，未直接写 RES/USAGE 表，未开放缺少该联动的完整闭环声明。
+B01 账号管理页暂不开放：在 C 提供账号级未执行预约取消及实际使用异常/继续使用授权终止接口前，不暴露平台账号禁用/恢复生产入口，避免绕过安全联动；`workflows/accounts.py` 的现有独立能力仅保留为服务与测试证据。
 
 业务写入口按公共锁 → 必要 User 行锁 → `lock_session(ctx)` → 其余必要行锁的顺序进入，锁后取时并调用 `revalidate_session(ctx, now=now)`。当前操作通过授权后，前台交互可以在同一事务内显式调用 `refresh_locked_session`。临近截止或经过其他锁等待时，使用重新采样的时间。静态资源、后台轮询和普通响应处理不刷新空闲时间。
 

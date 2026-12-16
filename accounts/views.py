@@ -1,5 +1,3 @@
-from django.contrib import messages
-from django.core.paginator import Paginator
 from django import forms
 from django.conf import settings
 from django.contrib.auth.forms import UsernameField
@@ -7,7 +5,6 @@ from django.db import Error
 from django.db.transaction import TransactionManagementError
 from django.middleware.csrf import rotate_token
 from django.shortcuts import redirect, render
-from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
@@ -17,7 +14,7 @@ from audit.services import Action, Result, record_denial
 from common.context import DeniedAuditContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AuthRequired, BusinessError, InvalidInput, ServiceUnavailable, StateConflict
-from common.page_responses import protected_page, read_session
+from common.page_responses import read_session
 from org.selectors import pending_creation_count
 
 from .forms import BusinessRegistrationForm
@@ -25,7 +22,6 @@ from .middleware import request_context, request_metadata
 from .models import User
 from .permissions import require_authenticated
 from .services import authenticate_login, change_password, logout_current, refresh_session, register_business
-from workflows import accounts as account_workflow
 
 
 class LoginForm(forms.Form):
@@ -178,35 +174,3 @@ def password_view(request):
     except (BusinessError, Error) as error:
         return _unavailable(request, error)
     return _form(request, "修改密码", form, status=400 if request.method == "POST" else 200)
-
-
-@protected_page("accounts/platform_list.html", platform=True)
-def platform_accounts(request, *, user_id):
-    query = request.GET.get("q", "").strip()[:150]
-    rows = User.objects.all().order_by("username", "pk")
-    if query:
-        rows = rows.filter(username__icontains=query)
-    page_obj = Paginator(rows, 20).get_page(request.GET.get("page", 1))
-    return {"page_obj": page_obj, "query": query, "current_user_id": user_id}
-
-
-def _account_target_id(user_id):
-    if not 0 < user_id < 2**63:
-        raise InvalidInput()
-    return user_id
-
-
-@protected_page(platform=True, methods=("POST",), result_list="accounts:platform_accounts")
-def platform_account_disable(request, *, request_ctx, user_id):
-    user_id = _account_target_id(user_id)
-    target = account_workflow.disable_account(request_ctx=request_ctx, target_user_id=user_id)
-    messages.success(request, f"账号 {target.get_username()} 已禁用。")
-    return redirect(reverse("accounts:platform_accounts"))
-
-
-@protected_page(platform=True, methods=("POST",), result_list="accounts:platform_accounts")
-def platform_account_restore(request, *, request_ctx, user_id):
-    user_id = _account_target_id(user_id)
-    target = account_workflow.restore_account(request_ctx=request_ctx, target_user_id=user_id)
-    messages.success(request, f"账号 {target.get_username()} 已恢复。")
-    return redirect(reverse("accounts:platform_accounts"))
