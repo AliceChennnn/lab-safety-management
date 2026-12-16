@@ -4,7 +4,8 @@ from common.enums import ActorRole, Scope
 from .models import Result
 
 QUAL_LIFECYCLE_ACTIONS = frozenset({
-    "QUALIFICATION_EXPIRED", "QUALIFICATION_INVALIDATED", "QUALIFICATION_REQUEST_INVALIDATED",
+    "QUALIFICATION_EXPIRED", "QUALIFICATION_INVALIDATED", "QUALIFICATION_REVOKED",
+    "QUALIFICATION_REQUEST_INVALIDATED",
 })
 
 
@@ -15,6 +16,10 @@ def validate(ctx, action, result, reason_code, before, after):
     if action == "QUALIFICATION_EXPIRED":
         valid = (ctx.actor_role is ActorRole.SYSTEM and before == {"status": "ACTIVE"}
                  and after == {"status": "EXPIRED"})
+    elif action == "QUALIFICATION_REVOKED":
+        valid = (ctx.actor_role is ActorRole.LEADER and type(ctx.actor_id) is int
+                 and 0 < ctx.actor_id < 2**63 and before == {"status": "ACTIVE"}
+                 and after == {"status": "REVOKED", "invalidated_reason": "REVOKED"})
     else:
         role = {"MEMBER_EXIT": ActorRole.MEMBER, "MEMBER_REMOVED": ActorRole.LEADER,
                 "LAB_DISSOLVED": ActorRole.PLATFORM_ADMIN}.get(
