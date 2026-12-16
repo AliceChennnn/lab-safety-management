@@ -213,6 +213,45 @@ class ReservationExpiryMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(self.audit_events().get(target_id=row.pk).occurred_at, deadline)
         self.assertFalse(row.slots.exists())
 
+    def test_foreign_candidate_is_excluded_from_reservation_lock_queries(self):
+        local = self.reserve("PENDING")
+        foreign = Reservation.objects.create(pk=10**9, **self.reservation_fields(
+            "PENDING", equipment=self.other_equipment, member=self.other_member,
+        ))
+        lock_queries = []
+
+        def connection_id():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT CONNECTION_ID()")
+                return cursor.fetchone()[0]
+
+        def observe_reservation_locks(execute, sql, params, many, context):
+            reservation_table = connection.ops.quote_name(Reservation._meta.db_table)
+            if f"FROM {reservation_table} " in sql and "FOR UPDATE" in sql:
+                lock_queries.append(params)
+            return execute(sql, params, many, context)
+
+        def process():
+            try:
+                worker = connection_id()
+                with connection.execute_wrapper(observe_reservation_locks):
+                    changed = self.run_at(self.start, foreign.pk, local.pk)
+                return worker, changed
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(1) as pool:
+            with transaction.atomic():
+                primary = connection_id()
+                Reservation.objects.select_for_update().get(pk=foreign.pk)
+                worker, changed = pool.submit(process).result(timeout=5)
+                self.assertNotEqual(primary, worker)
+                self.assertEqual(changed, [local.pk])
+        self.assertTrue(lock_queries)
+        self.assertTrue(all(foreign.pk not in params for params in lock_queries))
+        foreign.refresh_from_db()
+        self.assertEqual(foreign.status, "PENDING")
+
     def test_missing_or_misbound_required_event_rolls_back_batch(self):
         first = self.reserve("APPROVED", start=self.start - SLOT_DURATION, occupy=True)
         second = self.reserve("APPROVED", occupy=True)

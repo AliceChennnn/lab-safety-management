@@ -58,7 +58,7 @@
 ## 2026-12-16 M3.C01 预约自然到期（C，RES 首批 TESTED）
 
 - 基于 `main` `9ade2ccd1e95424c906c355a22f9bceb7c6e6ab6`。交付有界到期候选查询及 SYSTEM/LAB 批处理入口。释放实际变更预约的时段并追加审计和本人通知，实际使用占用保留。统一调度调用及使用异常由后续批次接入。
-- 独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 workflows.test_reservation_expiry_mysql`，**7/7 通过，0.524 秒，0 失败、0 错误、0 跳过**。覆盖两个真实连接的时段行锁竞争与锁后 15 分钟边界、范围隔离、保存点前的独立到期、重复执行、实际占用保留和必要事件失败整批回滚。Django check、迁移一致性和空库迁移通过，临时库和实例已清理。
+- 独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 workflows.test_reservation_expiry_mysql`，**8/8 通过，0.580 秒，0 失败、0 错误、0 跳过**。覆盖两个真实连接的时段行锁竞争与锁后 15 分钟边界、外实验室行锁隔离、保存点前的独立到期、重复执行、实际占用保留和必要事件失败整批回滚。Django check、迁移一致性和空库迁移通过，临时库和实例已清理。
 
 ## 2026-12-16 M3.C02 故障恢复记录与范围查询（C，首批 TESTED）
 

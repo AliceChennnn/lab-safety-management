@@ -99,12 +99,16 @@ def process_due_reservations(*, lab_id: int, reservation_ids) -> list[int]:
     if not ids:
         return []
     with business_transaction(lab_ids=[lab_id]):
-        rows = _reservations_in_lab(lab_id).filter(pk__in=ids, status__in=_UNSTARTED_STATUSES)
-        users = lock_users(user_ids=rows.values_list("membership__user_id", flat=True))
-        locked = list(rows.select_for_update(of=("self",)).order_by("pk").values_list(
+        rows = _reservations_in_lab(lab_id).filter(status__in=_UNSTARTED_STATUSES)
+        eligible = dict(rows.filter(pk__in=ids).values_list("pk", "membership__user_id"))
+        if not eligible:
+            return []
+        lock_users(user_ids=eligible.values())
+        # The database may lock rows while evaluating a join, so only pass scoped IDs to it.
+        locked = list(rows.filter(pk__in=eligible).select_for_update(of=("self",)).order_by("pk").values_list(
             "pk", "membership__user_id",
         ))
-        if any(owner not in users for _, owner in locked):
+        if any(owner != eligible[pk] for pk, owner in locked):
             raise ServiceUnavailable()
         locked_ids = [pk for pk, _ in locked]
         list(ReservationSlot.objects.select_for_update(of=("self",)).filter(
