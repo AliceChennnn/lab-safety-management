@@ -1,9 +1,9 @@
 from datetime import datetime
 
-from django.db.models import DateTimeField, ExpressionWrapper, F, Q
+from django.db.models import Case, CharField, DateTimeField, ExpressionWrapper, F, Q, Value, When
 from django.utils import timezone
 
-from common.exceptions import InvalidInput
+from common.exceptions import InvalidInput, ResourceNotFound
 
 from .models import Reservation, ReservationSlot
 from .validation import (
@@ -19,6 +19,31 @@ def _reservations_in_lab(lab_id: int):
     return Reservation.objects.filter(
         membership__lab_id=lab_id, equipment__lab_id=lab_id, equipment__category__lab_id=lab_id,
     )
+
+
+def visible_reservations(rows):
+    now = timezone.now()
+    return rows.annotate(visible_status=Case(
+        When(status=Reservation.Status.PENDING, start_at__lte=now, then=Value(Reservation.Status.EXPIRED)),
+        When(status=Reservation.Status.APPROVED, start_at__lte=now - START_GRACE_PERIOD,
+             then=Value(Reservation.Status.EXPIRED)),
+        default=F("status"), output_field=CharField(),
+    ))
+
+
+def current_reservation_detail(membership, reservation_id, *, manage=False):
+    """Read a detail in an already authorized current member or leader scope."""
+    if not 0 < reservation_id < 2**63:
+        raise ResourceNotFound()
+    rows = _reservations_in_lab(membership.lab_id)
+    if not manage:
+        rows = rows.filter(membership_id=membership.pk)
+    item = visible_reservations(rows).select_related(
+        "equipment", "membership__user", "usagerecord",
+    ).filter(pk=reservation_id).first()
+    if item is None:
+        raise ResourceNotFound()
+    return item
 
 
 def _unstarted_reservations(*, lab_id, membership_id, equipment_id, start_at, end_at):

@@ -32,6 +32,8 @@ from .validation import (
 
 _CANCELLATION_ROLES = {
     "QUALIFICATION_EXPIRED": (ActorRole.SYSTEM,),
+    "QUALIFICATION_REVOKED": (ActorRole.LEADER,),
+    "POLICY_CHANGED": (ActorRole.LEADER,),
     "LEAVE_APPROVED": (ActorRole.LEADER,),
     "MEMBER_EXIT": (ActorRole.MEMBER,),
     "MEMBER_REMOVED": (ActorRole.LEADER,),
@@ -217,6 +219,8 @@ def cancel_unstarted_reservations(
             actor = _require_current_actor(ctx)
             if reason_code == "OWNER_CANCELLED" and any(row.membership_id != actor.pk for row in rows):
                 raise ResourceNotFound()
+        if reason_code in ("QUALIFICATION_REVOKED", "POLICY_CHANGED"):
+            _require_current_actor(ctx)
 
         now = _normalize_time(ctx.now)
         unstarted = [row for row in rows if row.status in _UNSTARTED_STATUSES]

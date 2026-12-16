@@ -3,6 +3,25 @@ from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable
 from .models import ActiveFault, FaultBookingRecovery, FaultReport
 
 
+def local_fault_reports(lab_id):
+    return FaultReport.objects.filter(
+        equipment__lab_id=lab_id,
+        equipment__category__lab_id=lab_id,
+        reporter__lab_id=lab_id,
+    ).select_related("equipment")
+
+
+def current_fault_detail(membership, fault_id, *, manage=False):
+    """Read an existing report under the current lab detail scope."""
+    rows = local_fault_reports(membership.lab_id)
+    if not manage:
+        rows = rows.filter(reporter=membership)
+    item = rows.filter(pk=fault_id).first() if 0 < fault_id < 2**63 else None
+    if item is None:
+        raise ResourceNotFound()
+    return item
+
+
 def get_open_fault(equipment_id: int) -> FaultReport | None:
     """Look up the open fault for equipment already scoped by the caller."""
     if type(equipment_id) is not int or not 0 < equipment_id < 2**63:

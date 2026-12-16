@@ -215,6 +215,24 @@ class ReservationLifecycleMySQLTests(BusinessMySQLTestCase):
         self.assertFalse(AuditLog.objects.exists())
         self.assertFalse(Notification.objects.exists())
 
+    def test_qualification_and_policy_cancellation_revalidate_the_local_leader(self):
+        ctx = self.human(self.start - timedelta(minutes=5))
+        claimed_leader = self.human(ctx.now, membership=self.membership, role=ActorRole.LEADER)
+        for reason in ("QUALIFICATION_REVOKED", "POLICY_CHANGED"):
+            with self.subTest(reason=reason), business_transaction():
+                row = self.reserve(Reservation.Status.APPROVED)
+                slot = self.add_slot(row)
+                with self.assertRaises(AccessDenied):
+                    cancel_unstarted_reservations(reservation_ids=[row.pk], reason_code=reason, ctx=claimed_leader)
+                self.assertTrue(ReservationSlot.objects.filter(pk=slot.pk).exists())
+                self.assertEqual(cancel_unstarted_reservations(
+                    reservation_ids=[row.pk], reason_code=reason, ctx=ctx,
+                ), [row.pk])
+                row.refresh_from_db()
+                self.assertEqual((row.status, row.cancel_reason, row.cancelled_by_id),
+                                 ("CANCELLED", reason, self.leader.pk))
+                self.assertFalse(ReservationSlot.objects.filter(pk=slot.pk).exists())
+
     def test_cancel_rejects_missing_and_cross_lab_ids_without_partial_changes(self):
         status = Reservation.Status
         local = self.reserve(status.APPROVED)

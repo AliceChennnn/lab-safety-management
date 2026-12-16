@@ -3,13 +3,42 @@ from datetime import UTC, datetime
 from django.db.models import Exists, F, OuterRef, Q
 from django.utils.timezone import is_aware
 
-from common.exceptions import InvalidInput, ServiceUnavailable
+from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable
 from reservation.models import Reservation
+from reservation.selectors import _reservations_in_lab
 
 from .models import ActiveUsage, UsageAnomaly, UsageRecord
 
 
 MAX_USAGE_EXPIRY_BATCH = 100
+
+
+def current_usage_rows(member, *, manage=False, include_confirmed_result=False):
+    reservations = _reservations_in_lab(member.lab_id)
+    if not manage:
+        reservations = reservations.filter(membership_id=member.pk)
+    rows = UsageRecord.objects.filter(reservation__in=reservations)
+    if manage:
+        active = Q(activeusage__isnull=False, ended_at__isnull=True)
+        if include_confirmed_result:
+            active |= Q(ended_at__isnull=False) & (
+                Q(ended_by_id=member.user_id, end_method=UsageRecord.EndMethod.LEADER)
+                | Q(reservation__membership_id=member.pk)
+            )
+        rows = rows.filter(active)
+    return rows.select_related("reservation__membership__user")
+
+
+def current_usage_detail(membership, usage_id, *, manage=False):
+    """Read a detail in an already authorized current member or leader scope."""
+    if not 0 < usage_id < 2**63:
+        raise ResourceNotFound()
+    item = current_usage_rows(membership, manage=manage, include_confirmed_result=manage).filter(
+        pk=usage_id,
+    ).first()
+    if item is None:
+        raise ResourceNotFound()
+    return item
 
 
 def _validate_id(value: int) -> None:

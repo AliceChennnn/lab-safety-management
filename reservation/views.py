@@ -1,5 +1,4 @@
 from django.core.paginator import Paginator
-from django.db.models import Case, CharField, F, Value, When
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
@@ -12,37 +11,20 @@ from workflows import reservation as workflow
 
 from .models import Reservation
 from .page_forms import CancellationForm, IntervalForm, ReviewForm
-from .selectors import _reservations_in_lab, has_reservation_conflict
-from .validation import START_GRACE_PERIOD, validate_reservation_interval
-
-
-def _visible(rows):
-    now = timezone.now()
-    return rows.annotate(visible_status=Case(
-        When(status=Reservation.Status.PENDING, start_at__lte=now, then=Value(Reservation.Status.EXPIRED)),
-        When(status=Reservation.Status.APPROVED, start_at__lte=now - START_GRACE_PERIOD,
-             then=Value(Reservation.Status.EXPIRED)),
-        default=F("status"), output_field=CharField(),
-    ))
+from .selectors import (
+    _reservations_in_lab, current_reservation_detail, has_reservation_conflict, visible_reservations,
+)
+from .validation import validate_reservation_interval
 
 
 def _mine(user_id, lab_id):
     member = require_lab_member(user_id, lab_id)
-    return member, _visible(_reservations_in_lab(lab_id).filter(membership_id=member.pk))
+    return member, visible_reservations(_reservations_in_lab(lab_id).filter(membership_id=member.pk))
 
 
 def _managed(user_id, lab_id):
     leader = require_lab_leader(user_id, lab_id)
-    return leader, _visible(_reservations_in_lab(lab_id))
-
-
-def _item(rows, reservation_id):
-    if not 0 < reservation_id < 2**63:
-        raise ResourceNotFound()
-    item = rows.select_related("equipment", "membership__user", "usagerecord").filter(pk=reservation_id).first()
-    if item is None:
-        raise ResourceNotFound()
-    return item
+    return leader, visible_reservations(_reservations_in_lab(lab_id))
 
 
 def _list(request, rows, *, lab=None, manage=False, history=False):
@@ -109,7 +91,7 @@ def manage_list(request, *, user_id, lab_id):
 
 @business_read_page("reservation/list.html")
 def my_history(request, *, user_id):
-    rows = _visible(Reservation.objects.filter(membership__user_id=user_id)).values(
+    rows = visible_reservations(Reservation.objects.filter(membership__user_id=user_id)).values(
         "lab_name_snapshot", "equipment_name_snapshot", "start_at", "end_at", "visible_status",
     )
     return _list(request, rows.order_by("-start_at", "-pk"), history=True)
@@ -117,13 +99,13 @@ def my_history(request, *, user_id):
 
 @business_read_page("reservation/detail.html")
 def my_detail(request, *, user_id, lab_id, reservation_id):
-    member, rows = _mine(user_id, lab_id)
-    return {"lab": member.lab, "item": _item(rows, reservation_id)}
+    member = require_lab_member(user_id, lab_id)
+    return {"lab": member.lab, "item": current_reservation_detail(member, reservation_id)}
 
 
 def _review_scope(*, user_id, lab_id, reservation_id):
-    leader, rows = _managed(user_id, lab_id)
-    item = _item(rows, reservation_id)
+    leader = require_lab_leader(user_id, lab_id)
+    item = current_reservation_detail(leader, reservation_id, manage=True)
     other_owner = item.membership_id != leader.pk
     return {"lab": leader.lab, "item": item, "manage": True,
             "can_review": other_owner and item.visible_status == Reservation.Status.PENDING,
@@ -185,8 +167,8 @@ def manage_cancel(request, *, request_ctx, lab_id, reservation_id, scope):
 
 
 def _mine_scope(*, user_id, lab_id, reservation_id):
-    member, rows = _mine(user_id, lab_id)
-    return {"lab": member.lab, "item": _item(rows, reservation_id)}
+    member = require_lab_member(user_id, lab_id)
+    return {"lab": member.lab, "item": current_reservation_detail(member, reservation_id)}
 
 
 @protected_page(

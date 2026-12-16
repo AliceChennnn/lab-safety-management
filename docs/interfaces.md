@@ -646,6 +646,7 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 - `cancel_unstarted_reservations` 对缺失或越界 ID 整批抛 `ResourceNotFound`，对尚未物化的已到期预约抛 `StateConflict`。确认本批原因与上下文角色的对应关系为 `LEAVE_APPROVED`、`MEMBER_REMOVED`、`FAULT_CONFIRMED` 对应 LEADER，`MEMBER_EXIT` 对应 MEMBER，`LAB_DISSOLVED` 对应 LAB 范围内的 PLATFORM_ADMIN。触发业务负责进一步核验实际对象与权限。取消记录保存实际取消人、时间及受限原因码。
 - 触发 workflow 是预约取消审计与通知的唯一生成层，按实际取消 ID 写入。同一入口中的独立到期协调逻辑仅按实际过期 ID 写 SYSTEM 审计和必要通知，并在用户操作保存点之前运行。正式故障确认用 `RESERVATION_CANCELLED_BY_FAULT`，其他被动取消用 `RESERVATION_CANCELLED`。`RESERVATION_CANCELLED` 已补齐 `MEMBER_EXIT`、`MEMBER_REMOVED`、`LAB_DISSOLVED` 白名单（见 A01 最终公共契约）；`RESERVATION_CANCELLED_BY_FAULT` 等其他动作及原因联调仍待后续。RES 内部服务只写预约及其时段。
 
+- 资格撤销与实际设备策略变化由当前当地负责人以 `QUALIFICATION_REVOKED` 或 `POLICY_CHANGED` 取消实际受影响的未执行预约。触发 workflow 先复核各预约的完整业务条件和独立到期，再以显式 ID 调用，并按实际变化组合审计及必要通知。
 - 对 B01 禁用调用，`cancel_unstarted_reservations(*, reservation_ids, reason_code="ACCOUNT_DISABLED", ctx, affected_user_id)` 要求 LAB 范围的启用平台管理员、本实验室真实启用的成员关系及已禁用的 BUSINESS 账号，只取消所传 ID 中仍未执行的预约。所有预约须属于该账号的同一成员关系。调用方先处理独立自然到期，并在同一禁用事务内按实际取消 ID 写审计及通知。
 - `reservation.selectors.list_unstarted_reservation_details(*, lab_id, membership_id=None, equipment_id=None, category_id=None, after_id=0, limit=100)` 为已授权协调方提供真实 ID、成员关系、设备、原预约完整区间和状态。读端按主键升序分批，写入前重新检查当前资格、设备和业务范围。该查询含尚未物化的到期候选。
 - `usage.selectors.list_actual_usage_details(*, lab_id, membership_id=None, equipment_id=None, category_id=None, user_id=None, after_id=0, limit=100)` 提供真实使用、原成员关系、设备、使用者、开始及预约截止时间、授权终止字段。查询仍实际占用的使用，保留已禁用账号和已结束成员关系对应的实际使用事实。全程只读。
@@ -694,6 +695,7 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 - 人工预约待审目标为实际 RESERVATION，通知有权审批的有效当地负责人，排除申请人。`reservation:<id>:1:submitted`。审批结果、负责人取消他人的预约和自然过期通知预约人，目标仍为实际 RESERVATION，稳定用途分别为 `approved`、`rejected`、`cancelled`、`expired`。本人取消以操作结果反馈。
 - `FAULT_SUSPECTED` 目标为首次实际 FAULT_REPORT，通知有效当地负责人，键为 `fault_report:<report_id>:1:reported`。确认故障的取消与系统公告属于 M3。
 - `USAGE_ANOMALY_USER` 与 `USAGE_ANOMALY_LEADER` 目标为实际 USAGE_RECORD。前者发给实际使用人，后者发给有效当地负责人，若使用人也是负责人则从后一批排除。键分别为 `usage_anomaly:<anomaly_id>:1:equipment_fault` 或 `usage_anomaly:<anomaly_id>:1:overdue`，仅实际新增同类异常时写入。
+- 通知详情先验证本人通知，再复用 RES、USAGE、FAULT 详情页的当前对象范围。待审预约、负责人的使用异常和疑似故障走当地负责人链接；预约本人通知和使用异常本人通知绑定当前原始成员关系。误报结果的故障详情链接只对当前原报告成员关系显示。退组、重入、降权、归档、对象不匹配或目标页已不可见时，保留本人消息并隐藏链接。点击链接仍由目标页面独立授权。
 - A 在 NOTICE 服务层重验具体目标、事件、实验室和接收人。目标链接只在当前权限允许且页面存在时生成。通知本身按接收人保留，不授予新权限。
 - 暂无有效负责人时，合法首报仍持久化故障和开放标记，关闭设备预约，写成功审计。若有受影响使用者，标记异常、保留实际占用并通知本人。负责人通知只按实际有效负责人生成。确认故障等负责人操作仍要求有效当地负责人。
 - RES、USAGE、FAULT 的页面 POST 仅接受该操作表单声明的字段和 CSRF token。设备归属、审批对象、实际使用对象和办理方式从路由及服务端授权状态取得。
