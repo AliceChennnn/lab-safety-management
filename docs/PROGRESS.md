@@ -1425,6 +1425,9 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 ### M3.B03 主动资格撤销内部服务与审计契约（IN_PROGRESS）
 
+- #51 C 评审范围锁 P2：负责人授权后先无锁 LAB 范围预检，再以重复的范围谓词及 `FOR UPDATE OF` 仅锁目标资格，锁后仍校验成员和类别范围。双连接测试确认外实验室资格被持锁时越权调用及时返回 `ResourceNotFound`，不等待对方释放；同实验室及历史回归保留。
+- 首轮仅在锁定 SQL 中加范围条件仍等待外实验室行锁，6 项中 1 项失败；增加无锁预检后，在独立 MySQL 8.0.46/InnoDB 运行 `qualification.test_revocation_review_mysql`，6/6 通过、0.475 秒、0 跳过，测试库及实例已清理，系统检查通过。原 12/12、5/5 及 C 17/17 均为历史证据，不累加；未执行全量或 P09。
+
 - 基于最新 main `be04823517afde3c729d9d718723520de560ef1e`（#50 已合入）创建独立分支 `feature/qualification-revocation`。新增 `qualification.revocation.revoke_qualification(*, ctx, qualification_id) -> QualificationRevocationResult`：要求公共业务事务、必要 User 锁与 Session 重验由调用方持有；服务内锁目标资格并再次通过 `require_lab_leader` 校验启用的 BUSINESS 实际当地负责人，核验目标资格的原成员关系与类别均属于 `ctx.lab_id`。合法未到期 ACTIVE 资格转 REVOKED、清除 `active_marker`、记录 `invalidated_at=ctx.now` 与 `invalidated_reason="REVOKED"`，保留历史与授权信息；永久资格可撤销。已到期 ACTIVE 优先分流为自然到期 EXPIRED（`invalidated_at=expires_at`、原因 `EXPIRED`），不伪造主动撤销；尚未生效或终态不覆盖；重复撤销返回 `changed=False` 与首次事实。正式规则未要求撤销交叉审批或禁止负责人撤销本人资格，未机械套用首次授予/重授限制。
 - 新增 `Action.QUALIFICATION_REVOKED` 与 QUAL 生命周期白名单校验：仅接受实际 LEADER、`LAB`、目标 `QUALIFICATION`、`SUCCESS`、`reason_code` 为空；`before_data={"status":"ACTIVE"}`，`after_data={"status":"REVOKED","invalidated_reason":"REVOKED"}`；额外字段、培训证明/私人信息/自由文本及其他角色范围拒绝。自然到期仍为 `QUALIFICATION_EXPIRED`/SYSTEM，既有 `QUALIFICATION_INVALIDATED`、`QUALIFICATION_REQUEST_INVALIDATED` 契约保持兼容。服务本身不写审计或通知，调用方按 `changed=True` 与结果状态分流；`QUALIFICATION_REVOKED` 的 A 侧 NOTICE 首次投递绑定所需事实与审计快照契约已写入 interfaces §5/§6，NOTICE 生产代码由 A 后续接入。
 - 定向验收使用一次性独立 MySQL 8.0.46/InnoDB 执行 `qualification.test_revocation_mysql`，12/12 通过，1.511 秒，0 失败/错误/跳过；覆盖永久/临时撤销、自然到期分流、无权限/跨实验室拒绝、原成员关系与类别绑定、负责人本人撤销边界、重复调用与终态隔离、`active_marker` 清除与历史保留、审计角色/范围/快照及额外字段拒绝、外层事务回滚、既有到期/失效接口与审计兼容。测试库已销毁、临时实例与目录已清理，开发库未迁移；未运行 #45～#50 或历史全量测试、M2 全量、QUAL 全量及 P09。

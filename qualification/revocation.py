@@ -67,10 +67,14 @@ def revoke_qualification(*, ctx: OperationContext, qualification_id: int) -> Qua
         if ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.LEADER:
             raise AccessDenied()
         require_lab_leader(ctx.actor_id, ctx.lab_id)
+        # A locking join can inspect the primary-key row before applying its
+        # membership predicate. Reject foreign targets using a nonlocking read;
+        # repeat the scope predicate in the actual locking query below.
+        if not Qualification.objects.filter(pk=qualification_id, membership__lab_id=ctx.lab_id).exists():
+            raise ResourceNotFound()
         row = (
-            Qualification.objects.select_for_update()
-            .select_related("membership", "category")
-            .filter(pk=qualification_id)
+            Qualification.objects.filter(pk=qualification_id, membership__lab_id=ctx.lab_id)
+            .select_for_update(of=("self",))
             .first()
         )
         if row is None or row.membership.lab_id != ctx.lab_id:

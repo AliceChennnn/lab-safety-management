@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from threading import Event, Thread
 
 from django.utils import timezone
 
@@ -8,7 +9,7 @@ from audit.models import AuditLog, Result
 from audit.services import Action, record_event
 from common.context import OperationContext
 from common.enums import ActorRole, Scope
-from common.exceptions import StateConflict
+from common.exceptions import ResourceNotFound, StateConflict
 from common.transactions import business_transaction, lock_users
 from equipment.models import EquipmentCategory
 from org.models import Lab, LabMembership
@@ -19,6 +20,65 @@ from .revocation import REVOKED_REASON, revoke_qualification
 
 
 class QualificationRevocationReviewMySQLTests(BusinessMySQLTestCase):
+    def test_foreign_locked_target_does_not_block_out_of_scope_rejection(self):
+        from django.db import close_old_connections, transaction
+
+        foreign_lab = Lab.objects.create(name="foreign lock", created_by=self.leader_user)
+        foreign_member = LabMembership.objects.create(user=self.member_user, lab=foreign_lab)
+        foreign_category = EquipmentCategory.objects.create(lab=foreign_lab, name="foreign")
+        row = Qualification.objects.create(
+            membership=foreign_member, category=foreign_category, status="ACTIVE", active_marker=1,
+            valid_from=self.now - timedelta(days=1), granted_by=self.leader_user, granted_at=self.now,
+            trainer="trainer", training_date=self.now.date(), training_evidence="private", training_version=1,
+            lab_name_snapshot="foreign", category_name_snapshot="foreign",
+        )
+        locked, release, finished = Event(), Event(), Event()
+        errors = []
+
+        def hold():
+            close_old_connections()
+            try:
+                with transaction.atomic():
+                    Qualification.objects.select_for_update().get(pk=row.pk)
+                    LabMembership.objects.select_for_update().get(pk=foreign_member.pk)
+                    EquipmentCategory.objects.select_for_update().get(pk=foreign_category.pk)
+                    locked.set()
+                    if not release.wait(10):
+                        raise RuntimeError("lock holder timed out")
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                close_old_connections()
+
+        def attempt():
+            close_old_connections()
+            try:
+                with business_transaction():
+                    with self.assertRaises(ResourceNotFound):
+                        revoke_qualification(ctx=self.ctx, qualification_id=row.pk)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+                close_old_connections()
+
+        holder = Thread(target=hold)
+        worker = Thread(target=attempt)
+        holder.start()
+        try:
+            self.assertTrue(locked.wait(5), "foreign connection never acquired the row lock")
+            worker.start()
+            self.assertTrue(finished.wait(3), "cross-lab rejection waited for the foreign row lock")
+        finally:
+            release.set()
+            holder.join(10)
+            if worker.ident is not None:
+                worker.join(10)
+        self.assertFalse(holder.is_alive())
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        row.refresh_from_db()
+        self.assertEqual(row.status, "ACTIVE")
     def setUp(self):
         super().setUp()
         self.now = timezone.now().replace(microsecond=654321)
