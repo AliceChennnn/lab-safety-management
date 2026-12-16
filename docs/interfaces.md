@@ -481,7 +481,7 @@ C02 先锁定并重验操作者、故障、设备、标记及占用，在同事�
 
 - FAULT_CONFIRMED 仅传 fault_id，要求对应确认人、确认时间等于 ctx.now、已确认故障及开放标记、设备故障停用。
 - REPAIR_COMPLETED 仅传 fault_id。维修关闭且未开放，须对应关闭人、RESOLVED、关闭时间等于 ctx.now、无开放故障。
-- BOOKING_REOPENED 和 REPAIR_AND_REOPEN 均只传 fault_id、recovery_id。分步操作分别发布 REPAIR_COMPLETED 和 BOOKING_REOPENED，同时完成则只发 REPAIR_AND_REOPEN。合并键与两种分步键互斥，恢复 ID 不替换稳定键中的故障 ID 或次数。
+- BOOKING_REOPENED 和 REPAIR_AND_REOPEN 均只传 fault_id、recovery_id。仅 BOOKING_REOPENED 支持 DISMISSED 误报关闭后实际恢复，无需正式确认记录，须有关闭人、合法关闭时间及 with_repair=False 的真实恢复记录。误报关闭本身不发布恢复或维修公告。分步操作分别发布 REPAIR_COMPLETED 和 BOOKING_REOPENED，同时完成则只发 REPAIR_AND_REOPEN。合并键与两种分步键互斥，恢复 ID 不替换稳定键中的故障 ID 或次数。
 - 同键回执须验证当前当地负责人、原事件操作者、故障及设备范围、事件时间、原始修订、模板与设备 ID。以后改名或设备状态演进不改历史。没有对应历史证据时拒绝。两种恢复事件均须核实 recovery_id 对应的真实恢复事实。调用 get_booking_recovery_in_lab 绑定实验室、故障和恢复记录。核验 reopened_by、reopened_at 和 with_repair，合并时须与维修关闭人及时间一致。首次恢复还须设备实际开放、无开放故障、无实际占用。重放核对原公告、唯一首版和原 SYSTEM 成功审计，不补写缺失审计。
 - C 负责故障业务、实际预约取消、必要消息及审计原子性，只有真实取消才通知受影响人。故障业务审计保留实际负责人，系统公告审计使用 SYSTEM/LAB。
 

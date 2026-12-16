@@ -419,6 +419,39 @@ class AnnouncementMySQLTests(BusinessMySQLTestCase):
             lab_id=self.lab.pk, event_type=name, event_key=key, data=data, ctx=ctx,
         )
 
+    def test_dismissed_reopening_reuses_original_revision_and_audit(self):
+        self.fault()
+        closed = timezone.now()
+        now = closed + timedelta(minutes=5)
+        with business_transaction():
+            lock_users(user_ids=[self.leader.pk, self.second.pk])
+            ActiveFault.objects.filter(fault=self.report).delete()
+            FaultReport.objects.filter(pk=self.report.pk).update(
+                status="DISMISSED", confirmed_by=None, confirmed_at=None, confirmation_note="",
+                closed_by=self.leader, closed_at=closed, closure_note="private",
+            )
+            Equipment.objects.filter(pk=self.device.pk).update(status="AVAILABLE", booking_open=True)
+            recovery = FaultBookingRecovery.objects.create(
+                fault=self.report, reopened_by=self.second, reopened_at=now, with_repair=False,
+            )
+            for event, pk in (("FAULT_CONFIRMED", None), ("REPAIR_COMPLETED", None),
+                              ("REPAIR_AND_REOPEN", recovery.pk)):
+                with self.assertRaises(AnnouncementEventConflict):
+                    self.publish_event(event, now, self.second, pk)
+            row = self.publish_event("BOOKING_REOPENED", now, self.second, recovery.pk)
+            self.assertNotIn("维修", row.title + row.content)
+            self.assertNotIn("private", row.content)
+            original = row.revisions.get()
+            log = AuditLog.objects.get()
+        Equipment.objects.filter(pk=self.device.pk).update(name="renamed", booking_open=False)
+        self.event = replace(self.event, request_id="replay")
+        with business_transaction():
+            lock_users(user_ids=[self.second.pk])
+            replay = self.publish_event("BOOKING_REOPENED", now + timedelta(days=1), self.second, recovery.pk)
+            self.assertEqual((replay.pk, replay.content), (row.pk, row.content))
+        self.assertEqual(AnnouncementRevision.objects.get().pk, original.pk)
+        self.assertEqual(AuditLog.objects.get().pk, log.pk)
+
     def test_split_repair_and_actual_reopening_replay_after_equipment_changes(self):
         self.fault()
         closed = self.event.now

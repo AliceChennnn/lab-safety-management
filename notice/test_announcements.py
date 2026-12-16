@@ -173,6 +173,55 @@ class AnnouncementRules(SimpleTestCase):
                     events.fault_message(**args)
                 lookup.side_effect = None
 
+    def test_dismissed_reopening_only_and_historical_replay(self):
+        now = self.ctx.now
+        fault = FaultReport(pk=4, equipment_id=7, status="DISMISSED", reported_at=now - timedelta(hours=1),
+                            closed_by_id=9, closed_at=now - timedelta(minutes=5))
+        recovery = events.FaultBookingRecovery(pk=8, fault_id=4, reopened_by_id=2,
+                                               reopened_at=now, with_repair=False)
+        device = Equipment(pk=7, name="原设备", status="AVAILABLE", booking_open=True)
+        self.enterContext(patch.object(events, "require_lab_leader"))
+        rows = self.enterContext(patch.object(FaultReport.objects, "filter"))
+        rows.return_value.only.return_value.first.return_value = fault
+        self.enterContext(patch.object(events, "get_equipment_in_lab", return_value=device))
+        self.enterContext(patch.object(events, "get_open_fault", return_value=None))
+        self.enterContext(patch.object(events, "get_active_usage", return_value=None))
+        self.enterContext(patch.object(events, "get_booking_recovery_in_lab", return_value=recovery))
+
+        def message(event="BOOKING_REOPENED", when=now):
+            key = f"fault:4:1:{event.lower()}"
+            data = {"fault_id": 4}
+            if event in ("BOOKING_REOPENED", "REPAIR_AND_REOPEN"):
+                data["recovery_id"] = 8
+            return events.fault_message(lab_id=3, event_type=event, event_key=key, data=data,
+                                        ctx=replace(self.ctx, event_key=key, now=when))
+
+        title, body, verify = message()
+        verify()
+        self.assertIn("已恢复开放预约", body)
+        self.assertNotIn("维修", title + body)
+        for event in ("FAULT_CONFIRMED", "REPAIR_COMPLETED", "REPAIR_AND_REOPEN"):
+            with self.subTest(event=event), self.assertRaises(events.AnnouncementEventConflict):
+                message(event)
+        for obj, field, bad in (
+            (fault, "closed_by_id", None), (fault, "closed_at", None),
+            (fault, "closed_at", now + timedelta(seconds=1)), (recovery, "with_repair", True),
+            (recovery, "reopened_by_id", 9), (recovery, "reopened_at", now + timedelta(seconds=1)),
+        ):
+            with patch.object(obj, field, bad), self.assertRaises(events.AnnouncementEventConflict):
+                message()
+        device.name, device.booking_open = "新名称", False
+        with self.assertRaises(events.AnnouncementEventConflict):
+            verify()
+        existing = Mock(published_at=now, content=body)
+        existing.revisions.filter.return_value.first.return_value = AnnouncementRevision(
+            title=title, content=body, created_at=now,
+        )
+        _, _, replay = message(when=now + timedelta(days=1))
+        replay(existing)
+        with self.assertRaises(events.AnnouncementEventConflict):
+            replay()
+
     def test_combined_and_separate_recovery_templates_and_exclusions(self):
         for event in ("REPAIR_COMPLETED", "BOOKING_REOPENED", "REPAIR_AND_REOPEN"):
             title, body = events._TEMPLATES[event]

@@ -1476,3 +1476,9 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 
 - P2-01：公告发布和编辑表单在长度校验前将 CRLF、CR 统一为 LF，正文上限仍为 4000 字符。新增多行正文 4000/4001 字符边界测试。离线执行 `python manage.py test notice.test_announcement_pages -v 1 --noinput`，8/8 通过（0.077 秒），Django check 通过。
 - P3-01：同步 PLAN 与验收证据。132/132 为本次表单整改前的独立记录，本轮未重跑 MySQL。A01 治理通知触发与 C02 完整故障事务仍待联验。
+
+### M3.A03 PR #55 远程评审 P2 整改（IN_PROGRESS）
+
+- 依据 BR-FAULT-20/21/26 对齐 #53。仅 BOOKING_REOPENED 增加 DISMISSED 关闭后的独立恢复路径，核验报告、关闭和恢复时间、关闭人、实际恢复人及 with_repair=False。保留实验室范围、权限、首次开放检查和历史重放规则，禁止误报触发故障确认、维修完成或合并公告。
+- 离线执行 `python manage.py test notice.test_announcements notice.test_announcement_workflows -v 1 --noinput`，13/13 通过（0.020 秒），系统检查通过。未重跑历史 132 项。
+- A 随后完成真实 MySQL 单项复验，notice.test_announcements_mysql.AnnouncementMySQLTests.test_dismissed_reopening_reuses_original_revision_and_audit 通过 1/1（0.327 秒）。Django 系统检查通过，全部空库迁移成功。

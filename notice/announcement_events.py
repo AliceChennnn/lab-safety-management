@@ -60,8 +60,15 @@ def fault_message(*, lab_id, event_type, event_key, data, ctx):
     require_lab_leader(ctx.actor_id, lab_id)
     fault = FaultReport.objects.filter(
         pk=data["fault_id"], equipment__lab_id=lab_id, equipment__category__lab_id=lab_id, reporter__lab_id=lab_id,
-    ).only("equipment_id", "status", "confirmed_by_id", "confirmed_at", "closed_by_id", "closed_at").first()
-    if fault is None or fault.confirmed_at is None or fault.confirmed_by_id is None:
+    ).only("equipment_id", "status", "reported_at", "confirmed_by_id", "confirmed_at",
+           "closed_by_id", "closed_at").first()
+    if fault is None:
+        raise AnnouncementEventConflict("Missing fault in this lab.")
+    dismissed = fault.status == FaultReport.Status.DISMISSED
+    if dismissed:
+        if event_type != "BOOKING_REOPENED":
+            raise AnnouncementEventConflict("A dismissed report is not a confirmed or repaired fault.")
+    elif fault.confirmed_at is None or fault.confirmed_by_id is None:
         raise AnnouncementEventConflict("Missing confirmed fault in this lab.")
     equipment = get_equipment_in_lab(lab_id, fault.equipment_id)
     title, template = _TEMPLATES[event_type]
@@ -70,9 +77,10 @@ def fault_message(*, lab_id, event_type, event_key, data, ctx):
     if confirmation:
         operator, occurred = fault.confirmed_by_id, fault.confirmed_at
     else:
-        if (fault.status != FaultReport.Status.RESOLVED or fault.closed_by_id is None
-                or fault.closed_at is None or fault.closed_at < fault.confirmed_at):
-            raise AnnouncementEventConflict("No matching repair.")
+        earliest = fault.reported_at if dismissed else fault.confirmed_at
+        if ((not dismissed and fault.status != FaultReport.Status.RESOLVED)
+                or fault.closed_by_id is None or fault.closed_at is None or fault.closed_at < earliest):
+            raise AnnouncementEventConflict("No matching fault closure.")
         operator, occurred = fault.closed_by_id, fault.closed_at
         if event_type in _RECOVERY_EVENTS:
             try:
@@ -90,9 +98,8 @@ def fault_message(*, lab_id, event_type, event_key, data, ctx):
             recovery = FaultBookingRecovery.objects.filter(fault_id=fault.pk).first()
             if recovery and (recovery.with_repair or recovery.reopened_at < fault.closed_at):
                 raise AnnouncementEventConflict("Not a separate repair.")
-    if (operator != ctx.actor_id or occurred is None or not fault.confirmed_at <= occurred <= ctx.now
-            or fault.status in (FaultReport.Status.REPORTED, FaultReport.Status.DISMISSED)
-            or (not confirmation and fault.status != FaultReport.Status.RESOLVED)):
+    if (operator != ctx.actor_id or occurred is None or occurred > ctx.now
+            or fault.status == FaultReport.Status.REPORTED):
         raise AnnouncementEventConflict("No matching historical fault action.")
 
     def validate(existing=None):
