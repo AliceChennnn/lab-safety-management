@@ -1427,7 +1427,7 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 
 - 基于 `origin/main fc05de5`，独立分支 `feature/announcement-services`。关联 UC-20、BR-NOTICE-01～10/19～20/31、BR-FAULT-24～27、SEC-REQ-05/06/12/13/14/17/20/24。未接入正式审计、业务 workflow 或页面，不涉及 PR #24 的个人通知增量。
 - NOTICE 新增 Announcement、AnnouncementRevision 和增量迁移 0002。手动公告按平台 ADMIN、本地 LEADER 分权。发布写首版，编辑按父锁顺序追加，撤回保留历史。旧页面并发提交暂按锁顺序保留两次修订，冲突提示待确认。普通查询按有效 Session、当前范围及发布状态过滤。管理查询暂仅返回可管理的已发布手动公告，历史及已撤回内容不开放。
-- C02 候选接入点 `notice.announcements.publish_system_announcement`。触发方锁内重验当地负责人及 Session，写入故障、设备及开放标记事实后以同一时刻的 LAB/LEADER OperationContext 调用。候选事件 FAULT_CONFIRMED、REPAIR_COMPLETED（尚未开放）、BOOKING_REOPENED（维修同时开放），data 仅 fault_id，键 `fault:<故障主键>:1:<小写事件名>` 与 ctx.event_key 一致。模板、键、来源绑定和审计去重待 A/B/C 确认。分步恢复缺少独立恢复事实。公告失败须由 C 回滚外层事务，个人预约取消通知单独处理。
+- 历史候选接入点 `notice.announcements.publish_system_announcement`（已由 #55 正式 workflow 契约取代）。触发方锁内重验当地负责人及 Session，写入故障、设备及开放标记事实后以同一时刻的 LAB/LEADER OperationContext 调用。候选事件 FAULT_CONFIRMED、REPAIR_COMPLETED（尚未开放）、BOOKING_REOPENED（维修同时开放），data 仅 fault_id，键 `fault:<故障主键>:1:<小写事件名>` 与 ctx.event_key 一致。模板、键、来源绑定和审计去重待 A/B/C 确认。分步恢复缺少独立恢复事实。公告失败须由 C 回滚外层事务，个人预约取消通知单独处理。
 - 共享虚拟环境离线执行 `python manage.py test notice.tests notice.test_announcements -v 1`，19/19 通过，System Check 通过。Django 离线生成 notice 迁移并以 makemigrations --check --dry-run 核对，无待生成变更。A 随后在本工作树执行 `python manage.py test notice -v 2`，真实 MySQL 52/52 通过，9.365 秒，失败、错误、跳过均为 0。原 NOTICE 37 项、新公告规则 4 项、新 MySQL 公告 11 项。notice.0002_announcement_and_revision 迁移成功，系统检查通过，测试库创建、迁移和销毁正常。第一阶段核心服务 TESTED，M3.A03 整体 IN_PROGRESS。
 
 ## 2026-12-14 M3.A03 集中整改（IN_PROGRESS）
@@ -1482,3 +1482,8 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - 依据 BR-FAULT-20/21/26 对齐 #53。仅 BOOKING_REOPENED 增加 DISMISSED 关闭后的独立恢复路径，核验报告、关闭和恢复时间、关闭人、实际恢复人及 with_repair=False。保留实验室范围、权限、首次开放检查和历史重放规则，禁止误报触发故障确认、维修完成或合并公告。
 - 离线执行 `python manage.py test notice.test_announcements notice.test_announcement_workflows -v 1 --noinput`，13/13 通过（0.020 秒），系统检查通过。未重跑历史 132 项。
 - A 随后完成真实 MySQL 单项复验，notice.test_announcements_mysql.AnnouncementMySQLTests.test_dismissed_reopening_reuses_original_revision_and_audit 通过 1/1（0.327 秒）。Django 系统检查通过，全部空库迁移成功。
+
+### M3.A03 PR #55 C 侧评审 P2 调用契约整改（IN_PROGRESS）
+
+- 统一接口总表、A03 调用表和 C02 接入说明。系统公告唯一正式入口为 `workflows.announcements.publish_system_announcement`，业务协调方不得直调 NOTICE 底层同名函数跳过审计。
+- C 侧独立 MySQL 复跑 40/40 通过。本次仅修正文档，未重复运行测试。

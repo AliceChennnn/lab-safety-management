@@ -395,17 +395,19 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 
 ## 6 leave / notice（A）
 
-| 函数候选 | 返回 | 约束 |
+| 接口（正式入口见各行约束） | 返回 | 约束 |
 |---|---|---|
 | `has_approved_leave_conflict(*, membership_id, start_at, end_at, now)` | bool | 同成员同 lab；APPROVED 且适用有效区间与目标重叠，包含未来批准；PENDING 不限制 |
 | `create_notification(*, recipient_id, event_type, event_key, data, ctx, target_type=None, target_id=None)` | Notification | 事件模板及字段 allowlist；唯一 recipient+event_key；不泄露私人正文；同一事务 |
 | `create_notifications(*, recipient_ids, event_type, event_key, data, ctx, target_type=None, target_id=None)` | list[Notification] | 去重接收人；接收人及内容范围由调用者与 NOTICE 双方验证 |
-| `publish_system_announcement(*, lab_id, event_type, event_key, data, ctx)` | Announcement | 仅内部合法事件；唯一键；初始 Revision；禁止手动编辑 |
+| `workflows.announcements.publish_system_announcement(*, lab_id, event_type, event_key, data, ctx)` | Announcement | C02 唯一正式入口。仅内部合法事件，按唯一键幂等写入公告、初始修订及成功审计，禁止手动编辑 |
 | `get_unread_count(user_id)` | int | 内部查询，页面从当前认证用户推导 ID |
 
 提前结束请假保留原始时间和实际有效截止，未执行旧预约不恢复；请假审批 workflow 使用 C 实际使用冲突检查及预约取消服务。
 
 ### C02 故障恢复记录与 A03 系统公告
+
+C02 必须在调用方业务事务内通过 `workflows.announcements.publish_system_announcement` 发布系统公告。`notice.announcements.publish_system_announcement` 仅为底层内部能力，不负责正式审计。C02 及其他业务协调方不得直接调用该底层函数绕过审计。
 
 `fault.selectors.get_booking_recovery_in_lab(*, lab_id: int, fault_id: int, recovery_id: int) -> FaultBookingRecovery` 是已授权调用方的只读接口。三个 ID 须为正的有符号 BIGINT。恢复记录主键、所属故障和设备及设备类别的实验室范围必须同时匹配。无效 ID 抛 `InvalidInput`，缺失或不匹配抛 `ResourceNotFound`。历史查询按持久化事实绑定，设备当前预约标记、实验室归档或操作者当前权限不影响此绑定。调用方仍负责授权。
 
@@ -417,7 +419,7 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 | 单独实际恢复开放，`with_repair=False` | `BOOKING_REOPENED` | `{"fault_id": fault_id, "recovery_id": recovery_id}` | `fault:<fault_id>:1:booking_reopened` |
 | 同次实际维修并开放，`with_repair=True` | `REPAIR_AND_REOPEN` | `{"fault_id": fault_id, "recovery_id": recovery_id}` | `fault:<fault_id>:1:repair_and_reopen` |
 
-同时维修并开放只生成合并公告。分步维修再开放分别在各自操作中生成公告。首次发布由 A03 根据真实故障及恢复记录核验事件类型、范围、操作者和发生时间；公告使用 `source=SYSTEM`，设备名称或资产编号从真实设备取得，审计记录实际操作者。同一历史事实重放返回原公告，沿用原修订和原审计，设备改名或状态变化不改变历史内容。C02 后续 workflow 将设备状态、恢复记录、公告及成功审计纳入同一业务保存点。
+同时维修并开放只生成合并公告。分步维修再开放分别在各自操作中生成公告。首次发布由 A03 根据真实故障及恢复记录核验事件类型、范围、操作者和发生时间；公告使用 `source=SYSTEM`，设备名称或资产编号从真实设备取得，FAULT 业务审计记录实际操作者，公告创建审计使用 SYSTEM/LAB。同一历史事实重放返回原公告，沿用原修订和原审计，设备改名或状态变化不改变历史内容。C02 后续 workflow 将设备状态、恢复记录、公告及成功审计纳入同一业务保存点。
 
 ### A5 LEAVE 实施细化（待全组核对）
 
@@ -468,14 +470,14 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 
 ### M3.A03 公告与必要通知（2026-12-16，A 线实施口径）
 
-UC-20、BR-NOTICE-01～31、BR-FAULT-24～27。以下写入只供协调层在 business_transaction 中调用，不提交。SystemWriteLock → 按 ID 升序锁必要 User（含接收人）→ 当前 Session → 相关业务记录和公告父行 → 锁后采时、重验。协调层必须在同一事务中完成实际业务、审计和必要通知；任一必要写入失败均回滚。重复回执不重复记成功。未持公共锁 TransactionManagementError，非法参数 InvalidInput，身份失效 AuthRequired，角色不足 AccessDenied，范围外 ResourceNotFound，状态冲突 StateConflict。
+UC-20、BR-NOTICE-01～31、BR-FAULT-24～27。手动公告 workflow 开启公共事务，系统公告 workflow 复用 C02 的 business_transaction，不自行提交。SystemWriteLock → 按 ID 升序锁必要 User（含接收人）→ 当前 Session → 相关业务记录和公告父行 → 锁后采时、重验。协调层必须在同一事务中完成实际业务、审计和必要通知；任一必要写入失败均回滚。重复回执不重复记成功。未持公共锁 TransactionManagementError，非法参数 InvalidInput，身份失效 AuthRequired，角色不足 AccessDenied，范围外 ResourceNotFound，状态冲突 StateConflict。
 
-| notice.announcements 完整调用 | 调用条件与结果 |
+| `workflows.announcements` 正式入口 | 调用条件与结果 |
 | --- | --- |
-| `publish_manual_announcement(*, ctx, lab_id, title, content)` | A03，RequestContext。lab_id=None 仅 ADMIN，非空仅当地有效负责人。纯文本 100/4000，返回 Announcement 和同事务写入的首版对应的父记录；每次新建，禁止盲重试 |
-| `edit_manual_announcement(*, ctx, lab_id, announcement_id, expected_revision_no, title, content)` | 同权限，锁手动父记录，仅已发布且当前版本相同可编辑。返回 Announcement，重放或并发旧版本抛 StateConflict，不追加版本 |
-| `withdraw_manual_announcement(*, ctx, lab_id, announcement_id)` | 同权限，已发布手动公告撤回，返回 Announcement。重复拒绝，重新发布新建 |
-| `publish_system_announcement(*, lab_id, event_type, event_key, data, ctx)` | C02。恢复类事件通过 #50 绑定。返回 Announcement，事件绑定错误或键冲突 AnnouncementEventConflict。无人工修改、撤回 |
+| `workflows.announcements.publish_manual_announcement(*, request_ctx, lab_id, title, content)` | A03，RequestContext。lab_id=None 仅 ADMIN，非空仅当地有效负责人。纯文本 100/4000，返回 Announcement 和同事务写入的首版对应的父记录；每次新建，禁止盲重试 |
+| `workflows.announcements.edit_manual_announcement(*, request_ctx, lab_id, announcement_id, expected_revision_no, title, content)` | 同权限，锁手动父记录，仅已发布且当前版本相同可编辑。返回 Announcement，重放或并发旧版本抛 StateConflict，不追加版本 |
+| `workflows.announcements.withdraw_manual_announcement(*, request_ctx, lab_id, announcement_id)` | 同权限，已发布手动公告撤回，返回 Announcement。重复拒绝，重新发布新建 |
+| `workflows.announcements.publish_system_announcement(*, lab_id, event_type, event_key, data, ctx)` | C02。恢复类事件通过 #50 绑定。返回 Announcement，事件绑定错误或键冲突 AnnouncementEventConflict。无人工修改、撤回 |
 
 C02 先锁定并重验操作者、故障、设备、标记及占用，在同事务更新事实后传 LAB/LEADER OperationContext。data 只接受下列事件对应字段，ID 必须为正整数且小于 2**63。event_key 与 ctx.event_key 均为 `fault:<故障ID>:1:<小写事件名>`。核验报告人关系和设备同实验室，设备 ID 和名称从服务端读取，不使用报告正文。C 已确认事件、字段与键。
 
@@ -485,7 +487,7 @@ C02 先锁定并重验操作者、故障、设备、标记及占用，在同事�
 - 同键回执须验证当前当地负责人、原事件操作者、故障及设备范围、事件时间、原始修订、模板与设备 ID。以后改名或设备状态演进不改历史。没有对应历史证据时拒绝。两种恢复事件均须核实 recovery_id 对应的真实恢复事实。调用 get_booking_recovery_in_lab 绑定实验室、故障和恢复记录。核验 reopened_by、reopened_at 和 with_repair，合并时须与维修关闭人及时间一致。首次恢复还须设备实际开放、无开放故障、无实际占用。重放核对原公告、唯一首版和原 SYSTEM 成功审计，不补写缺失审计。
 - C 负责故障业务、实际预约取消、必要消息及审计原子性，只有真实取消才通知受影响人。故障业务审计保留实际负责人，系统公告审计使用 SYSTEM/LAB。
 
-正式调用使用 `workflows.announcements`。手动同名操作以 request_ctx 代替 ctx，开启公共事务，锁后重验 Session、角色和对象，成功后同事务刷新 Session。页面适配层 `notice.announcement_actions.apply_manual_form` 只接受服务端确定的操作和范围。C02 在其事务内调用 workflow 的 publish_system_announcement，首次创建以 SYSTEM/LAB 记账，重放只返回原公告。必要写入失败回滚。C02 完整故障流程仍待联调。
+手动操作接收可信 RequestContext，锁后重验 Session、角色和对象，成功后同事务刷新 Session。页面适配层 `notice.announcement_actions.apply_manual_form` 只接受服务端确定的操作和范围。C02 在其事务内调用 `workflows.announcements.publish_system_announcement`，首次创建以 SYSTEM/LAB 记账，重放只返回原公告。必要写入失败回滚。C02 完整故障流程仍待联调。
 
 手动写入口仅接受带 CSRF 的 POST。平台前缀为 `/announcements/manage/`，实验室前缀为 `/labs/<lab_id>/announcements/manage/`，分别要求 ADMIN 和当地有效 LEADER。后缀为 `publish/`、`<announcement_id>/edit/`、`<announcement_id>/withdraw/`。编辑必须提交 expected_revision_no，版本过期返回 409。撤回须显式确认。成功后重定向至管理详情。系统公告无 HTTP 写入口。
 
