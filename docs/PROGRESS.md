@@ -4,6 +4,12 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-16 M3.B03 资格重新授予核心服务（B，定向 TESTED，待 C 联动）
+
+- 基于 `origin/main=52414ea` 创建 `feature/qualification-regrant`，新增 `qualification.services.regrant_qualification`：仅当前有效本地成员关系及当前类别，复验培训版本/培训信息，支持永久、临时、延长和缩短；原仍有效 ACTIVE 转 `SUPERSEDED` 并保留历史，当前有效唯一约束不被破坏；已到期 ACTIVE 要求先由调用方物化到期，终态历史不复活；复用正式交叉审批与唯一有效负责人例外。不另建续期流程。
+- 定向真实 MySQL 测试 `qualification.test_regrant_mysql` **6/6 通过，0.547 秒**，覆盖 SUPERSEDED/延长缩短/永久临时/当前培训版本/终态历史不复活/到期前置/结束成员与免资格类别拒绝/多负责人禁止自授与他人重授。
+- 阻塞：C 的 `cancel_unstarted_reservations` 原因码与 `usage` 异常 workflow 尚不覆盖资格失效/策略变更，B 已提出具体接口需求（见 #56 评论）。按“不得开放缺少必要安全联动的生产入口”，本轮不开放完整重授 workflow/页面，不写审计通知与 RES/USAGE 联动；待 C 接口就绪后补齐预约仅取消不再合法项、实际使用标异常并终止继续使用授权、审计通知与完整原子性验收，不宣称 B03 完成。
+
 ## 2026-12-16 M3.B03 资格自然到期公共能力（B，首批 TESTED，待评审）
 
 - 基于 `origin/main=be04823517afde3c729d9d718723520de560ef1e` 创建独立分支 `feature/qualification-expiry`。本批仅新增 C03 统一调度所需的候选查询和批量物化接口，复用既有 `expire_membership_qualifications` 的核心状态转换；不实现 C03 定时任务、不写审计或通知、不联动 RES/USAGE，不改变 PR #51 主动撤销分支及历史证据。

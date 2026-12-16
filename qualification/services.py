@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from django.utils import timezone
@@ -191,3 +192,75 @@ def grant_qualification(
             expires_at=expires_at, now=ctx.now,
         )
         return _create_grant(member=member, category=category, training=training, ctx=ctx)
+
+
+@dataclass(frozen=True, slots=True)
+class QualificationRegrantResult:
+    """New qualified record and any prior ACTIVE record superseded in this call."""
+
+    qualification: Qualification
+    superseded_id: int | None
+
+
+def regrant_qualification(
+    *, ctx: OperationContext, beneficiary_membership_id: int, category_id: int,
+    trainer: str, training_date: date, training_evidence: str, expires_at: datetime | None = None,
+) -> QualificationRegrantResult:
+    """Re-grant for the current effective membership using current training rules.
+
+    This is the single renewal path (BR-QUAL-03/15/16): a new ACTIVE qualification
+    row is always created, preserving all historical rows. A still-valid current
+    ACTIVE row for the same membership/category is marked SUPERSEDED in the same
+    savepoint so the current-active unique constraint remains satisfied; terminal
+    history is never revived. The caller must materialize due EXPIRED facts and
+    write the success/notice links; this service does not touch RES/USAGE.
+    """
+    with business_savepoint():
+        _actor(ctx, leader=True)
+        _validate_id(beneficiary_membership_id)
+        try:
+            member = _effective_lab_memberships(ctx.lab_id).select_related("lab").get(
+                pk=beneficiary_membership_id,
+            )
+        except LabMembership.DoesNotExist:
+            raise ResourceNotFound() from None
+        if not is_sole_leader_exception_applicable(
+            lab_id=ctx.lab_id, actor_user_id=ctx.actor_id,
+            beneficiary_membership_id=member.pk, action=SoleLeaderAction.GRANT_QUALIFICATION,
+        ):
+            require_cross_approval(
+                lab_id=ctx.lab_id, reviewer_user_id=ctx.actor_id,
+                beneficiary_membership_id=member.pk, action=ReviewAction.QUALIFICATION_GRANT,
+            )
+        category = _category(category_id, ctx.lab_id)
+        training = _training(
+            trainer=trainer, training_date=training_date, training_evidence=training_evidence,
+            expires_at=expires_at, now=ctx.now,
+        )
+        current = (
+            Qualification.objects.select_for_update(of=("self",))
+            .filter(
+                membership_id=member.pk,
+                category_id=category.pk,
+                status=Qualification.Status.ACTIVE,
+                active_marker=1,
+            )
+            .first()
+        )
+        superseded_id = None
+        if current is not None:
+            if current.expires_at is not None and current.expires_at <= ctx.now:
+                raise StateConflict("原资格已到期，请先处理自然到期事实。")
+            current.status = Qualification.Status.SUPERSEDED
+            current.active_marker = None
+            current.invalidated_at = ctx.now
+            current.invalidated_reason = Qualification.Status.SUPERSEDED
+            current.save(update_fields=("status", "active_marker", "invalidated_at", "invalidated_reason"))
+            superseded_id = current.pk
+        qualification = Qualification.objects.create(
+            membership=member, category=category, granted_by_id=ctx.actor_id,
+            granted_at=ctx.now, valid_from=ctx.now, training_version=category.training_version,
+            category_name_snapshot=category.name, lab_name_snapshot=member.lab.name,
+            **training,
+        )
+        return QualificationRegrantResult(qualification=qualification, superseded_id=superseded_id)
