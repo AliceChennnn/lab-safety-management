@@ -31,6 +31,7 @@ from .validation import (
 
 
 _CANCELLATION_ROLES = {
+    "QUALIFICATION_EXPIRED": (ActorRole.SYSTEM,),
     "LEAVE_APPROVED": (ActorRole.LEADER,),
     "MEMBER_EXIT": (ActorRole.MEMBER,),
     "MEMBER_REMOVED": (ActorRole.LEADER,),

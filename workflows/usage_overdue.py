@@ -19,9 +19,11 @@ from usage.services import record_usage_anomaly_state
 
 
 def _notify(ctx, anomaly, owner, leaders):
-    event = replace(ctx, event_key=f"usage_anomaly:{anomaly.pk}:1:overdue")
-    action = audit.Action.USAGE_OVERDUE
-    snapshot = {"anomaly_type": UsageAnomaly.Type.OVERDUE}
+    purpose = anomaly.anomaly_type.lower()
+    event = replace(ctx, event_key=f"usage_anomaly:{anomaly.pk}:1:{purpose}")
+    action = (audit.Action.USAGE_OVERDUE if anomaly.anomaly_type == UsageAnomaly.Type.OVERDUE
+              else audit.Action.USAGE_ANOMALY_MARKED)
+    snapshot = {"anomaly_type": anomaly.anomaly_type}
     log = audit.record_event(
         ctx=event, action=action, target_type="USAGE_RECORD", target_id=anomaly.usage_id,
         result=Result.SUCCESS, before_data=None, after_data=snapshot,
@@ -55,20 +57,31 @@ def _notify(ctx, anomaly, owner, leaders):
 
 
 def record_usage_overdue_with_events(*, ctx: OperationContext, usage_id, owner_id, cutoff, leader_ids) -> bool:
-    """Process the existing USAGE overdue path with its caller's locked object and recipients."""
+    return record_system_usage_anomaly_with_events(
+        ctx=ctx, usage_id=usage_id, owner_id=owner_id, occurred_at=cutoff,
+        leader_ids=leader_ids, anomaly_type=UsageAnomaly.Type.OVERDUE,
+    )
+
+
+def record_system_usage_anomaly_with_events(
+    *, ctx: OperationContext, usage_id: int, owner_id: int, occurred_at, leader_ids, anomaly_type: UsageAnomaly.Type,
+) -> bool:
+    """Record a SYSTEM anomaly for the caller's already locked usage and recipients."""
     if ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.SYSTEM:
         raise AccessDenied()
+    if anomaly_type not in (UsageAnomaly.Type.OVERDUE, UsageAnomaly.Type.QUALIFICATION_LOST):
+        raise InvalidInput()
     with business_savepoint():
         try:
             anomaly, created = record_usage_anomaly_state(
-                usage_id=usage_id, anomaly_type=UsageAnomaly.Type.OVERDUE, occurred_at=cutoff, ctx=ctx,
+                usage_id=usage_id, anomaly_type=anomaly_type, occurred_at=occurred_at, ctx=ctx,
             )
         except ExpectedBusinessError as error:
             raise ServiceUnavailable() from error
         if not created:
             return False
         if (anomaly.usage_id, anomaly.anomaly_type, anomaly.occurred_at, anomaly.detected_at) != (
-            usage_id, UsageAnomaly.Type.OVERDUE, cutoff, ctx.now,
+            usage_id, anomaly_type, occurred_at, ctx.now,
         ):
             raise ServiceUnavailable()
         _notify(ctx, anomaly, owner_id, leader_ids)
