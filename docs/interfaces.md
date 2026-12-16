@@ -449,6 +449,11 @@ C02 必须在调用方业务事务内通过 `workflows.announcements.publish_sys
 
 同时维修并开放只生成合并公告。分步维修再开放分别在各自操作中生成公告。首次发布由 A03 根据真实故障及恢复记录核验事件类型、范围、操作者和发生时间；公告使用 `source=SYSTEM`，设备名称或资产编号从真实设备取得，FAULT 业务审计记录实际操作者，公告创建审计使用 SYSTEM/LAB。同一历史事实重放返回原公告，沿用原修订和原审计，设备改名或状态变化不改变历史内容。C02 后续 workflow 将设备状态、恢复记录、公告及成功审计纳入同一业务保存点。
 
+维修及恢复使用 `fault.lifecycle` 中两个内部入口。调用方持公共事务及必要锁，锁后重验 Session、当地负责人及作用范围，取得 `ctx.now`，并在同一业务保存点组合必要业务审计和公告。两个入口均使用真实设备和故障 ID。
+
+- `complete_fault_repair(*, ctx, equipment_id, fault_id, closure_note, reopen_booking=False)` 处理仍开放的已确认故障，保存关闭人、关闭时间和维修说明，并调用 #53 将设备改为可用。单独维修返回 `None`，预约保持关闭。需要同时开放时，复用实际开放门禁并返回 `with_repair=True` 的恢复记录。开放失败回滚维修。
+- `reopen_fault_booking(*, ctx, equipment_id, fault_id)` 处理已修复或误报关闭后的独立开放，返回新建的 `with_repair=False` 记录。同一历史已开放且无新变化时返回 `None`。调用方只对本次返回的真实恢复记录发布恢复公告。
+
 ### A5 LEAVE 实施细化（待全组核对）
 
 | `leave.selectors` 内部函数 | 用途 |

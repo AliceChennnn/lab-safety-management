@@ -55,6 +55,11 @@
 - `before_data/after_data` 只允许 `source`、`status`、`revision_no` 三个键；标题、正文、修改原因、事件键及其他自由文本/扩展字段均拒绝。版本必须为非布尔正整数，并校验初始版本、编辑递增和撤回版本不变。系统公告手动编辑/撤回被拒绝。ORG 既有审计动作未修改。
 - 初版 10/10（0.288 秒）证据保留为历史记录；P2 整改后使用一次性独立 MySQL 8.0.46/InnoDB 仅运行 `audit.test_announcement_contract` 与 `audit.test_announcement_contract_mysql`：**16/16 通过（离线 7 + MySQL 9），0.693 秒，0 失败/错误/跳过**，测试库和临时实例已清理。覆盖六种手动角色/范围组合真实落库、错误组合、系统公告手动编辑/撤回拒绝、合法同语义重放返回原审计 ID 且不新增记录、跨实验室重放拒绝、快照及其他审计语义冲突拒绝且不新增成功审计、冲突后外层业务事务回滚、非法载荷与审计写入失败回滚。未重复 QUAL 5 项、A 公告业务测试、M2 全量或 P09。Django check 与 `git diff --check` 通过。
 
+## 2026-12-16 M3.C02 维修及恢复开放（C，内部服务 TESTED）
+
+- 基于 `main` `9ade2ccd1e95424c906c355a22f9bceb7c6e6ab6`。维修及恢复内部入口调用 #53 真实设备门禁，只有实际开放才写 #50 一对一恢复记录。调用方使用 #55 审计版公告入口，在同一保存点联验合并公告、分步公告、恢复 ID 绑定及回滚。正式故障业务审计、确认/误报/报废 workflow 与页面另行交付。
+- 独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 fault.test_repair_lifecycle_mysql`，**7/7 通过，0.362 秒，0 失败、0 错误、0 跳过**。覆盖合并和分步、跨实验室双连接行锁隔离、误报后恢复、实际使用门禁，以及故障、设备、恢复记录、公告首版和公告审计共同回滚。Django check、迁移一致性和空库迁移 **31/31** 通过，临时库和实例已清理。
+
 ## 2026-12-16 M3.C02 故障恢复记录与范围查询（C，首批 TESTED）
 
 - 基于 `main` `5235ad8`，关联 UC-19、BR-FAULT-19～23/26/27、BR-NOTICE-28/29 和 SEC-REQ-23。`FaultBookingRecovery` 按故障一对一保存真实恢复主键、操作者、开放时间和 `with_repair`。`fault.selectors.get_booking_recovery_in_lab` 同时核验实验室、故障和恢复记录，供 A03 使用实际 `recovery_id` 绑定公告。[接口及事件契约](interfaces.md#c02-故障恢复记录与-a03-系统公告)
