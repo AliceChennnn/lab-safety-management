@@ -3,7 +3,13 @@ from django.utils.timezone import now
 
 from leave.models import LeaveRequest
 from leave.selectors import list_due_leave_ids
+from reservation.models import Reservation
+from reservation.selectors import list_due_reservation_ids
+from usage.models import UsageRecord
+from usage.selectors import list_due_usage_ids
 from workflows.leave import process_due_leaves
+from workflows.reservation_expiry import process_due_reservations
+from workflows.usage_overdue import process_due_usages
 
 
 _DEFAULT_BATCH_SIZE = 25
@@ -11,8 +17,31 @@ _MAX_BATCH_SIZE = 100
 _DEFAULT_MAX_BATCHES = 10
 
 
+def _process_pages(*, candidate_time, batch_size, max_batches, candidates, model, lab_field, worker):
+    after_id = 0
+    changed = 0
+    for _ in range(max_batches):
+        ids = candidates(now=candidate_time, after_id=after_id, limit=batch_size)
+        if not ids:
+            break
+
+        by_lab = {}
+        rows = model.objects.filter(pk__in=ids).order_by("pk").values_list(lab_field, "pk")
+        for lab_id, pk in rows:
+            by_lab.setdefault(lab_id, []).append(pk)
+
+        # Each lab batch owns its transaction and rechecks due state after locking.
+        for lab_id, batch in by_lab.items():
+            changed += len(worker(lab_id, batch))
+
+        after_id = ids[-1]
+        if len(ids) < batch_size:
+            break
+    return changed
+
+
 class Command(BaseCommand):
-    help = "Process a bounded, one-shot batch of due LEAVE requests."
+    help = "Process bounded, one-shot batches of due leaves, reservations, and usage overdue events."
     requires_migrations_checks = True
 
     def add_arguments(self, parser):
@@ -26,7 +55,7 @@ class Command(BaseCommand):
             "--max-batches",
             type=int,
             default=_DEFAULT_MAX_BATCHES,
-            help=f"Maximum candidate pages per run (default {_DEFAULT_MAX_BATCHES}).",
+            help=f"Maximum candidate pages per work type per run (default {_DEFAULT_MAX_BATCHES}).",
         )
 
     def handle(self, *args, batch_size, max_batches, **options):
@@ -36,26 +65,19 @@ class Command(BaseCommand):
             raise CommandError("--max-batches must be a positive integer.")
 
         candidate_time = now()
-        after_id = 0
-        changed = 0
-        for _ in range(max_batches):
-            leave_ids = list_due_leave_ids(now=candidate_time, after_id=after_id, limit=batch_size)
-            if not leave_ids:
-                break
-
-            by_lab = {}
-            memberships = LeaveRequest.objects.filter(pk__in=leave_ids).order_by("pk").values_list(
-                "membership__lab_id", "pk",
-            )
-            for lab_id, leave_id in memberships:
-                by_lab.setdefault(lab_id, []).append(leave_id)
-
-            # Each lab batch owns its transaction and rechecks due state after locking.
-            for lab_id, ids in by_lab.items():
-                changed += len(process_due_leaves(lab_id=lab_id, leave_ids=ids))
-
-            after_id = leave_ids[-1]
-            if len(leave_ids) < batch_size:
-                break
-
-        self.stdout.write(f"LEAVE updated {changed} request(s).")
+        settings = {"candidate_time": candidate_time, "batch_size": batch_size, "max_batches": max_batches}
+        leaves = _process_pages(
+            **settings, candidates=list_due_leave_ids, model=LeaveRequest, lab_field="membership__lab_id",
+            worker=lambda lab, ids: process_due_leaves(lab_id=lab, leave_ids=ids),
+        )
+        reservations = _process_pages(
+            **settings, candidates=list_due_reservation_ids, model=Reservation, lab_field="membership__lab_id",
+            worker=lambda lab, ids: process_due_reservations(lab_id=lab, reservation_ids=ids),
+        )
+        usages = _process_pages(
+            **settings, candidates=list_due_usage_ids, model=UsageRecord, lab_field="reservation__membership__lab_id",
+            worker=lambda lab, ids: process_due_usages(lab_id=lab, usage_ids=ids),
+        )
+        self.stdout.write(f"LEAVE updated {leaves} request(s).")
+        self.stdout.write(f"RES updated {reservations} reservation(s).")
+        self.stdout.write(f"USAGE recorded {usages} overdue event(s).")

@@ -8,11 +8,14 @@ from django.utils import timezone
 from accounts.models import User
 from audit.models import AuditLog
 from common.exceptions import CommitOutcomeUnknown, PostCommitError
+from equipment.models import Equipment, EquipmentCategory
 from leave.models import LeaveRequest
 from leave.selectors import list_due_leave_ids
 from notice.models import Notification
 from org.models import Lab, LabMembership
+from reservation.models import Reservation
 from tests.mysql import BusinessMySQLTestCase
+from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
 from workflows.leave import process_due_leaves
 
 
@@ -47,10 +50,29 @@ class DueLeaveCommandMySQLTests(BusinessMySQLTestCase):
             lab_name_snapshot=member.lab.name, reason="test leave",
         )
 
-    def run_command(self, **options):
+    def command_lines(self, **options):
         output = StringIO()
         call_command("process_due_events", stdout=output, **options)
-        return output.getvalue().strip()
+        return output.getvalue().splitlines()
+
+    def run_command(self, **options):
+        return self.command_lines(**options)[0]
+
+    def appointment_and_usage(self, member):
+        lab = member.lab
+        category = EquipmentCategory.objects.create(lab=lab, name="Instruments")
+        device = Equipment.objects.create(lab=lab, category=category, name="Scope", asset_code="001")
+        start = self.when - timedelta(hours=2)
+        fields = {
+            "membership": member, "equipment": device, "start_at": start,
+            "end_at": start + timedelta(hours=1), "effective_end_at": start + timedelta(hours=1),
+            "approval_method": "MANUAL", "lab_name_snapshot": lab.name, "equipment_name_snapshot": device.name,
+        }
+        appointment = Reservation.objects.create(status=Reservation.Status.PENDING, **fields)
+        running = Reservation.objects.create(status=Reservation.Status.IN_USE, **fields)
+        usage = UsageRecord.objects.create(reservation=running, started_at=start, start_condition="NORMAL")
+        ActiveUsage.objects.create(equipment=device, usage=usage)
+        return appointment, usage
 
     def test_pages_group_actual_labs_and_deliver_each_change_once(self):
         first = self.leave(self.first)
@@ -136,3 +158,55 @@ class DueLeaveCommandMySQLTests(BusinessMySQLTestCase):
                         call_command("process_due_events", stdout=output)
                 worker.assert_called_once_with(lab_id=self.first.lab_id, leave_ids=[first.pk])
                 self.assertEqual(output.getvalue(), "")
+
+    def test_all_work_types_have_separate_bounds_and_preserve_actual_occupation(self):
+        first_leave, second_leave = self.leave(self.first), self.leave(self.second)
+        first_res, first_use = self.appointment_and_usage(self.first)
+        second_res, second_use = self.appointment_and_usage(self.second)
+        one_each = ["LEAVE updated 1 request(s).", "RES updated 1 reservation(s).", "USAGE recorded 1 overdue event(s)."]
+
+        for leave, booking, usage, pending in (
+            (first_leave, first_res, first_use, (second_leave, second_res, second_use)),
+            (second_leave, second_res, second_use, None),
+        ):
+            with self.subTest(lab=booking.membership.lab_id):
+                self.assertEqual(self.command_lines(batch_size=1, max_batches=1), one_each)
+                leave.refresh_from_db()
+                booking.refresh_from_db()
+                usage.refresh_from_db()
+                self.assertEqual((leave.status, booking.status), ("EXPIRED", "EXPIRED"))
+                self.assertIsNone(usage.ended_at)
+                self.assertEqual(usage.authorization_ended_at, usage.reservation.end_at)
+                self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+                self.assertTrue(UsageAnomaly.objects.filter(usage=usage, anomaly_type="OVERDUE").exists())
+                if pending is not None:
+                    pending_leave, pending_res, pending_use = pending
+                    for row in (pending_leave, pending_res, pending_use):
+                        row.refresh_from_db()
+                    self.assertEqual((pending_leave.status, pending_res.status), ("PENDING", "PENDING"))
+                    self.assertIsNone(pending_use.authorization_ended_at)
+
+        self.assertEqual(self.command_lines(batch_size=1, max_batches=1), [
+            "LEAVE updated 0 request(s).", "RES updated 0 reservation(s).", "USAGE recorded 0 overdue event(s).",
+        ])
+        self.assertCountEqual(AuditLog.objects.values_list("action", flat=True),
+                              ["LEAVE_EXPIRED", "RESERVATION_EXPIRED", "USAGE_OVERDUE"] * 2)
+        self.assertCountEqual(Notification.objects.values_list("event_type", flat=True),
+                              ["LEAVE_EXPIRED", "RESERVATION_EXPIRED", "USAGE_ANOMALY_USER"] * 2)
+
+    def test_later_worker_error_propagates_without_retry_or_later_dispatch(self):
+        leave = self.leave(self.first)
+        reservation, usage = self.appointment_and_usage(self.first)
+        output = StringIO()
+        with (patch(f"{_COMMAND}.process_due_reservations", side_effect=CommitOutcomeUnknown()) as worker,
+              patch(f"{_COMMAND}.process_due_usages") as usage_worker,
+              self.assertRaises(CommitOutcomeUnknown)):
+            call_command("process_due_events", stdout=output)
+        worker.assert_called_once_with(lab_id=self.first.lab_id, reservation_ids=[reservation.pk])
+        usage_worker.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+        leave.refresh_from_db()
+        reservation.refresh_from_db()
+        usage.refresh_from_db()
+        self.assertEqual((leave.status, reservation.status), ("EXPIRED", "PENDING"))
+        self.assertIsNone(usage.authorization_ended_at)

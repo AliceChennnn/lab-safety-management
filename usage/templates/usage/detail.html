@@ -1,0 +1,19 @@
+{% extends "workspace.html" %}
+{% block title %}使用记录{% endblock %}
+{% block content %}
+<h1>使用记录</h1>
+<p><a href="{% if manage %}{% url 'usage:manage_list' lab.id %}{% else %}{% url 'usage:mine' lab.id %}{% endif %}">返回使用记录</a></p>
+<section class="card">
+    <h2>{{ item.reservation.equipment_name_snapshot }}</h2>
+    <p>开始于 {{ item.started_at|date:"Y-m-d H:i" }}</p>
+    {% if item.ended_at %}<p>结束于 {{ item.ended_at|date:"Y-m-d H:i" }}</p>{% endif %}
+    {% if item.remark %}<p>{{ item.remark }}</p>{% endif %}
+    {% if not item.ended_at and item.authorization_ended_at %}<p>继续使用授权已终止。请安全停止并完成结束登记。</p>{% endif %}
+</section>
+{% if not item.ended_at %}
+<h2>{% if delegated %}代结束登记{% else %}结束登记{% endif %}</h2>
+<form method="post" class="card" action="{% if manage %}{% url 'usage:manage_finish' lab.id item.id %}{% else %}{% url 'usage:finish' lab.id item.id %}{% endif %}">
+    {% csrf_token %}{% include "components/form_fields.html" %}<button class="button" type="submit">提交结束登记</button>
+</form>
+{% endif %}
+{% endblock %}

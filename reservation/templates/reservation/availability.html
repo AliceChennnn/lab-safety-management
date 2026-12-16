@@ -1,0 +1,12 @@
+{% extends "workspace.html" %}
+{% block title %}查询预约时段{% endblock %}
+{% block content %}
+<h1>查询预约时段</h1>
+<p>{{ equipment.name }} · {{ equipment.asset_code }}</p>
+<form method="get" class="card">
+    {% include "components/form_fields.html" %}
+    <button class="button" type="submit">查询时段</button>
+</form>
+{% if result %}<p role="status">{{ result }}</p>{% endif %}
+<p><a href="{% url 'reservation:create' lab.id equipment.id %}">提交预约</a> · <a href="{% url 'reservation:mine' lab.id %}">我的预约</a></p>
+{% endblock %}

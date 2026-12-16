@@ -51,6 +51,7 @@ class Reservation(models.Model):
     )
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancel_reason = models.CharField(max_length=64, blank=True, default="")
+    cancellation_note = models.TextField(max_length=500, blank=True, default="", validators=[MaxLengthValidator(500)])
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(default=timezone.now)
     lab_name_snapshot = models.CharField(max_length=100)

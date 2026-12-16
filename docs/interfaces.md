@@ -316,6 +316,17 @@ M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审�
 - A 已确认 NOTICE：`QUALIFICATION_EXPIRED`、`QUALIFICATION_INVALIDATED`、`QUALIFICATION_REVOKED` 分别使用 `qualification:{id}:2:expired|invalidated|revoked`，目标为 QUALIFICATION、接收人为原 membership.user_id；`QUALIFICATION_REQUEST_INVALIDATED` 使用 `qualification_request:{id}:2:invalidated`，目标为 QUALIFICATION_REQUEST、接收人是与原受益成员账号一致的 requested_by_id。均为 LAB、空 data、固定文案、无详情链接；允许向失权或禁用的实际当事人保存，历史重放返回原回执。事件注册和真实对象绑定由 A 实现，本分支未实现 NOTICE 服务。
 - A 已确认 EQUIP 范围：免职失效当地该负责人的待审申请；退出/移除按实际结束成员关系；解散按实验室。新入口需返回实际变化 ID，调用方写审计通知；现有 `invalidate_creation_requests` 仅返回数量，不在本批泛化 B01 禁用入口。
 
+### QUAL 主动撤销内部服务与审计（M3.B03，待评审）
+
+PR #51 范围锁整改：实际当地负责人校验后先无锁预检资格及原成员关系的 LAB 范围；再以相同范围条件执行 `SELECT FOR UPDATE OF` 仅锁资格自身，锁后重新核验原成员及类别范围。调用方仍负责按公共锁序预先锁定所需成员和类别。无锁预检避免 MySQL 优化器为异实验室主键等待目标锁，加锁查询再次限制范围以防检查后变化。
+
+- `qualification.revocation.revoke_qualification(*, ctx: OperationContext, qualification_id: int) -> QualificationRevocationResult`：受限当地 LEADER 主动撤销入口，不开放页面或完整撤销 workflow，不触碰 RES/USAGE。调用方须已持有公共业务事务、规划并锁定必要 User、成员关系、类别及资格行并完成 Session 重验；服务在保存点内用 `require_lab_leader(ctx.actor_id, ctx.lab_id)` 再次核验启用的 BUSINESS 实际当地负责人，锁定目标资格，并核验原 `membership.lab_id` 与 `category.lab_id` 均等于 `ctx.lab_id`。首次主动撤销要求原 `LabMembership` 为 `ACTIVE` 且 `active_marker=1`：原成员关系已结束时，即使遗留资格仍为 `ACTIVE` 也抛 `StateConflict` 且不覆盖历史；同一账号重新加入形成的新成员关系不得替代旧 membership，旧关系下的资格不因新关系恢复撤销资格，新关系下的合法资格仍可撤销。目标账号被禁用不等于成员关系结束，不因此禁止撤销；正式规则未对撤销设置交叉审批或禁止负责人撤销本人资格，不套用首次授予或重新授予的审批限制。无效 ID 抛 `InvalidInput`，目标不存在或跨实验室抛 `ResourceNotFound`，同实验室成员关系却绑定异实验室类别抛 `StateConflict`。
+- 合法且未到期的 ACTIVE 资格转为 REVOKED，清除 `active_marker`，保存 `invalidated_at=ctx.now`、`invalidated_reason="REVOKED"`；永久资格同样可撤销。只更新状态与失效字段，保留原资格行、培训、授权及名称快照，不删除、不恢复历史资格。已到期的 ACTIVE 资格当前仅在服务内作防御性兜底，按自然到期物化为 EXPIRED（`invalidated_at=expires_at`、`invalidated_reason="EXPIRED"`），结果 `status=EXPIRED`，不得记作 `QUALIFICATION_REVOKED`；尚未生效的 ACTIVE 资格抛 `StateConflict`。已是 REVOKED 的重复调用返回 `changed=False` 及首次事实，不产生重复成功变更或通知，原成员关系后续结束也保留该合法幂等回执；其他终态（EXPIRED/INVALIDATED/SUPERSEDED）抛 `StateConflict` 且不覆盖。服务不写审计或通知，调用方仅在 `changed=True` 且结果状态为 `REVOKED` 时写 `QUALIFICATION_REVOKED`。
+- **P2-01 自然到期事务边界（SDD §4.2）**：未来主动撤销 workflow 必须按以下顺序编排：①获取公共事务及必要锁；②重验 Session、实际负责人权限及目标资格归属；③在可拒绝的用户业务保存点**之前**独立调用既有 `qualification.lifecycle.expire_membership_qualifications`；④按返回的实际到期 ID 写入 SYSTEM/LAB 的 `QUALIFICATION_EXPIRED` 审计及必要通知；⑤进入用户业务保存点，执行主动撤销及相关业务联动；⑥用户操作拒绝时仅回滚用户业务保存点，独立到期事实按外层事务实际提交结果处理。`revoke_qualification` 中的到期分支仅作为防御性兜底，不得替代调用方在保存点之前的独立到期处理，不得将自然到期记作 `QUALIFICATION_REVOKED`；完整 workflow、RES/USAGE 联动与事务编排联合测试留待后续。
+- `QualificationRevocationResult` 不可变字段：`qualification_id`、`status`（REVOKED 或 EXPIRED）、`invalidated_at`、`invalidated_reason`、`changed`。
+- 正式 AUDIT：`Action.QUALIFICATION_REVOKED`，仅接受 `SUCCESS`、`LAB`、`LEADER`（实际非空 `actor_id`），目标 `QUALIFICATION` 为实际撤销资格 ID，`reason_code` 省略或为空；`before_data={"status":"ACTIVE"}`，`after_data={"status":"REVOKED","invalidated_reason":"REVOKED"}`。白名单严格拒绝其他角色/范围、错误目标或额外字段，不记录培训证明、私人信息、自由文本或完整撤销说明。自然到期仍使用既有 `QUALIFICATION_EXPIRED` 与 SYSTEM 身份；已合入的 `QUALIFICATION_INVALIDATED`、`QUALIFICATION_REQUEST_INVALIDATED` 契约保持不变。
+- 给 A 的 NOTICE 对接事实：事件 `QUALIFICATION_REVOKED`，目标 `QUALIFICATION` 为实际资格 ID，接收人为原 `membership.user_id`，键 `qualification:{id}:2:revoked`，LAB 范围，`data={}`，固定文案且无详情跳转。首次投递绑定应核对：资格 `status=REVOKED`、`active_marker is None`、`invalidated_at == ctx.now`、`invalidated_reason == "REVOKED"`，原成员关系与类别均属于通知实验室，操作者为实际当地 LEADER；同一请求、锁后时间、操作者、角色、实验室、动作及目标的 `SUCCESS` 审计存在，`reason_code` 为空，且前后快照与上述契约完全一致。A 的 NOTICE 生产代码尚待消费该契约并完成联调；联调前既有“拒绝首次投递、仅允许同语义历史重放”行为不变。C 的预约取消原因码与资格撤销使用异常联动尚未闭合，本入口不取消预约、不标使用异常、不释放 ActiveUsage，完整撤销 workflow 仍未开放。
+
 ### QUAL 自然到期公共接口（M3.B03，B，待评审）
 
 本批基于 `main` `be04823` 的 `feature/qualification-expiry`，仅交付 C03 统一调度可消费的候选查询与批量物化公共能力；不实现 C03 定时任务、不写审计或通知、不联动 RES/USAGE。自然到期事实仍须由协调层放在可拒绝业务保存点之前处理。
@@ -412,17 +423,19 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 
 ## 6 leave / notice（A）
 
-| 函数候选 | 返回 | 约束 |
+| 接口（正式入口见各行约束） | 返回 | 约束 |
 |---|---|---|
 | `has_approved_leave_conflict(*, membership_id, start_at, end_at, now)` | bool | 同成员同 lab；APPROVED 且适用有效区间与目标重叠，包含未来批准；PENDING 不限制 |
 | `create_notification(*, recipient_id, event_type, event_key, data, ctx, target_type=None, target_id=None)` | Notification | 事件模板及字段 allowlist；唯一 recipient+event_key；不泄露私人正文；同一事务 |
 | `create_notifications(*, recipient_ids, event_type, event_key, data, ctx, target_type=None, target_id=None)` | list[Notification] | 去重接收人；接收人及内容范围由调用者与 NOTICE 双方验证 |
-| `publish_system_announcement(*, lab_id, event_type, event_key, data, ctx)` | Announcement | 仅内部合法事件；唯一键；初始 Revision；禁止手动编辑 |
+| `workflows.announcements.publish_system_announcement(*, lab_id, event_type, event_key, data, ctx)` | Announcement | C02 唯一正式入口。仅内部合法事件，按唯一键幂等写入公告、初始修订及成功审计，禁止手动编辑 |
 | `get_unread_count(user_id)` | int | 内部查询，页面从当前认证用户推导 ID |
 
 提前结束请假保留原始时间和实际有效截止，未执行旧预约不恢复；请假审批 workflow 使用 C 实际使用冲突检查及预约取消服务。
 
 ### C02 故障恢复记录与 A03 系统公告
+
+C02 必须在调用方业务事务内通过 `workflows.announcements.publish_system_announcement` 发布系统公告。`notice.announcements.publish_system_announcement` 仅为底层内部能力，不负责正式审计。C02 及其他业务协调方不得直接调用该底层函数绕过审计。
 
 `fault.selectors.get_booking_recovery_in_lab(*, lab_id: int, fault_id: int, recovery_id: int) -> FaultBookingRecovery` 是已授权调用方的只读接口。三个 ID 须为正的有符号 BIGINT。恢复记录主键、所属故障和设备及设备类别的实验室范围必须同时匹配。无效 ID 抛 `InvalidInput`，缺失或不匹配抛 `ResourceNotFound`。历史查询按持久化事实绑定，设备当前预约标记、实验室归档或操作者当前权限不影响此绑定。调用方仍负责授权。
 
@@ -434,7 +447,7 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 | 单独实际恢复开放，`with_repair=False` | `BOOKING_REOPENED` | `{"fault_id": fault_id, "recovery_id": recovery_id}` | `fault:<fault_id>:1:booking_reopened` |
 | 同次实际维修并开放，`with_repair=True` | `REPAIR_AND_REOPEN` | `{"fault_id": fault_id, "recovery_id": recovery_id}` | `fault:<fault_id>:1:repair_and_reopen` |
 
-同时维修并开放只生成合并公告。分步维修再开放分别在各自操作中生成公告。首次发布由 A03 根据真实故障及恢复记录核验事件类型、范围、操作者和发生时间；公告使用 `source=SYSTEM`，设备名称或资产编号从真实设备取得，审计记录实际操作者。同一历史事实重放返回原公告，沿用原修订和原审计，设备改名或状态变化不改变历史内容。C02 后续 workflow 将设备状态、恢复记录、公告及成功审计纳入同一业务保存点。
+同时维修并开放只生成合并公告。分步维修再开放分别在各自操作中生成公告。首次发布由 A03 根据真实故障及恢复记录核验事件类型、范围、操作者和发生时间；公告使用 `source=SYSTEM`，设备名称或资产编号从真实设备取得，FAULT 业务审计记录实际操作者，公告创建审计使用 SYSTEM/LAB。同一历史事实重放返回原公告，沿用原修订和原审计，设备改名或状态变化不改变历史内容。C02 后续 workflow 将设备状态、恢复记录、公告及成功审计纳入同一业务保存点。
 
 ### A5 LEAVE 实施细化（待全组核对）
 
@@ -479,14 +492,53 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 - 每轮 SYSTEM 处理结束后重新采时。若跨过锁定集合内的请假开始、批准请假有效截止、待审预约开始或批准预约开始窗口截止，先在用户保存点外补处理新到期事实，保留各轮真实时间。预约窗口复用 RES 的 START_GRACE_PERIOD，实际过期由 RES 接口决定。最多处理一轮加锁定的不同截止点数量。时钟回退或无法安全确定决定时间时抛 ServiceUnavailable，整体回滚。无新增到期事实后以最终时刻重验 Session、账号及当前成员角色，同一时刻用于业务校验、实际使用冲突、写入、成功审计、通知及续期，不重新锁 User。新申请的开始时间须严格晚于决定时刻，提前结束与取消按该时刻区分。
 - 提交结果未知时保留 CommitOutcomeUnknown。确认提交后出现异常，用户操作成功沿用 PostCommitError。若用户保存点已拒绝并回滚，LEAVE 使用 PostCommitError 子类保留 HTTP 503 和 POST_COMMIT_ERROR，明确提示请假操作已被拒绝，仅在实际有独立到期变化时说明其已提交。两类异常均不自动重试或补记 FAILED。
 - `leave.selectors.list_due_leave_ids(*, now, lab_id=None, after_id=0, limit=100)` 只读，按主键升序查询大于游标且待审到开始、已批准到有效截止的记录，不过滤历史关系和归档实验室。调度方按实验室分组调用 `workflows.leave.process_due_leaves(*, lab_id, leave_ids)`，此入口拥有外层事务，重取锁后时间，仅处理指定范围并返回实际变化 ID 集合。外层已有事务的调用方继续使用上表的 synchronize_due_leaves。
-- C03 当前提供一次性命令 `python manage.py process_due_events [--batch-size 25] [--max-batches 10]`。首批只接入 LEAVE，批大小为 1–100。命令以启动时间发现候选，按 ID 游标分页并按实验室交给各自的事务入口，由后者锁后重新取时与校验。命令汇总实际变化数量，向调用方传递未知提交结果及提交后异常。
+- LEAVE 的批量到期入口也由 C03 一次性调度统一调用，见第 7 节 USAGE 超时与 C03 单次调度。
 - `/labs/<lab_id>/leave/`、`review/` 提供当前成员及当地负责人视图，`/me/leave/` 仅展示 L04 本人历史。通知提交、提前结束链接重验当地负责人，其余请假通知验证实验室和本人后链接有限历史。目标页独立授权。页面仅 POST 写入，时间输入按北京时间精确到分钟，GET/HEAD 不物化到期。
 - LEAVE 和成员移除通知使用 `{target_type小写}:{id}:1:{event_type小写}`，与 ctx.event_key 一致。新增接收人校验真实状态、实验室、当事人及适用时间和原因。人工提交和提前结束通知其他有效负责人，批准、驳回、待审过期通知申请人。免审、本人撤回和生效前取消只显示操作结果，发生预约取消时另按预约通知。必要回执逐项核对事件、键、目标、范围与完整接收人集合。
 - M3 的 `RESERVATION_CANCELLED` 仅新增 `data={"reason_code":"LEAVE_APPROVED"}` 固定文案，核对真实取消原因与预约者。沿用 `reservation:{id}:1:cancelled`。M2 空 data 继续有效。仅真实请假取消的两种固定正文允许相互重放，保留原文、时间和已读状态。其他模板冲突规则不变。
 
+### M3.A03 公告与必要通知（2026-12-16，A 线实施口径）
+
+UC-20、BR-NOTICE-01～31、BR-FAULT-24～27。手动公告 workflow 开启公共事务，系统公告 workflow 复用 C02 的 business_transaction，不自行提交。SystemWriteLock → 按 ID 升序锁必要 User（含接收人）→ 当前 Session → 相关业务记录和公告父行 → 锁后采时、重验。协调层必须在同一事务中完成实际业务、审计和必要通知；任一必要写入失败均回滚。重复回执不重复记成功。未持公共锁 TransactionManagementError，非法参数 InvalidInput，身份失效 AuthRequired，角色不足 AccessDenied，范围外 ResourceNotFound，状态冲突 StateConflict。
+
+| `workflows.announcements` 正式入口 | 调用条件与结果 |
+| --- | --- |
+| `workflows.announcements.publish_manual_announcement(*, request_ctx, lab_id, title, content)` | A03，RequestContext。lab_id=None 仅 ADMIN，非空仅当地有效负责人。纯文本 100/4000，返回 Announcement 和同事务写入的首版对应的父记录；每次新建，禁止盲重试 |
+| `workflows.announcements.edit_manual_announcement(*, request_ctx, lab_id, announcement_id, expected_revision_no, title, content)` | 同权限，锁手动父记录，仅已发布且当前版本相同可编辑。返回 Announcement，重放或并发旧版本抛 StateConflict，不追加版本 |
+| `workflows.announcements.withdraw_manual_announcement(*, request_ctx, lab_id, announcement_id)` | 同权限，已发布手动公告撤回，返回 Announcement。重复拒绝，重新发布新建 |
+| `workflows.announcements.publish_system_announcement(*, lab_id, event_type, event_key, data, ctx)` | C02。恢复类事件通过 #50 绑定。返回 Announcement，事件绑定错误或键冲突 AnnouncementEventConflict。无人工修改、撤回 |
+
+C02 先锁定并重验操作者、故障、设备、标记及占用，在同事务更新事实后传 LAB/LEADER OperationContext。data 只接受下列事件对应字段，ID 必须为正整数且小于 2**63。event_key 与 ctx.event_key 均为 `fault:<故障ID>:1:<小写事件名>`。核验报告人关系和设备同实验室，设备 ID 和名称从服务端读取，不使用报告正文。C 已确认事件、字段与键。
+
+- FAULT_CONFIRMED 仅传 fault_id，要求对应确认人、确认时间等于 ctx.now、已确认故障及开放标记、设备故障停用。
+- REPAIR_COMPLETED 仅传 fault_id。维修关闭且未开放，须对应关闭人、RESOLVED、关闭时间等于 ctx.now、无开放故障。
+- BOOKING_REOPENED 和 REPAIR_AND_REOPEN 均只传 fault_id、recovery_id。仅 BOOKING_REOPENED 支持 DISMISSED 误报关闭后实际恢复，无需正式确认记录，须有关闭人、合法关闭时间及 with_repair=False 的真实恢复记录。误报关闭本身不发布恢复或维修公告。分步操作分别发布 REPAIR_COMPLETED 和 BOOKING_REOPENED，同时完成则只发 REPAIR_AND_REOPEN。合并键与两种分步键互斥，恢复 ID 不替换稳定键中的故障 ID 或次数。
+- 同键回执须验证当前当地负责人、原事件操作者、故障及设备范围、事件时间、原始修订、模板与设备 ID。以后改名或设备状态演进不改历史。没有对应历史证据时拒绝。两种恢复事件均须核实 recovery_id 对应的真实恢复事实。调用 get_booking_recovery_in_lab 绑定实验室、故障和恢复记录。核验 reopened_by、reopened_at 和 with_repair，合并时须与维修关闭人及时间一致。首次恢复还须设备实际开放、无开放故障、无实际占用。重放核对原公告、唯一首版和原 SYSTEM 成功审计，不补写缺失审计。
+- C 负责故障业务、实际预约取消、必要消息及审计原子性，只有真实取消才通知受影响人。故障业务审计保留实际负责人，系统公告审计使用 SYSTEM/LAB。
+
+手动操作接收可信 RequestContext，锁后重验 Session、角色和对象，成功后同事务刷新 Session。页面适配层 `notice.announcement_actions.apply_manual_form` 只接受服务端确定的操作和范围。C02 在其事务内调用 `workflows.announcements.publish_system_announcement`，首次创建以 SYSTEM/LAB 记账，重放只返回原公告。必要写入失败回滚。C02 完整故障流程仍待联调。
+
+手动写入口仅接受带 CSRF 的 POST。平台前缀为 `/announcements/manage/`，实验室前缀为 `/labs/<lab_id>/announcements/manage/`，分别要求 ADMIN 和当地有效 LEADER。后缀为 `publish/`、`<announcement_id>/edit/`、`<announcement_id>/withdraw/`。编辑必须提交 expected_revision_no，版本过期返回 409。撤回须显式确认。成功后重定向至管理详情。系统公告无 HTTP 写入口。
+
+四项动作均为 ANNOUNCEMENT、SUCCESS、reason_code=None。仅记录实际父记录的 source、status 和最新持久化修订的 revision_no，禁止标题及正文。PLATFORM_ADMIN/PLATFORM 或 LEADER/LAB 执行 ANNOUNCEMENT_PUBLISHED（空 → MANUAL/PUBLISHED/1）、ANNOUNCEMENT_EDITED（MANUAL/PUBLISHED/n → n+1）、ANNOUNCEMENT_WITHDRAWN（MANUAL/PUBLISHED/n → MANUAL/WITHDRAWN/n）。SYSTEM_ANNOUNCEMENT_CREATED 为空 → SYSTEM/PUBLISHED/1。
+
+`notice.announcement_queries` 为只读 RequestContext 接口，无业务锁、状态写入、通知或审计副作用。普通入口按有效登录全局或当前本地成员校验，管理权限同手动写入。身份/功能/对象错误同上。
+
+| 完整调用 | 返回 |
+| --- | --- |
+| `list_announcements(*, ctx, lab_id)` | list[dict]，对应范围已发布摘要 |
+| `get_announcement(*, ctx, lab_id, announcement_id)` | dict，同范围正文 |
+| `list_manageable_announcements(*, ctx, lab_id)` | list[dict]，手动公告含撤回、当前状态与 revision_no |
+| `get_manageable_announcement(*, ctx, lab_id, announcement_id)` | dict，同管理范围正文。撤回只读，不暴露修订内容 |
+
+成员移除与请假事件沿用 #42，账号和资格事件分别按 #45、#47 的主线契约处理。ORG 在同事务内先写 PLATFORM_ADMIN/LAB 成功审计，再调用 notice.services。首次投递核对操作者、请求、时间、范围、对象、前后值、终态与接收人。历史重放返回原回执，保留已读状态。
+
+- create_notifications 仅通知任免关系本人。MEMBER → LEADER 使用 `lab_membership:{membership_id}:{audit_id}:appointed`，逆向使用 `lab_membership:{membership_id}:{audit_id}:removed`。每次变化使用本次成功审计 ID。
+- notify_lab_dissolved(*, ctx, recipient_ids) 使用 `lab:{lab_id}:1:dissolved`。ACTIVE → ARCHIVED 时传入预锁的本次全部当事人，含禁用账号。关系必须因 LAB_DISSOLVED 在归档时结束，排除其他历史成员。受影响的业务按实际变化分别通知。
+
 ### A4 NOTICE 实施细化（待人工确认）
 
-- 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 原有 27 种、M2 EQUIP 新增 4 种及 M3 新增 7 种固定纯文本模板除上述请假取消预约特例外只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。
+- 写入入口位于 `notice.services`，未读计数位于 `notice.selectors`。A4 原有 27 种、M2 EQUIP 新增 4 种及 M3 新增 10 种固定纯文本模板除上述请假取消预约特例外只接受 `data={}`，标题、正文、范围及目标类型由事件定义约束。目标 ID 须为正整数且小于 `2**63`。目标只提供内部导航，页面每次访问均需重验权限。未读计数按有效账号及 `read_at IS NULL` 过滤，页面须从已认证的当前账号推导 ID。
 - 下表的“当事人”指 workflow 从真实业务对象确定的申请人、受益人、报告人或受影响用户。NOTICE 验证当事人为存在的 BUSINESS 账号，允许保存合法的历史或失权结果。当前负责人及成员校验复用 ORG 权限接口。创建与加入事件另查真实申请的状态、范围和适用的申请人绑定。创建成功使用新实验室范围，批准前的申请和拒绝结果使用平台范围。
 
 | `event_type` | 新写入接收人 | 范围 | `target_type` |
@@ -510,6 +562,8 @@ B12 只做页面与只读查询，四个写入口全部调用 `workflows.qualifi
 | `RESERVATION_CANCELLED_BY_FAULT`（确认故障导致实际取消） | 受影响预约的预约者 | LAB | `RESERVATION` |
 | `LEAVE_SUBMITTED`、`LEAVE_ENDED_EARLY` | 其他有效当地负责人 | LAB | `LEAVE_REQUEST` |
 | `LEAVE_TERMINATED`、`LEAVE_CANCELLED_BY_DISABLE` | 受影响申请人 | LAB | `LEAVE_REQUEST` |
+| `LAB_LEADER_APPOINTED`、`LAB_LEADER_REMOVED` | 被任免者 | LAB | `LAB_MEMBERSHIP` |
+| `LAB_DISSOLVED` | 本次结束成员关系的全部用户 | LAB | `LAB` |
 | `MEMBER_REMOVED` | 被移除成员 | LAB | `LAB_MEMBERSHIP` |
 | `LEAVE_APPROVED`、`LEAVE_REJECTED`、`LEAVE_EXPIRED` | 请假申请人 | LAB | `LEAVE_REQUEST` |
 | `FAULT_SUSPECTED`（首次报告） | 有效当地负责人 | LAB | `FAULT_REPORT` |
@@ -588,14 +642,57 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 - `reservation.selectors.list_unstarted_reservation_ids` 按预约成员关系、设备和设备类别共同核对实验室。可进一步绑定具体成员关系和设备。时间参数成对提供时使用带时区的原区间半开重叠，不要求查询时间对齐时段。查询包含仍存为 PENDING/APPROVED 的到期候选，供协调层先物化到期。按具体成员关系处理请假、退出和移除，按实验室处理解散，按设备处理故障确认。
 - 两个写入口位于 `reservation.services`，要求调用者持公共写事务。协调层先在锁内重验真实主体、触发对象、实验室和受影响范围，使用一个锁后时间快照并传入已授权的显式 ID。输入去重，返回实际变更的预约 ID，按主键升序。IN_USE、终态和实际使用占用不变。全量释放复用 `release_reservation_slots`，任一释放失败使整个批次回滚。
 - `expire_reservations` 仅接受 SYSTEM / LAB，`now` 与 `ctx.now` 须为同一时刻。PENDING 在 `start_at <= now` 时过期，APPROVED 在 `start_at + 15 分钟 <= now` 时过期。未到期、缺失、跨范围及不适用的状态跳过。过期不写取消人、取消时间或取消原因。
+- `reservation.selectors.list_due_reservation_ids(*, now, lab_id=None, after_id=0, limit=100)` 按上述时间规则只读查询，按主键升序分页。`workflows.reservation_expiry.process_due_reservations(*, lab_id, reservation_ids)` 每批最多 100 个显式 ID，按已解析的实验室范围锁定，锁后取时，返回实际变化 ID。释放时段、SYSTEM 审计及必要通知原子写入。可信协调方可在取得所需账号和业务对象锁后、用户保存点之前调用 `expire_reservations_with_events(*, ctx, reservation_ids)`。
 - `cancel_unstarted_reservations` 对缺失或越界 ID 整批抛 `ResourceNotFound`，对尚未物化的已到期预约抛 `StateConflict`。确认本批原因与上下文角色的对应关系为 `LEAVE_APPROVED`、`MEMBER_REMOVED`、`FAULT_CONFIRMED` 对应 LEADER，`MEMBER_EXIT` 对应 MEMBER，`LAB_DISSOLVED` 对应 LAB 范围内的 PLATFORM_ADMIN。触发业务负责进一步核验实际对象与权限。取消记录保存实际取消人、时间及受限原因码。
 - 触发 workflow 是预约取消审计与通知的唯一生成层，按实际取消 ID 写入。同一入口中的独立到期协调逻辑仅按实际过期 ID 写 SYSTEM 审计和必要通知，并在用户操作保存点之前运行。正式故障确认用 `RESERVATION_CANCELLED_BY_FAULT`，其他被动取消用 `RESERVATION_CANCELLED`。`RESERVATION_CANCELLED` 已补齐 `MEMBER_EXIT`、`MEMBER_REMOVED`、`LAB_DISSOLVED` 白名单（见 A01 最终公共契约）；`RESERVATION_CANCELLED_BY_FAULT` 等其他动作及原因联调仍待后续。RES 内部服务只写预约及其时段。
+
+### USAGE 超时与 C03 单次调度
+
+- `usage.selectors.list_due_usage_ids(*, now, lab_id=None, after_id=0, limit=100)` 只读查询 `reservation.end_at <= now`、仍实际占用且未记录 OVERDUE 的使用。`workflows.usage_overdue.process_due_usages(*, lab_id, usage_ids)` 接收至多 100 个显式 ID，锁后重验使用、预约、实际占用和当地负责人，按实际新产生的异常返回使用记录 ID。
+- 调度与前台使用流程共用超时协调。首次 OVERDUE 的 `occurred_at` 是原预约截止，`detected_at` 是锁后时间。保留更早的终止授权事实。`USAGE_OVERDUE` 的 SYSTEM 审计、本人通知及其他有效当地负责人通知与异常同行提交。保留 `ActiveUsage`、预约时段与使用状态，直到授权的安全停止登记。
+- `python manage.py process_due_events --batch-size 25 --max-batches 10` 使用同一个只读候选时间，独立限制每种业务的页数，分别按实验室调用 LEAVE、RES、USAGE worker。每页至多 100 个对象，最终输出实际变更数。批次提交结果不明或后续处理失败时向调用方传播异常；已独立提交的前批不回退，本次也不自动重试。
+- QUAL 自然到期的查询、物化和本人事件已经具备。资格状态、依赖预约取消与真实使用失权异常所需的审计和通知须由同一事务完整提交。联动契约在 #59 协调期间，调度器暂不执行资格状态写入。
 
 C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其内部 `report_fault_in_transaction` 与 C 服务 `report_fault` 接受相同的关键字参数，返回相同的 FaultReportResult，要求调用方持有已授权外层事务。普通报告使用自己的外层事务，开始/结束使用入口在原有已授权事务和保存点内复用同一协调逻辑。C 的 `report_fault` 返回 `FaultReportResult(report: FaultReport, created: bool)`，此结果仅供内部使用。created=True 时，协调者调用 B 的 `mark_equipment_suspected_fault`、C 的 `mark_usage_anomaly`（有实际使用时），并调用 A 的 NOTICE 与 B 的 AUDIT 各记录首次报告应有的消息与成功审计。使用异常为独立事件，按自身规则去重、通知及审计。created=False 时保留原报告并提示已有事件，跳过首次报告全部联动。故障确认时才批量取消未执行预约。
 
 EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Session 和实际报告对象，确认 `created=True` 后，在同一公共业务事务和保存点调用该入口。入口重验实验室、成员角色和设备归属，仅写入状态及预约开放标记。跨实验室或有效范围不存在时抛出 `ResourceNotFound`，归档设备抛出 `StateConflict`，角色不符合时抛出 `AccessDenied`。
 
 开始入口先重验当前会话、成员、本人预约与设备范围，处理相关到期事实，再根据是否发现故障分支：发现故障按 report_fault 的独立授权条件处理；正常开始才校验 APPROVED、窗口、资格、请假、健康、开放、实际占用。普通报告入口无需预约。归档或无权目标拒绝报告；报告成功或已有开放事件均不创建使用记录，不得作为一般开始失败抛异常导致报告回滚。重复报告不新增成功上报通知。结束发现新故障时先按报告和实际停止事实协调，确认结束后仍不得自动恢复预约开放。
+
+### M2 RES / USAGE / FAULT 写流程与交接
+
+- `workflows.reservation` 提供 `submit_reservation(*, request_ctx, lab_id, equipment_id, start_at, end_at)`、`approve_reservation(*, request_ctx, lab_id, reservation_id)`、`reject_reservation(*, request_ctx, lab_id, reservation_id, reason)` 和 `cancel_reservation(*, request_ctx, lab_id, reservation_id, reason="")`。审批使用已保存的人工待审状态，重验当前全部安全条件。负责人取消他人预约时须登记理由，存入预约的 `cancellation_note`，审计只保存原因码。
+- `workflows.usage.start_usage(*, request_ctx, lab_id, reservation_id, fault_description=None)` 正常开始返回实际 `UsageRecord`，发现故障返回 `FaultReportResult`。开始状态与 15 分钟窗口独立验证，资格覆盖原预约，批准请假检查剩余区间。发现故障分支按实际故障授权处理，不创建使用记录。
+- `workflows.usage.finish_usage(*, request_ctx, lab_id, usage_id, condition, confirmed_stopped, remark="", reason="", fault_description=None)` 要求确认实际安全停止，代结束由当前当地负责人记录理由。按 30 分钟边界只释放完整剩余预约时段。发现新故障时先调用 `workflows.fault.report_fault_in_transaction`，由服务端绑定实际使用记录，再结束实际占用。
+- 关键写入按公共锁、相关 User 主键升序、Session、实验室及业务行顺序执行。锁后核实身份和范围，独立 SYSTEM 到期在用户保存点前处理。必要审计动作未发布时，对应普通预约或使用写入返回 `ServiceUnavailable`，不产生未审计的成功结果。
+
+#### 已随 #38 合入的 RES / USAGE 成功审计
+
+目标使用同一 LAB 范围内的实际预约或使用记录，状态与固定枚举取锁内结果。自由文本、账号凭据、请假私人理由和故障描述禁止写入。已合入的 RES 请假取消、到期审计与 C08 审计继续复用。
+
+| 动作 | 目标及角色 | before_data | after_data 和原因码 |
+| --- | --- | --- | --- |
+| `RESERVATION_SUBMITTED` | RESERVATION，实际 MEMBER 或 LEADER | None | `status` 为 PENDING 或 APPROVED，`approval_method` 为 MANUAL、AUTO 或 SOLE_LEADER，待审仅 MANUAL |
+| `RESERVATION_APPROVED` / `RESERVATION_REJECTED` | RESERVATION，实际当地 LEADER | `status=PENDING` | 仅 `status=APPROVED` / `status=REJECTED` |
+| `RESERVATION_CANCELLED` 增量 | RESERVATION，本人 MEMBER/LEADER 或当地 LEADER | 实际 PENDING / APPROVED | `status=CANCELLED`，原因码 `OWNER_CANCELLED` 或 `LEADER_CANCELLED`，保留既有 `LEAVE_APPROVED` |
+| `USAGE_STARTED` | USAGE_RECORD，实际 MEMBER 或 LEADER | None | 仅 `start_condition=NORMAL` |
+| `USAGE_ENDED` / `USAGE_ENDED_BY_LEADER` | USAGE_RECORD，本人 MEMBER/LEADER 或代办 LEADER | None | 仅 `end_condition=NORMAL/FAULT` 和 `end_method=OWNER/LEADER`，动作与办理方式匹配 |
+| `USAGE_OVERDUE` | USAGE_RECORD，SYSTEM | None | 仅 `anomaly_type=OVERDUE` |
+
+#### C 写流程拒绝、失败与到期回执
+
+- 调用方在公共外层事务退出后使用 `audit.services.record_denial`。已核实的非授权类业务拒绝记录 `DENIED`；如果同一请求先处理了独立 SYSTEM 到期，用户业务拒绝也可在 `COMMITTED` 回执后记录。已确认失败仅凭 `ROLLED_BACK` 回执记录 `FAILED`，原因码为 `SERVICE_UNAVAILABLE` 或 `TRANSACTION_MANAGEMENT_ERROR`。`UNKNOWN` 和 `PostCommitError` 均按 §2 处理。
+- 认证、权限拒绝仅写 `PROTECTED_ACCESS`。其他拒绝或失败使用该入口的业务动作、已核实的基础身份、PLATFORM 范围和空快照。可选目标限已授权的真实预约或使用记录。提交新预约、开始使用和首报没有相应的已持久化目标时省略目标。代结束动作取锁内核实的办理方式。
+- `expire_in_scope` 按每个实际过期的预约核对 SYSTEM 成功审计和必要通知回执。任一回执缺失、对象或接收人不符，或必要写入异常，整批回滚预约状态、时段、审计和通知。
+
+#### NOTICE 的目标与收件范围
+
+- 人工预约待审目标为实际 RESERVATION，通知有权审批的有效当地负责人，排除申请人。`reservation:<id>:1:submitted`。审批结果、负责人取消他人的预约和自然过期通知预约人，目标仍为实际 RESERVATION，稳定用途分别为 `approved`、`rejected`、`cancelled`、`expired`。本人取消以操作结果反馈。
+- `FAULT_SUSPECTED` 目标为首次实际 FAULT_REPORT，通知有效当地负责人，键为 `fault_report:<report_id>:1:reported`。确认故障的取消与系统公告属于 M3。
+- `USAGE_ANOMALY_USER` 与 `USAGE_ANOMALY_LEADER` 目标为实际 USAGE_RECORD。前者发给实际使用人，后者发给有效当地负责人，若使用人也是负责人则从后一批排除。键分别为 `usage_anomaly:<anomaly_id>:1:equipment_fault` 或 `usage_anomaly:<anomaly_id>:1:overdue`，仅实际新增同类异常时写入。
+- A 在 NOTICE 服务层重验具体目标、事件、实验室和接收人。目标链接只在当前权限允许且页面存在时生成。通知本身按接收人保留，不授予新权限。
+- 暂无有效负责人时，合法首报仍持久化故障和开放标记，关闭设备预约，写成功审计。若有受影响使用者，标记异常、保留实际占用并通知本人。负责人通知只按实际有效负责人生成。确认故障等负责人操作仍要求有效当地负责人。
+- RES、USAGE、FAULT 的页面 POST 仅接受该操作表单声明的字段和 CSRF token。设备归属、审批对象、实际使用对象和办理方式从路由及服务端授权状态取得。
 
 ### EQUIP 故障相关受限状态与归档接口（M3.B02，待评审）
 
@@ -739,6 +836,10 @@ main 上原无四个 QUAL 动作，本批按第 8 节通用契约补齐，白名
 - 快照只含状态和实际资格 ID，禁止写入培训确认、培训人、培训日期、驳回理由、资格期限、名称快照或凭据。批准已用 `qualification_id` 表达结果，不再追加 `QUALIFICATION_GRANTED`。
 - 拒绝与已确认失败沿用 ORG 原因码与独立写入边界：`DENIED`（`AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`）和 `FAILED`（`SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`）使用 `PLATFORM`、不携带客户端目标，未认证时匿名。`CommitOutcomeUnknown` 与 `PostCommitError` 不补写失败、不重试。
 
+### QUAL 主动撤销审计（M3.B03，待评审）
+
+`audit.services.Action.QUALIFICATION_REVOKED` 加入既有 QUAL 生命周期白名单，仅接受实际当地 LEADER 的 LAB 成功事件，目标为 `QUALIFICATION`，`reason_code` 为空。`before_data` 仅含 `{"status":"ACTIVE"}`，`after_data` 仅含 `{"status":"REVOKED","invalidated_reason":"REVOKED"}`；其他角色/范围、缺失或额外字段、培训证明或自由文本一律拒绝。实际对象绑定、锁后权限和调用方保存点由触发 workflow 负责；当前仅交付可独立验收的内部服务与审计契约，未开放完整撤销 workflow。自然到期继续使用 `QUALIFICATION_EXPIRED`/SYSTEM。
+
 ### C08 首报及设备故障异常审计
 
 C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `record_event`。调用方在持有公共业务事务和业务保存点时传入已锁内核验的 `OperationContext`，操作者取实际首报账号及其当地 `MEMBER/LEADER` 角色，范围为实际实验室 `LAB`。普通报告、开始登记发现故障及负责人代结束发现故障共用此口径。
@@ -781,7 +882,7 @@ C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审�
 
 ### 公告审计契约（M3.A03/B 审计子批）
 
-公告写入口尚未开放；A 的公告 workflow 后续必须在公告状态、版本和必要通知的同一业务保存点调用 `audit.services.record_event()`。审计目标统一为 `target_type="ANNOUNCEMENT"`、`target_id=公告主键`，`result=SUCCESS`，`reason_code=None`，`detail=""`。
+公告手动写入口已接入。A 的公告 workflow 在公告状态和版本写入的同一业务保存点调用 `audit.services.record_event()`。审计目标统一为 `target_type="ANNOUNCEMENT"`、`target_id=公告主键`，`result=SUCCESS`，`reason_code=None`，`detail=""`。
 
 | action | 允许 ctx | `before_data` | `after_data` |
 |---|---|---|---|
@@ -795,7 +896,7 @@ C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审�
 - `revision_no` 必须是非布尔正整数；首次发布/系统创建固定为 1，编辑必须严格递增 1，撤回保持当前版本号。
 - `SYSTEM_ANNOUNCEMENT_CREATED` 在调用方已持有公告事件幂等门控的前提下，同一业务保存点重放会先核验已有记录：`action=SYSTEM_ANNOUNCEMENT_CREATED`、`result=SUCCESS`、`actor_role=SYSTEM`、`actor_id=None`、`scope=LAB`、`lab_id` 与当前可信上下文一致、`target_type=ANNOUNCEMENT`、`target_id` 一致、`reason_code` 为空、`before_data=None`、`after_data={"source":"SYSTEM","status":"PUBLISHED","revision_no":1}`。全部一致才返回原审计记录且不新增；同目标已有记录的实验室范围、动作语义或快照不一致时拒绝并回滚外层业务保存点。合法跨请求重试不要求相同 `request_id` 或 `occurred_at`。跨请求并发仍由公告 `event_key` 唯一约束、父行锁或 `created` 门控保证；审计表本批不新增迁移和唯一索引。
 - 系统公告不产生 `ANNOUNCEMENT_EDITED` / `ANNOUNCEMENT_WITHDRAWN`（手动动作快照要求 `source=MANUAL`）；非 SUCCESS 结果被审计契约拒绝。ORG 既有审计动作和快照不变。
-- C02 联调口径：系统公告成功审计使用 `SYSTEM` 身份并绑定实际公告主键；FAULT 业务审计继续记录真实操作负责人，不替换为 `SYSTEM`；恢复记录、公告、初始修订及必要成功审计须在同一业务保存点内原子完成，本轮不修改 C02/A03 业务生产代码。
+- C02 联调口径：系统公告成功审计使用 `SYSTEM` 身份并绑定实际公告主键；FAULT 业务审计继续记录真实操作负责人，不替换为 `SYSTEM`；恢复记录、公告、初始修订及必要成功审计须在同一业务保存点内原子完成，#49 交付时未修改 C02/A03 业务生产代码。
 
 ## 9 workflows 与实现顺序
 
