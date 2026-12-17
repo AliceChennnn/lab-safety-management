@@ -29,6 +29,7 @@ EXPECTED_EVENT_CONTRACTS = {
     "LAB_CREATION_REJECTED": (RecipientKind.SUBJECT, Scope.PLATFORM, "LAB_CREATION_REQUEST"),
     "LAB_JOIN_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "LAB_JOIN_REQUEST"),
     "LAB_JOIN_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_JOIN_REQUEST"),
+    "LAB_JOIN_INVALIDATED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_JOIN_REQUEST"),
     "LAB_JOIN_REJECTED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_JOIN_REQUEST"),
     "EQUIPMENT_POLICY_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "EQUIPMENT_POLICY_REQUEST"),
     "EQUIPMENT_POLICY_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "EQUIPMENT_POLICY_REQUEST"),
@@ -132,7 +133,7 @@ class NotificationContractTests(SimpleTestCase):
             return create_notifications(**(self.params | overrides))
 
     def test_all_templates_use_bounded_fixed_plain_text_and_no_data(self):
-        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 41)
+        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 42)
         self.assertEqual(EVENTS.keys(), EXPECTED_EVENT_CONTRACTS.keys())
         for event_type, (recipient_kind, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             with self.subTest(event_type=event_type):
@@ -169,6 +170,7 @@ class NotificationContractTests(SimpleTestCase):
             ("LAB_LEADER_APPOINTED", "LAB_MEMBERSHIP", "lab_membership:3:7:appointed"),
             ("LAB_LEADER_REMOVED", "LAB_MEMBERSHIP", "lab_membership:3:8:removed"),
             ("LAB_DISSOLVED", "LAB", "lab:3:1:dissolved"),
+            ("LAB_JOIN_INVALIDATED", "LAB_JOIN_REQUEST", "lab_join_request:3:2:invalidated"),
         ):
             ctx = replace(self.ctx, lab_id=3, actor_id=1, actor_role=ActorRole.PLATFORM_ADMIN, event_key=key)
             params = dict(ctx=ctx, event_type=kind, target_type=target, event_key=key, recipient_ids=[5])
@@ -183,7 +185,7 @@ class NotificationContractTests(SimpleTestCase):
     def test_non_account_event_empty_batch_contracts(self):
         for event_type, (_, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             if event_type in {"ACCOUNT_DISABLED", "ACCOUNT_RESTORED", "LAB_LEADER_APPOINTED",
-                              "LAB_LEADER_REMOVED", "LAB_DISSOLVED"}:
+                              "LAB_LEADER_REMOVED", "LAB_DISSOLVED", "LAB_JOIN_INVALIDATED"}:
                 continue
             with self.subTest(event=event_type):
                 ctx = self.ctx if scope is Scope.LAB else system_context(
