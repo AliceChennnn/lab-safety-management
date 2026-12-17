@@ -349,6 +349,14 @@ M3.B02 成员、负责人及解散失权受限入口（本地增量，待评审�
 - A 已确认 NOTICE：`QUALIFICATION_EXPIRED`、`QUALIFICATION_INVALIDATED`、`QUALIFICATION_REVOKED` 分别使用 `qualification:{id}:2:expired|invalidated|revoked`，目标为 QUALIFICATION、接收人为原 membership.user_id；`QUALIFICATION_REQUEST_INVALIDATED` 使用 `qualification_request:{id}:2:invalidated`，目标为 QUALIFICATION_REQUEST、接收人是与原受益成员账号一致的 requested_by_id。均为 LAB、空 data、固定文案、无详情链接；允许向失权或禁用的实际当事人保存，历史重放返回原回执。事件注册和真实对象绑定由 A 实现，本分支未实现 NOTICE 服务。
 - A 已确认 EQUIP 范围：免职失效当地该负责人的待审申请；退出/移除按实际结束成员关系；解散按实验室。新入口需返回实际变化 ID，调用方写审计通知；现有 `invalidate_creation_requests` 仅返回数量，不在本批泛化 B01 禁用入口。
 
+### QUAL 策略失效原因字段与审计前置契约（M3 前置，待评审）
+
+本批仅提供解除 #64 NOTICE 与 B02 策略失效循环依赖的最小公共契约，不代表 B02 完整业务已交付。不包含策略申请、审批、生效 workflow、设备迁移、普通归档或任何尚缺正式 NOTICE 的业务入口。
+
+- `QualificationRequest.invalidated_reason`：`CharField(max_length=64, blank=True, default="")`，由迁移 `qualification/migrations/0002_qualificationrequest_invalidated_reason.py` 添加。既有申请状态、历史记录及授予关系不变；升级已有数据时既有记录保留且新字段为空字符串，不推断或伪造历史失效原因。策略变化场景仅持久化真实原因码 `POLICY_CHANGED`。
+- 已有 `qualification.lifecycle.invalidate_ended_membership_qualifications` 在成员退出、移除或实验室解散使待审申请失效时，同时持久化对应真实原因 `MEMBER_EXIT`、`MEMBER_REMOVED` 或 `LAB_DISSOLVED`；原有 ORG 业务语义、资格失效规则、审计及通知行为不变。
+- AUDIT `QUALIFICATION_INVALIDATED` 与 `QUALIFICATION_REQUEST_INVALIDATED` 在原有 `MEMBER_EXIT`、`MEMBER_REMOVED`、`LAB_DISSOLVED` 契约外，新增唯一原因码 `POLICY_CHANGED`：`result=SUCCESS`、`scope=LAB`、`actor_role=LEADER`、实际非空 `actor_id` 与合法 `lab_id`、目标类型分别为 `QUALIFICATION` / `QUALIFICATION_REQUEST`、目标为实际合法正数 ID、`reason_code` 省略或为空。`before_data` 分别严格为 `{"status":"ACTIVE"}` / `{"status":"PENDING"}`，`after_data` 严格为 `{"status":"INVALIDATED","invalidated_reason":"POLICY_CHANGED"}`；拒绝其他角色、范围、目标类型或 ID、额外字段、错误状态转换及 `DENIED`/`FAILED`。既有 `MEMBER_EXIT`、`MEMBER_REMOVED`、`LAB_DISSOLVED`、`QUALIFICATION_EXPIRED`、`QUALIFICATION_REVOKED` 契约保持不变。
+
 ### QUAL 主动撤销内部服务与审计（M3.B03，待评审）
 
 PR #51 范围锁整改：实际当地负责人校验后先无锁预检资格及原成员关系的 LAB 范围；再以相同范围条件执行 `SELECT FOR UPDATE OF` 仅锁资格自身，锁后重新核验原成员及类别范围。调用方仍负责按公共锁序预先锁定所需成员和类别。无锁预检避免 MySQL 优化器为异实验室主键等待目标锁，加锁查询再次限制范围以防检查后变化。
