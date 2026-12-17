@@ -902,7 +902,8 @@ C 已确认本批两个成功动作，使用 `audit.services.Action` 和现有 `
 
 - `OWNER_CANCELLED`：`MEMBER`/`LEADER`，仅本人预约；
 - `LEADER_CANCELLED`：当地 `LEADER` 取消他人预约；
-- `LEAVE_APPROVED`：完整保留 M3 既有契约，仅当地 `LEADER`，状态转换仍为 `PENDING/APPROVED → CANCELLED`。
+- `LEAVE_APPROVED`：完整保留 M3 既有契约，仅当地 `LEADER`，状态转换仍为 `PENDING/APPROVED → CANCELLED`；
+- `EQUIPMENT_ARCHIVED`：普通设备归档导致的预约取消，仅真实当地 `LEADER`，`scope=LAB`、目标为实际取消预约，快照为 `PENDING/APPROVED → CANCELLED`，不沿用 `POLICY_CHANGED`。通知事件为 `RESERVATION_CANCELLED`、稳定键 `reservation:{id}:1:cancelled`、接收人为原预约人，A 负责白名单及固定文案「因设备已归档，你的一项预约已取消。」。
 
 `RESERVATION_EXPIRED` 与 `USAGE_OVERDUE` 是系统事实/预扫描路径，不接受用户拒绝或失败结果；`USAGE_ANOMALY_MARKED` 仅接受内部成功联动。快照禁止预约用途、取消/驳回/代结束自由文本、故障描述、凭证及额外对象标识。成功审计与业务变更、实际占用释放和必要通知处于 C 的同一业务保存点，审计写入异常向外传播并整体回滚；空结果、重复调用和未实际新增的超时异常不补写审计。
 

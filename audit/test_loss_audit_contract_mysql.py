@@ -66,6 +66,7 @@ class M3LossAuditContractMySQLTests(BusinessMySQLTestCase):
             ("QUALIFICATION_EXPIRED", self.system_ctx, "SYSTEM"),
             ("QUALIFICATION_LOST", self.leader_ctx, "LEADER"),
             ("POLICY_CHANGED", self.leader_ctx, "LEADER"),
+            ("EQUIPMENT_ARCHIVED", self.leader_ctx, "LEADER"),
         )
         with business_transaction():
             for reason, ctx, role in pairs:
@@ -81,11 +82,13 @@ class M3LossAuditContractMySQLTests(BusinessMySQLTestCase):
                          "RESERVATION", 42, "SUCCESS", reason,
                          {"status": previous}, {"status": "CANCELLED"}),
                     )
-        self.assertEqual(AuditLog.objects.filter(action="RESERVATION_CANCELLED").count(), 10)
+        self.assertEqual(AuditLog.objects.filter(action="RESERVATION_CANCELLED").count(), 12)
 
     def test_cancellation_rejects_unconfirmed_roles_reasons_and_extra_snapshots(self):
         invalid = (
             {"ctx": self.member_ctx, "reason_code": "ACCOUNT_DISABLED"},
+            {"ctx": self.member_ctx, "reason_code": "EQUIPMENT_ARCHIVED"},
+            {"ctx": self.system_ctx, "reason_code": "EQUIPMENT_ARCHIVED"},
             {"ctx": self.leader_ctx, "reason_code": "ACCOUNT_DISABLED"},
             {"ctx": self.admin_ctx, "reason_code": "QUALIFICATION_REVOKED"},
             {"ctx": self.leader_ctx, "reason_code": "QUALIFICATION_EXPIRED"},
