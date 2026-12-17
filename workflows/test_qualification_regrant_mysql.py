@@ -80,10 +80,12 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
 
     def test_revoke_formal_notice_contract_failure_rolls_back_business_change(self):
         row = self.grant()
-        with self.assertRaises(NotificationContractError):
-            revoke_qualification(
-                request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
-            )
+        with patch("workflows.qualification_regrant.notice.create_notification",
+                   side_effect=NotificationContractError("injected failure")):
+            with self.assertRaises(NotificationContractError):
+                revoke_qualification(
+                    request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+                )
         row.refresh_from_db()
         self.assertEqual((row.status, row.active_marker), ("ACTIVE", 1))
         self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").exists())

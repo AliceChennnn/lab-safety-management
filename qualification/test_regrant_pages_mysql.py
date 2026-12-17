@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.conf import settings
@@ -8,6 +9,7 @@ from django.utils import timezone
 from accounts.models import User
 from equipment.models import EquipmentCategory
 from org.models import Lab, LabMembership
+from notice.services import NotificationContractError
 from qualification.models import Qualification
 from tests.mysql import BusinessMySQLTestCase
 
@@ -109,7 +111,9 @@ class QualificationRegrantPagesMySQLTests(BusinessMySQLTestCase):
         revoke_url = self.root + f"{self.qualification.pk}/revoke/"
         self.assertEqual(self.leader_client.post(revoke_url, {}).status_code, 403)
         self.leader_client.raise_request_exception = False
-        response = self.post(self.leader_client, revoke_url)
+        with patch("workflows.qualification_regrant.notice.create_notification",
+                   side_effect=NotificationContractError("injected failure")):
+            response = self.post(self.leader_client, revoke_url)
         self.assertIn(response.status_code, (500, 503))
         self.qualification.refresh_from_db()
         self.assertEqual((self.qualification.status, self.qualification.active_marker), ("ACTIVE", 1))

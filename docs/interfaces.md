@@ -657,7 +657,7 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 ### USAGE 账号、设备策略和资格失权异常
 
 - `workflows.usage_overdue.mark_usage_anomalies_with_events(*, ctx, usage_ids, anomaly_type, occurred_at=None, affected_user_id=None)` 接受单实验室最多 100 个已核定的显式使用 ID，按主键顺序返回本次新增异常对应的使用 ID。调用方先锁定必要账号（按主键顺序）、Session、实验室及相关业务行，并重验真实身份、触发对象与受影响范围。本入口使用公共事务的业务保存点。
-- `ACCOUNT_DISABLED` 要求启用的真实平台管理员，以及与所有 ID 绑定的 `affected_user_id` 已是禁用的 BUSINESS 账号。`POLICY_CHANGED` 和人工 `QUALIFICATION_LOST` 要求当地有效负责人。自然资格到期继续走现有 SYSTEM 入口。成员退出和移除另待确认已结束的成员关系绑定与操作者。
+- `ACCOUNT_DISABLED` 要求启用的真实平台管理员，以及与所有 ID 绑定的 `affected_user_id` 已是禁用的 BUSINESS 账号。`affected_user_id` 仅适用于 `ACCOUNT_DISABLED`，其他异常类型必须为 `None`，C 服务端会以 `InvalidInput` 拒绝非空值；B03 资格丧失重评不得传递该参数。`POLICY_CHANGED` 和人工 `QUALIFICATION_LOST` 要求当地有效负责人。自然资格到期继续走现有 SYSTEM 入口。成员退出和移除另待确认已结束的成员关系绑定与操作者。
 - 锁内重新核对预约成员关系、设备和类别均在同一实验室，且 `IN_USE`、未结束的实际使用与 `ActiveUsage` 一一绑定。合法已停止项跳过，目标越界或占用不一致时整批拒绝。省略发生时间时取 `ctx.now`，否则要求有时区且介于实际开始与检测时间之间。调用方先处理独立的自然到期事实。保留实际占用、原预约和已有授权终止原因。
 - 仅在新增异常时写 `USAGE_ANOMALY_MARKED`，记录真实操作者、`USAGE_RECORD` 及实际使用 ID、`SUCCESS`、空原因码、`before_data=None` 与只含 `anomaly_type` 的 `after_data`。本人用 `USAGE_ANOMALY_USER`，其他有效当地负责人用 `USAGE_ANOMALY_LEADER`，同一事件键 `usage_anomaly:{anomaly_id}:1:{anomaly_type 小写}`。异常、首次终止授权、成功审计与必要通知共用保存点，成功回执未获确认即回滚。B 的审计白名单及 A 的通知校验待正式接入，本批先验证 C 端。
 

@@ -140,7 +140,7 @@ def _mark_usage(ctx, membership_id, category_id, owner_id):
     for offset in range(0, len(ids), 100):
         mark_usage_anomalies_with_events(
             ctx=ctx, usage_ids=ids[offset:offset + 100],
-            anomaly_type=UsageAnomaly.Type.QUALIFICATION_LOST, affected_user_id=owner_id,
+            anomaly_type=UsageAnomaly.Type.QUALIFICATION_LOST,
         )
 
 
