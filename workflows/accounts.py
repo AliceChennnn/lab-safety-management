@@ -1,9 +1,10 @@
 """Platform account disable/restore workflow.
 
-Cross-module side effects are limited to public lifecycle services whose contracts
-are present on the current main branch. Account NOTICE, leave cancellation/expiry
-and pending equipment-request invalidation are integrated. Reservation batch
-cancellation and usage anomaly/occupation orchestration gaps are not faked here.
+The disable workflow locks the real target scope across all of the account's
+labs and memberships, synchronizes natural reservation expiry before the user
+decision savepoint, and then applies every account, reservation, usage, leave
+and equipment request change in one business decision. Account restoration
+only changes account state; it never revives old sessions or business facts.
 """
 from __future__ import annotations
 
@@ -18,9 +19,9 @@ from accounts.models import User
 from accounts.permissions import lock_session, revalidate_session
 from accounts.services import refresh_locked_session
 from audit import services as audit
-from audit.models import Result
+from audit.models import AuditLog, Result
 from audit.services import Action
-from common.context import DeniedAuditContext, OperationContext, RequestContext
+from common.context import DeniedAuditContext, OperationContext, RequestContext, system_context
 from common.enums import ActorRole, Scope
 from common.exceptions import (
     AccessDenied,
@@ -33,14 +34,24 @@ from common.exceptions import (
     ServiceUnavailable,
     StateConflict,
 )
-from common.transactions import TransactionOutcome, business_transaction, lock_users
+from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
 from equipment.models import EquipmentPolicyRequest
 from equipment.services import invalidate_disabled_user_creation_requests
 from leave.lifecycle import cancel_disabled_user_pending
 from leave.models import LeaveRequest
 from notice import services as notice
+from notice.models import Notification
+from org.models import Lab, LabMembership
+from org.selectors import get_effective_leader_user_ids
+from reservation.models import Reservation
+from reservation.selectors import MAX_RESERVATION_EXPIRY_BATCH, list_unstarted_reservation_details
+from reservation.services import cancel_unstarted_reservations
+from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
+from usage.selectors import MAX_USAGE_EXPIRY_BATCH, list_actual_usage_details
 
 from .leave_events import leave_event
+from .reservation_expiry import expire_reservations_with_events
+from .usage_overdue import mark_usage_anomalies_with_events
 
 logger = logging.getLogger(__name__)
 
@@ -194,6 +205,215 @@ def _invalidate_equipment_requests(*, platform_ctx, target):
             raise ServiceUnavailable()
 
 
+def _all_unstarted_details(*, lab_id: int, membership_id: int) -> list[dict]:
+    details = []
+    after_id = 0
+    while True:
+        page = list_unstarted_reservation_details(
+            lab_id=lab_id, membership_id=membership_id, after_id=after_id,
+            limit=MAX_RESERVATION_EXPIRY_BATCH,
+        )
+        if not page:
+            break
+        details.extend(page)
+        after_id = page[-1]["id"]
+        if len(page) < MAX_RESERVATION_EXPIRY_BATCH:
+            break
+    return details
+
+
+def _all_actual_usage_ids(*, lab_id: int, user_id: int) -> list[int]:
+    ids = []
+    after_id = 0
+    while True:
+        page = list_actual_usage_details(
+            lab_id=lab_id, user_id=user_id, after_id=after_id, limit=MAX_USAGE_EXPIRY_BATCH,
+        )
+        if not page:
+            break
+        ids.extend(row["id"] for row in page)
+        after_id = page[-1]["id"]
+        if len(page) < MAX_USAGE_EXPIRY_BATCH:
+            break
+    return ids
+
+
+def _prepare_disable_scope(*, actor: User, target: User, now):
+    """Lock the account's real cross-lab scope and process independent expiry.
+
+    Lock order follows the public plan: target account/session (already held),
+    effective leaders, labs, memberships, unstarted reservations, actual usages
+    and their ActiveUsage markers. Natural reservation expiry runs before the
+    caller's user decision savepoint.
+    """
+    memberships = list(
+        LabMembership.objects.filter(user_id=target.pk).order_by("pk")
+    )
+    lab_ids = sorted({row.lab_id for row in memberships})
+    list(
+        Lab.objects.filter(pk__in=lab_ids).select_for_update(of=("self",))
+        .order_by("pk").values_list("pk", flat=True)
+    )
+    membership_ids = [row.pk for row in memberships]
+    list(
+        LabMembership.objects.filter(pk__in=membership_ids).select_for_update(of=("self",))
+        .order_by("pk").values_list("pk", flat=True)
+    )
+    active_lab_ids = set(
+        Lab.objects.filter(pk__in=lab_ids, status=Lab.Status.ACTIVE)
+        .values_list("pk", flat=True)
+    )
+    active_memberships = [
+        row for row in memberships
+        if row.lab_id in active_lab_ids
+        and row.status == LabMembership.Status.ACTIVE
+        and row.active_marker == 1
+    ]
+
+    leader_ids = {actor.pk, target.pk}
+    for lab_id in sorted(active_lab_ids):
+        leader_ids.update(get_effective_leader_user_ids(lab_id))
+    lock_users(user_ids=sorted(leader_ids))
+
+    details_by_lab: dict[int, list[dict]] = {}
+    detail_lab: dict[int, int] = {}
+    for membership in sorted(active_memberships, key=lambda row: (row.lab_id, row.pk)):
+        rows = _all_unstarted_details(lab_id=membership.lab_id, membership_id=membership.pk)
+        if rows:
+            details_by_lab.setdefault(membership.lab_id, []).extend(rows)
+            for row in rows:
+                detail_lab[row["id"]] = membership.lab_id
+    reservation_ids = sorted(detail_lab)
+    if reservation_ids:
+        list(
+            Reservation.objects.filter(pk__in=reservation_ids)
+            .select_for_update(of=("self",)).order_by("pk")
+            .values_list("pk", flat=True)
+        )
+
+    expired_ids: set[int] = set()
+    for lab_id in sorted(details_by_lab):
+        ids = sorted(row["id"] for row in details_by_lab[lab_id])
+        for offset in range(0, len(ids), MAX_RESERVATION_EXPIRY_BATCH):
+            batch = ids[offset:offset + MAX_RESERVATION_EXPIRY_BATCH]
+            ctx = system_context(
+                now=now, scope=Scope.LAB, lab_id=lab_id,
+                event_key=f"account_disable:reservation_expiry:{lab_id}",
+            )
+            expired_ids.update(
+                expire_reservations_with_events(ctx=ctx, reservation_ids=batch)
+            )
+
+    remaining: dict[int, dict] = {}
+    for row in (row for rows in details_by_lab.values() for row in rows):
+        status = str(row["status"])
+        if row["id"] in expired_ids or status not in (
+            str(Reservation.Status.PENDING), str(Reservation.Status.APPROVED),
+        ):
+            continue
+        remaining[row["id"]] = {
+            "membership_id": row["membership_id"],
+            "status": status,
+            "lab_id": detail_lab[row["id"]],
+        }
+
+    usage_by_lab: dict[int, list[int]] = {}
+    for lab_id in sorted(active_lab_ids):
+        usage_ids = _all_actual_usage_ids(lab_id=lab_id, user_id=target.pk)
+        if usage_ids:
+            usage_by_lab[lab_id] = usage_ids
+    all_usage_ids = sorted({pk for ids in usage_by_lab.values() for pk in ids})
+    if all_usage_ids:
+        list(
+            UsageRecord.objects.filter(pk__in=all_usage_ids)
+            .select_for_update(of=("self",)).order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        list(
+            ActiveUsage.objects.filter(usage_id__in=all_usage_ids)
+            .select_for_update(of=("self",)).order_by("pk")
+            .values_list("pk", flat=True)
+        )
+    return active_memberships, remaining, usage_by_lab
+
+
+def _cancel_disabled_reservations(*, platform_ctx, target, active_memberships, remaining):
+    by_membership: dict[int, list[int]] = {}
+    for reservation_id in sorted(remaining):
+        snapshot = remaining[reservation_id]
+        by_membership.setdefault(snapshot["membership_id"], []).append(reservation_id)
+    active_ids = {row.pk for row in active_memberships}
+    if set(by_membership) - active_ids:
+        raise ServiceUnavailable()
+    for membership in sorted(active_memberships, key=lambda row: (row.lab_id, row.pk)):
+        ids = sorted(by_membership.get(membership.pk, []))
+        if not ids:
+            continue
+        lab_ctx = replace(
+            platform_ctx, scope=Scope.LAB, lab_id=membership.lab_id,
+            event_key=f"account_disable:reservation_cancel:{target.pk}:{membership.lab_id}",
+        )
+        cancelled = cancel_unstarted_reservations(
+            reservation_ids=ids, reason_code="ACCOUNT_DISABLED", ctx=lab_ctx,
+            affected_user_id=target.pk,
+        )
+        if sorted(cancelled) != ids:
+            raise ServiceUnavailable()
+        for reservation_id in ids:
+            previous_status = remaining[reservation_id]["status"]
+            key = f"reservation:{reservation_id}:1:cancelled"
+            ctx = replace(lab_ctx, event_key=key)
+            log = audit.record_event(
+                ctx=ctx, action=Action.RESERVATION_CANCELLED, result=Result.SUCCESS,
+                target_type="RESERVATION", target_id=reservation_id,
+                reason_code="ACCOUNT_DISABLED",
+                before_data={"status": previous_status},
+                after_data={"status": str(Reservation.Status.CANCELLED)},
+            )
+            if (
+                not isinstance(log, AuditLog) or log.pk is None
+                or (log.action, log.result, log.scope, log.lab_id)
+                != (Action.RESERVATION_CANCELLED, Result.SUCCESS, Scope.LAB, lab_ctx.lab_id)
+                or (log.actor_id, log.actor_role) != (ctx.actor_id, ctx.actor_role)
+                or (log.request_id, log.occurred_at, log.reason_code)
+                != (ctx.request_id, ctx.now, "ACCOUNT_DISABLED")
+                or (log.target_type, log.target_id) != ("RESERVATION", reservation_id)
+                or (log.before_data, log.after_data)
+                != ({"status": previous_status}, {"status": str(Reservation.Status.CANCELLED)})
+            ):
+                raise ServiceUnavailable()
+            delivered = notice.create_notification(
+                ctx=ctx, recipient_id=target.pk, event_type="RESERVATION_CANCELLED",
+                event_key=key, data={}, target_type="RESERVATION", target_id=reservation_id,
+            )
+            if (
+                not isinstance(delivered, Notification) or delivered.pk is None
+                or (delivered.recipient_id, delivered.lab_id) != (target.pk, lab_ctx.lab_id)
+                or (delivered.target_type, delivered.target_id) != ("RESERVATION", reservation_id)
+                or (delivered.event_type, delivered.event_key)
+                != ("RESERVATION_CANCELLED", key)
+            ):
+                raise ServiceUnavailable()
+
+
+def _mark_disabled_usages(*, platform_ctx, target, usage_by_lab):
+    for lab_id in sorted(usage_by_lab):
+        ids = sorted(set(usage_by_lab[lab_id]))
+        for offset in range(0, len(ids), MAX_USAGE_EXPIRY_BATCH):
+            batch = ids[offset:offset + MAX_USAGE_EXPIRY_BATCH]
+            ctx = replace(
+                platform_ctx, scope=Scope.LAB, lab_id=lab_id,
+                event_key=f"account_disable:usage_anomaly:{target.pk}:{lab_id}",
+            )
+            changed = mark_usage_anomalies_with_events(
+                ctx=ctx, usage_ids=batch,
+                anomaly_type=UsageAnomaly.Type.ACCOUNT_DISABLED,
+                occurred_at=platform_ctx.now, affected_user_id=target.pk,
+            )
+            if set(changed) - set(batch):
+                raise ServiceUnavailable()
+
+
 def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: bool, action: Action):
     if not isinstance(request_ctx, RequestContext):
         raise InvalidInput()
@@ -205,6 +425,8 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
     receipt = None
     verified = None
     locked_target_id = None
+    refusal = None
+    target = None
     try:
         with business_transaction(request_id=request_ctx.request_id) as tx_receipt:
             receipt = tx_receipt
@@ -222,79 +444,107 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
             if target is None:
                 raise ResourceNotFound()
 
-            if active is False:
-                if target.pk == actor.pk:
-                    raise StateConflict("不能禁用当前登录的管理员账号。")
-                if not target.is_active:
-                    raise StateConflict("该账号已经是禁用状态。")
-                if target.account_type == User.AccountType.ADMIN:
-                    active_admins = User.objects.filter(
-                        account_type=User.AccountType.ADMIN, is_active=True,
-                    ).count()
-                    if active_admins <= 1:
-                        raise StateConflict("至少保留一名启用的平台管理员。")
-
-                before_status, after_status = "ACTIVE", "DISABLED"
-                target.is_active = False
-                target.session_version += 1
-                target.save(update_fields=["is_active", "session_version"])
-            else:
-                if target.is_active:
-                    raise StateConflict("该账号已经是启用状态。")
-                before_status, after_status = "DISABLED", "ACTIVE"
-                # Do not roll session_version back: pre-disable sessions stay revoked.
-                target.is_active = True
-                target.save(update_fields=["is_active"])
-
-            event_key = (
-                f"account:{target.pk}:{target.session_version}:"
-                f"{'disabled' if active is False else 'restored'}"
-            )
-            operation_ctx = OperationContext(
-                actor_id=actor.pk,
-                actor_role=ActorRole.PLATFORM_ADMIN,
-                scope=Scope.PLATFORM,
-                lab_id=None,
-                now=now,
-                request_id=request_ctx.request_id,
-                event_key=event_key,
-                source_ip=request_ctx.source_ip,
-            )
-            account_audit = audit.record_event(
-                ctx=operation_ctx,
-                action=action,
-                target_type="USER",
-                target_id=target.pk,
-                result=Result.SUCCESS,
-                before_data={"status": before_status},
-                after_data={"status": after_status},
-            )
-            if account_audit is None or not account_audit.pk:
-                raise ServiceUnavailable()
-
-            _account_notice(
-                ctx=operation_ctx,
-                target=target,
-                audit_log=account_audit,
-                active=active,
-            )
-
+            disable_scope = None
             if active is False and target.account_type == User.AccountType.BUSINESS:
-                _invalidate_equipment_requests(platform_ctx=operation_ctx, target=target)
-                changes = cancel_disabled_user_pending(ctx=operation_ctx, user_id=target.pk)
-                _leave_changes(
-                    platform_ctx=operation_ctx,
-                    target=target,
-                    changes=changes,
-                )
+                disable_scope = _prepare_disable_scope(actor=actor, target=target, now=now)
 
-            refresh_locked_session(request_ctx, now=now)
-            return target
+            required_write = False
+            try:
+                with business_savepoint():
+                    if active is False:
+                        if target.pk == actor.pk:
+                            raise StateConflict("不能禁用当前登录的管理员账号。")
+                        if not target.is_active:
+                            raise StateConflict("该账号已经是禁用状态。")
+                        if target.account_type == User.AccountType.ADMIN:
+                            active_admins = User.objects.filter(
+                                account_type=User.AccountType.ADMIN, is_active=True,
+                            ).count()
+                            if active_admins <= 1:
+                                raise StateConflict("至少保留一名启用的平台管理员。")
+
+                        before_status, after_status = "ACTIVE", "DISABLED"
+                        required_write = True
+                        target.is_active = False
+                        target.session_version += 1
+                        target.save(update_fields=["is_active", "session_version"])
+                    else:
+                        if target.is_active:
+                            raise StateConflict("该账号已经是启用状态。")
+                        before_status, after_status = "DISABLED", "ACTIVE"
+                        required_write = True
+                        # Do not roll session_version back: pre-disable sessions stay revoked.
+                        target.is_active = True
+                        target.save(update_fields=["is_active"])
+
+                    event_key = (
+                        f"account:{target.pk}:{target.session_version}:"
+                        f"{'disabled' if active is False else 'restored'}"
+                    )
+                    operation_ctx = OperationContext(
+                        actor_id=actor.pk,
+                        actor_role=ActorRole.PLATFORM_ADMIN,
+                        scope=Scope.PLATFORM,
+                        lab_id=None,
+                        now=now,
+                        request_id=request_ctx.request_id,
+                        event_key=event_key,
+                        source_ip=request_ctx.source_ip,
+                    )
+                    account_audit = audit.record_event(
+                        ctx=operation_ctx,
+                        action=action,
+                        target_type="USER",
+                        target_id=target.pk,
+                        result=Result.SUCCESS,
+                        before_data={"status": before_status},
+                        after_data={"status": after_status},
+                    )
+                    if account_audit is None or not account_audit.pk:
+                        raise ServiceUnavailable()
+
+                    _account_notice(
+                        ctx=operation_ctx,
+                        target=target,
+                        audit_log=account_audit,
+                        active=active,
+                    )
+
+                    if active is False and target.account_type == User.AccountType.BUSINESS:
+                        _invalidate_equipment_requests(platform_ctx=operation_ctx, target=target)
+                        changes = cancel_disabled_user_pending(ctx=operation_ctx, user_id=target.pk)
+                        _leave_changes(
+                            platform_ctx=operation_ctx,
+                            target=target,
+                            changes=changes,
+                        )
+                        active_memberships, remaining, usage_by_lab = disable_scope
+                        _cancel_disabled_reservations(
+                            platform_ctx=operation_ctx,
+                            target=target,
+                            active_memberships=active_memberships,
+                            remaining=remaining,
+                        )
+                        _mark_disabled_usages(
+                            platform_ctx=operation_ctx,
+                            target=target,
+                            usage_by_lab=usage_by_lab,
+                        )
+
+                    refresh_locked_session(request_ctx, now=now)
+            except ExpectedBusinessError as error:
+                if required_write:
+                    raise
+                refusal = error
     except (CommitOutcomeUnknown, PostCommitError):
         raise
     except Exception as error:
         _record_denial(request_ctx, action, verified, locked_target_id, error, receipt)
         raise
+    if refusal is not None:
+        _record_denial(request_ctx, action, verified, locked_target_id, refusal, None)
+        raise refusal
+    return target
 
 
 def disable_account(*, request_ctx: RequestContext, target_user_id: int) -> User:

@@ -16,13 +16,16 @@ from common.context import OperationContext, RequestContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, AuthRequired, ResourceNotFound, StateConflict
 from common.transactions import business_transaction, lock_users
-from equipment.models import EquipmentPolicyRequest
+from equipment.models import Equipment, EquipmentCategory, EquipmentPolicyRequest
 from equipment.services import invalidate_disabled_user_creation_requests
 from leave.models import LeaveRequest
+from notice import services as notice_services
 from notice.models import Notification
 from notice.selectors import get_my_notification, get_unread_count, list_my_notifications
 from org.models import Lab, LabMembership
+from reservation.models import Reservation, ReservationSlot
 from tests.mysql import BusinessMySQLTestCase
+from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
 from workflows.accounts import disable_account, restore_account
 
 
@@ -674,3 +677,140 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
                 target_id=self.admin.pk,
             ).exists()
         )
+
+    def scope(self, name):
+        lab = Lab.objects.create(name=name, created_by=self.member)
+        membership = LabMembership.objects.create(lab=lab, user=self.member)
+        category = EquipmentCategory.objects.create(lab=lab, name=f"{name}-cat")
+        equipment = Equipment.objects.create(
+            lab=lab, category=category, name=f"{name}-eq", asset_code=f"{name}-{uuid4().hex[:8]}",
+        )
+        return lab, membership, equipment
+
+    def booking(self, lab, membership, equipment, *, status="PENDING", start_at=None):
+        start = start_at or (timezone.now() + timedelta(hours=2))
+        end = start + timedelta(hours=1)
+        row = Reservation.objects.create(
+            membership=membership, equipment=equipment, start_at=start, end_at=end,
+            effective_end_at=end, status=status,
+            approval_method="AUTO" if status != "PENDING" else "MANUAL",
+            lab_name_snapshot=lab.name, equipment_name_snapshot=equipment.name,
+        )
+        ReservationSlot.objects.create(reservation=row, equipment=equipment, slot_start=start)
+        return row
+
+    def test_cross_lab_disable_cancels_target_bookings_only_and_restore_keeps_history(self):
+        lab1, member1, equip1 = self.scope("B01 lab 1")
+        lab2, member2, equip2 = self.scope("B01 lab 2")
+        first = self.booking(lab1, member1, equip1)
+        same_membership = self.booking(lab1, member1, equip1, start_at=timezone.now() + timedelta(hours=4))
+        second = self.booking(lab2, member2, equip2)
+        other_user = self.user("b01-other-member")
+        LabMembership.objects.create(lab=lab1, user=other_user)
+        other_membership = LabMembership.objects.get(lab=lab1, user=other_user)
+        other = self.booking(lab1, other_membership, equip1, start_at=timezone.now() + timedelta(hours=6))
+        old_key = self.login(self.member)
+
+        disable_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk)
+
+        for row, membership in ((first, member1), (same_membership, member1), (second, member2)):
+            row.refresh_from_db()
+            self.assertEqual((row.status, row.cancel_reason, row.cancelled_by_id),
+                             (Reservation.Status.CANCELLED, "ACCOUNT_DISABLED", self.admin.pk))
+            self.assertIsNotNone(row.cancelled_at)
+            self.assertTrue(AuditLog.objects.filter(
+                action=Action.RESERVATION_CANCELLED, result=Result.SUCCESS,
+                target_type="RESERVATION", target_id=row.pk, reason_code="ACCOUNT_DISABLED",
+                actor_id=self.admin.pk, actor_role="PLATFORM_ADMIN", scope="LAB",
+                lab_id=membership.lab_id,
+                before_data={"status": "PENDING"}, after_data={"status": "CANCELLED"},
+            ).exists())
+            self.assertTrue(Notification.objects.filter(
+                event_type="RESERVATION_CANCELLED", recipient_id=self.member.pk,
+                lab_id=membership.lab_id, target_type="RESERVATION", target_id=row.pk,
+                event_key=f"reservation:{row.pk}:1:cancelled",
+            ).exists())
+        other.refresh_from_db()
+        self.assertEqual(other.status, Reservation.Status.PENDING)
+
+        restore_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk)
+        for row in (first, same_membership, second):
+            row.refresh_from_db()
+            self.assertEqual(row.status, Reservation.Status.CANCELLED)
+        with self.assertRaises(AuthRequired):
+            require_authenticated(self.context(self.member, old_key))
+
+    def test_due_booking_expires_before_rejected_disable_savepoint(self):
+        lab, membership, equipment = self.scope("B01 expiry lab")
+        due = self.booking(
+            lab, membership, equipment, start_at=timezone.now() - timedelta(minutes=5),
+        )
+        self.member.is_active = False
+        self.member.save(update_fields=["is_active"])
+
+        with self.assertRaises(StateConflict):
+            disable_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk)
+
+        due.refresh_from_db()
+        self.assertEqual(due.status, Reservation.Status.EXPIRED)
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.RESERVATION_EXPIRED, result=Result.SUCCESS,
+            target_type="RESERVATION", target_id=due.pk, actor_id=None, actor_role="SYSTEM",
+            scope="LAB", lab_id=lab.pk, before_data={"status": "PENDING"},
+            after_data={"status": "EXPIRED"},
+        ).exists())
+        self.assertTrue(Notification.objects.filter(
+            event_type="RESERVATION_EXPIRED", recipient_id=self.member.pk,
+            target_type="RESERVATION", target_id=due.pk,
+            event_key=f"reservation:{due.pk}:1:expired",
+        ).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.DENIED,
+            target_type="USER", target_id=self.member.pk, reason_code="STATE_CONFLICT",
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.SUCCESS,
+            target_type="USER", target_id=self.member.pk,
+        ).exists())
+
+    def test_reservation_notice_failure_rolls_back_cross_lab_disable(self):
+        lab1, member1, equip1 = self.scope("B01 rollback lab 1")
+        lab2, member2, equip2 = self.scope("B01 rollback lab 2")
+        first = self.booking(lab1, member1, equip1)
+        second = self.booking(lab2, member2, equip2)
+        before_version = User.objects.get(pk=self.member.pk).session_version
+        original = notice_services.create_notification
+
+        def fail_second_cancel(*args, **kwargs):
+            if kwargs.get("event_type") == "RESERVATION_CANCELLED" and kwargs.get("target_id") == second.pk:
+                raise notice_services.NotificationContractError("forced late cancel notice failure")
+            return original(*args, **kwargs)
+
+        with patch("workflows.accounts.notice.create_notification", side_effect=fail_second_cancel):
+            with self.assertRaises(notice_services.NotificationContractError):
+                disable_account(
+                    request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk,
+                )
+
+        self.member.refresh_from_db()
+        self.assertTrue(self.member.is_active)
+        self.assertEqual(self.member.session_version, before_version)
+        for row in (first, second):
+            row.refresh_from_db()
+            self.assertEqual(row.status, Reservation.Status.PENDING)
+            self.assertIsNone(row.cancelled_by_id)
+            self.assertEqual(row.cancel_reason, "")
+        self.assertFalse(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.SUCCESS,
+            target_type="USER", target_id=self.member.pk,
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action=Action.RESERVATION_CANCELLED, target_id__in=[first.pk, second.pk],
+        ).exists())
+        self.assertFalse(Notification.objects.filter(
+            event_type="RESERVATION_CANCELLED", recipient_id=self.member.pk,
+        ).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.FAILED,
+            target_type="USER", target_id=self.member.pk, reason_code="SERVICE_UNAVAILABLE",
+        ).exists())
