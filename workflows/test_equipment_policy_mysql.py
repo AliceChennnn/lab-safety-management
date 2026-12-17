@@ -303,8 +303,44 @@ class EquipmentPolicyWorkflowTests(BusinessMySQLTestCase):
         equipment.refresh_from_db()
         booking.refresh_from_db()
         self.assertEqual(booking.status, "CANCELLED")
+        self.assertEqual(booking.cancel_reason, "EQUIPMENT_ARCHIVED")
+        self.assertEqual(booking.cancelled_by_id, self.actor.pk)
         self.assertEqual((equipment.status, equipment.booking_open), ("ARCHIVED", False))
         log = AuditLog.objects.get(request_id=self.req_ctx.request_id, action="EQUIPMENT_ARCHIVED")
         self.assertEqual((log.action, log.target_type, log.target_id, log.before_data, log.after_data),
                          ("EQUIPMENT_ARCHIVED", "EQUIPMENT", equipment.pk,
                           {"status": "AVAILABLE"}, {"status": "ARCHIVED", "booking_open": False}))
+        cancel_log = AuditLog.objects.get(
+            request_id=self.req_ctx.request_id, action="RESERVATION_CANCELLED",
+        )
+        self.assertEqual(
+            (cancel_log.actor_id, cancel_log.actor_role, cancel_log.scope, cancel_log.lab_id,
+             cancel_log.target_type, cancel_log.target_id, cancel_log.reason_code,
+             cancel_log.before_data, cancel_log.after_data),
+            (self.actor.pk, "LEADER", "LAB", self.lab.pk, "RESERVATION", booking.pk,
+             "EQUIPMENT_ARCHIVED", {"status": "APPROVED"}, {"status": "CANCELLED"}),
+        )
+
+    def test_archive_required_notification_failure_rolls_back_archive_and_cancellation(self):
+        equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E2", asset_code="A2")
+        now = timezone.now()
+        booking = Reservation.objects.create(
+            membership=self.membership, equipment=equipment,
+            start_at=now + timedelta(hours=1), end_at=now + timedelta(hours=2),
+            effective_end_at=now + timedelta(hours=2), status="APPROVED",
+            approval_method="AUTO", lab_name_snapshot="PolicyLab", equipment_name_snapshot="E2",
+        )
+        with patch.object(workflow, "_notify", side_effect=RuntimeError("injected notice failure")):
+            with self.assertRaises(RuntimeError):
+                workflow.archive_equipment(
+                    request_ctx=self.req_ctx, lab_id=self.lab.pk, equipment_id=equipment.pk,
+                )
+        equipment.refresh_from_db()
+        booking.refresh_from_db()
+        self.assertEqual((equipment.status, equipment.booking_open), ("AVAILABLE", True))
+        self.assertEqual(booking.status, "APPROVED")
+        self.assertEqual(booking.cancel_reason, "")
+        self.assertFalse(AuditLog.objects.filter(
+            request_id=self.req_ctx.request_id,
+            action__in=("EQUIPMENT_ARCHIVED", "RESERVATION_CANCELLED"),
+        ).exists())

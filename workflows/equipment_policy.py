@@ -393,14 +393,14 @@ def archive_equipment(*, request_ctx, lab_id, equipment_id):
             if ids:
                 for offset in range(0, len(ids), 100):
                     chunk = ids[offset:offset + 100]
-                    cancelled = cancel_unstarted_reservations(reservation_ids=chunk, reason_code="POLICY_CHANGED", ctx=ctx)
+                    cancelled = cancel_unstarted_reservations(reservation_ids=chunk, reason_code="EQUIPMENT_ARCHIVED", ctx=ctx)
                     if cancelled != chunk:
                         raise ServiceUnavailable()
                 owners = dict(LabMembership.objects.filter(pk__in={row["membership_id"] for row in rows})
                               .values_list("pk", "user_id"))
                 for row in rows:
                     _success(ctx, Action.RESERVATION_CANCELLED, "RESERVATION", row["id"],
-                             {"status": Reservation.Status.CANCELLED}, {"status": row["status"]}, reason="POLICY_CHANGED")
+                             {"status": Reservation.Status.CANCELLED}, {"status": row["status"]}, reason="EQUIPMENT_ARCHIVED")
                     _notify(ctx, owners[row["membership_id"]], "RESERVATION_CANCELLED",
                             f"reservation:{row['id']}:1:cancelled", "RESERVATION", row["id"])
             return equipment

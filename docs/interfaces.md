@@ -736,6 +736,8 @@ PR #53 整改：设备状态实际变化要求对应本次确认/关闭操作者
 - `reopen_equipment_booking(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `RESOLVED` 或 `DISMISSED`、存在真实关闭字段且为该设备最新故障，无任何未解决故障报告或开放标记；设备必须 `AVAILABLE` 且未归档，无 `ActiveUsage`；仅将 `booking_open` 从 `False` 改为 `True`。C workflow 仅在返回实际变化 ID 时创建恢复记录及合并/分步公告；本入口不恢复旧预约或已终止授权。
 - `archive_scrapped_equipment(*, ctx: OperationContext, equipment_id: int, fault_id: int) -> int | None`：要求故障已 `SCRAPPED` 且 `closed_by=ctx.actor_id`、`closed_at` 非空，无其他开放故障或开放标记，无 `ActiveUsage`；仅 `FAULTED → ARCHIVED`，保持 `booking_open=False`。归档后不可恢复、开放或通过普通设备编辑绕过。
 
+普通设备归档：`archive_equipment` 保持独立自然到期优先（在用户业务保存点前物化）、实际占用门禁、完整分页及归档/预约取消同一业务保存点原子完成。预约取消使用独立正式原因 `EQUIPMENT_ARCHIVED`，不再暂用 `POLICY_CHANGED`；操作者为真实当地 `LEADER / LAB`，审计动作 `RESERVATION_CANCELLED`，目标为实际取消预约，快照 `PENDING/APPROVED → CANCELLED`。通知事件 `RESERVATION_CANCELLED`、稳定键 `reservation:{id}:1:cancelled`、接收人为原预约人。正常策略生效导致的预约取消继续使用 `POLICY_CHANGED`，不做全局替换。正式 RES 原因白名单（C）、AUDIT 白名单（#65）及 NOTICE 绑定（A）尚未进入共同基线前，本调用适配不视为正式联验完成。
+
 职责与锁序：C 负责 FAULT workflow、故障状态及恢复记录、逐事件通知/公告编排；A 负责通知与系统公告；B 负责上述 EQUIP 受限服务及最终确认的 AUDIT 白名单。共同事务内按公共全局锁 → 用户/成员重验 → 实验室/设备/故障及开放标记核验 → 实际占用只读门禁执行；这些入口不追加 User 锁、不提交事务，业务失败随调用方保存点回滚。**AUDIT 待 A/C 确认（本批未注册 Action）**：建议确认 `FAULT_CONFIRMED`、`FAULT_DISMISSED`、`FAULT_RESOLVED`、`FAULT_SCRAPPED`（`LAB/LEADER`、目标 `FAULT_REPORT`、实际故障 ID、`SUCCESS`、空原因码、before/after 仅状态字段且排除备注/自由文本）由 FAULT workflow 写入；设备状态或预约开放是否需要另写 `EQUIPMENT_STATUS_CHANGED`/`EQUIPMENT_BOOKING_REOPENED`（`target_type=EQUIPMENT`、实际设备 ID、仅变更字段快照）待确认，未确认前不冻结、不注册，不阻塞上述受限服务交付。故障解散关闭按 A01 已确认的 `FAULT_CLOSED` 契约执行。
 
 ## 8 audit（B）
