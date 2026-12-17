@@ -1,0 +1,11 @@
+{% extends "workspace.html" %}
+{% block title %}开始使用登记{% endblock %}
+{% block content %}
+<h1>开始使用登记</h1>
+<p>{{ reservation.equipment_name_snapshot }} · {{ reservation.start_at|date:"Y-m-d H:i" }} 至 {{ reservation.end_at|date:"H:i" }}</p>
+<p>请先确认设备状态。发现故障时停止操作并报告。</p>
+<form method="post" class="card">
+    {% csrf_token %}{% include "components/form_fields.html" %}<button class="button" type="submit">提交登记</button>
+</form>
+<p><a href="{% url 'reservation:my_detail' lab.id reservation.id %}">返回预约</a></p>
+{% endblock %}

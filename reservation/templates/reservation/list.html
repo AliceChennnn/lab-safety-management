@@ -1,0 +1,25 @@
+{% extends "workspace.html" %}
+{% block title %}{% if history %}本人预约历史{% elif manage %}当地预约管理{% else %}我的预约{% endif %}{% endblock %}
+{% block content %}
+<h1>{% if history %}本人预约历史{% elif manage %}当地预约管理{% else %}我的预约{% endif %}</h1>
+{% if lab %}
+<p><a href="{% url 'org:lab_home' lab.id %}">{{ lab.name }}</a> · <a href="{% url 'equipment:equipment_list' lab.id %}">选择预约设备</a></p>
+{% endif %}
+{% for item in page_obj %}
+<article class="card">
+    {% if history %}
+        <h2>{{ item.equipment_name_snapshot }}</h2><p>{{ item.lab_name_snapshot }}</p>
+    {% elif manage %}
+        <h2><a href="{% url 'reservation:manage_detail' lab.id item.id %}">{{ item.equipment_name_snapshot }}</a></h2>
+        <p>{{ item.membership.user.username }}</p>
+    {% else %}
+        <h2><a href="{% url 'reservation:my_detail' lab.id item.id %}">{{ item.equipment_name_snapshot }}</a></h2>
+    {% endif %}
+    <p>{{ item.start_at|date:"Y-m-d H:i" }} 至 {{ item.end_at|date:"Y-m-d H:i" }} · {% include "reservation/status.html" %}</p>
+</article>
+{% empty %}
+<p>暂无预约。</p>
+{% endfor %}
+{% include "components/pagination.html" %}
+{% if not history %}<p><a href="{% url 'reservation:my_history' %}">查看本人预约历史</a></p>{% endif %}
+{% endblock %}
