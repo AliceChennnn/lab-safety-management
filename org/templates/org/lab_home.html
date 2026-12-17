@@ -2,6 +2,7 @@
 {% block title %}{{ lab.name }} · 实验室首页{% endblock %}
 {% block content %}
     <h1>{{ lab.name }}</h1>
+    <p><a class="button" href="{% url 'org:members' lab.id %}">成员关系</a></p>
     <p>我的角色 {% include "org/role.html" %}</p>
     {% if review_lab %}
         <p><a class="button" href="{% url 'org:join_review_list' lab.id %}">加入审批{% include "components/pending_badge.html" %}</a></p>
