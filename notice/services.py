@@ -352,13 +352,16 @@ _LEADER_CHANGES = {
     "LAB_LEADER_APPOINTED": ("MEMBER", "LEADER", "appointed"),
     "LAB_LEADER_REMOVED": ("LEADER", "MEMBER", "removed"),
 }
-_GOVERNANCE = frozenset(_LEADER_CHANGES) | {"LAB_DISSOLVED"}
+_GOVERNANCE = frozenset(_LEADER_CHANGES) | {"LAB_DISSOLVED", "LAB_JOIN_INVALIDATED"}
 
 
 def _governance_key(kind, key, ctx, target):
     if ctx.actor_role is not ActorRole.PLATFORM_ADMIN or ctx.event_key != key:
         raise NotificationContractError("Invalid governance context.")
-    if kind == "LAB_DISSOLVED":
+    if kind == "LAB_JOIN_INVALIDATED":
+        if key != f"lab_join_request:{target}:2:invalidated":
+            raise NotificationContractError("Invalid join invalidation key.")
+    elif kind == "LAB_DISSOLVED":
         if target != ctx.lab_id or key != f"lab:{target}:1:dissolved":
             raise NotificationContractError("Invalid dissolution key.")
     else:
@@ -402,6 +405,14 @@ def _validate_governance(ids, fields, ctx):
     if kind == "LAB_DISSOLVED":
         before, after = {"status": "ACTIVE"}, {"status": "ARCHIVED"}
         members = _dissolved_members(ctx)
+    elif kind == "LAB_JOIN_INVALIDATED":
+        before = {"status": "PENDING"}
+        after = {"status": "INVALIDATED", "invalidated_reason": "LAB_DISSOLVED"}
+        members = LabJoinRequest.objects.filter(
+            pk=target, lab_id=ctx.lab_id, status="INVALIDATED", lab__status="ARCHIVED",
+            lab__archived_at=ctx.now, applicant__account_type=User.AccountType.BUSINESS,
+            created_membership__isnull=True, reviewed_by__isnull=True,
+        ).annotate(user_id=F("applicant_id"))
     else:
         old, new, _ = _LEADER_CHANGES[kind]
         before, after = {"role": old}, {"role": new}
@@ -569,7 +580,7 @@ def create_notifications(
             raise NotificationContractError("Account recipient or context key mismatch.")
         if event_type in _GOVERNANCE:
             _governance_key(event_type, event_key, ctx, target_id)
-            if not ids or (event_type in _LEADER_CHANGES and len(ids) != 1):
+            if not ids or (event_type != "LAB_DISSOLVED" and len(ids) != 1):
                 raise NotificationContractError("Invalid governance recipient count.")
         elif not ids:
             return []

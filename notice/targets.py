@@ -74,7 +74,7 @@ def resolve_notification_target(*, account, notification_id):
         if event in ("LAB_CREATION_APPROVED", "LAB_CREATION_REJECTED"):
             selectors.get_my_creation_request(user_id=account.pk, request_id=target)
             return reverse("org:my_creation_request_detail", args=[target])
-        if event in ("LAB_JOIN_APPROVED", "LAB_JOIN_REJECTED"):
+        if event in ("LAB_JOIN_APPROVED", "LAB_JOIN_REJECTED", "LAB_JOIN_INVALIDATED"):
             selectors.get_my_join_request(user_id=account.pk, request_id=target)
             return reverse("org:my_join_request_detail", args=[target])
         if lab_id and event in (
