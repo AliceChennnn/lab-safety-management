@@ -525,16 +525,58 @@ def _validate_lab_join_invalidated_payload(before_data, after_data):
         raise ValueError("Invalid lab join invalidation snapshot.")
 
 
+def _validate_policy_change_snapshot(before, after):
+    if type(before) is not dict or type(after) is not dict:
+        raise ValueError("Invalid policy change snapshot.")
+    changed = set(before) - {"policy_version", "training_version"}
+    if len(changed) != 1:
+        raise ValueError("Invalid policy change snapshot.")
+    field = next(iter(changed))
+    if field not in ("approval_mode", "requires_qualification", "training_requirement", "category_id", "model"):
+        raise ValueError("Invalid policy change snapshot.")
+    before_fields = {"policy_version", field}
+    if field == "training_requirement":
+        before_fields.add("training_version")
+    after_fields = before_fields | {"approval_method"}
+    if set(before) != before_fields or set(after) != after_fields:
+        raise ValueError("Invalid policy change snapshot.")
+    if (not _valid_id(before["policy_version"]) or not _valid_id(after["policy_version"])
+            or after["policy_version"] <= before["policy_version"]):
+        raise ValueError("Invalid policy version snapshot.")
+    if field == "training_requirement":
+        if (not _valid_id(before["training_version"]) or not _valid_id(after["training_version"])
+                or after["training_version"] <= before["training_version"]):
+            raise ValueError("Invalid training version snapshot.")
+    if after["approval_method"] not in ("SOLE_LEADER", "MANUAL"):
+        raise ValueError("Invalid policy approval method.")
+    old, new = before[field], after[field]
+    if field == "approval_mode":
+        if old not in ("AUTO", "MANUAL") or new not in ("AUTO", "MANUAL"):
+            raise ValueError("Invalid policy approval mode snapshot.")
+    elif field == "requires_qualification":
+        if type(old) is not bool or type(new) is not bool:
+            raise ValueError("Invalid qualification policy snapshot.")
+    elif field == "category_id":
+        if not _valid_id(old) or not _valid_id(new):
+            raise ValueError("Invalid equipment category snapshot.")
+    elif field == "model":
+        if type(old) is not str or type(new) is not str or len(old) > 100 or len(new) > 100:
+            raise ValueError("Invalid equipment model snapshot.")
+    elif field == "training_requirement":
+        if (type(old) is not str or type(new) is not str or len(old) > 2000 or len(new) > 2000
+                or not new.strip()):
+            raise ValueError("Invalid training requirement snapshot.")
+    if old == new:
+        raise ValueError("Policy change snapshot must record an actual change.")
+
+
 def _validate_equipment_payload(action, before, after):
     if action is Action.EQUIPMENT_ARCHIVED:
         if (before != {"status": "AVAILABLE"} or after != {"status": "ARCHIVED", "booking_open": False}):
             raise ValueError("Invalid ordinary equipment archive snapshot.")
         return
     if action is Action.EQUIPMENT_POLICY_CHANGED:
-        if (type(before) is not dict or type(after) is not dict or before.keys() != {"policy_version"}
-                or not _valid_id(before.get("policy_version")) or after.keys() != {"policy_version"}
-                or not _valid_id(after.get("policy_version")) or after["policy_version"] <= before["policy_version"]):
-            raise ValueError("Invalid direct policy change snapshot.")
+        _validate_policy_change_snapshot(before, after)
         return
     if action is Action.EQUIPMENT_BOOKING_CLOSED:
         if (type(before) is not dict or set(before) != {"booking_open"} or before["booking_open"] is not True

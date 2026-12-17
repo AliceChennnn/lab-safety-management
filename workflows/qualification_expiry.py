@@ -1,15 +1,16 @@
 """Natural qualification expiry and the consequences for its current dependencies."""
 from dataclasses import replace
+from datetime import datetime
 
 from django.db.models import Q
 from django.utils import timezone
 
 from audit import services as audit
 from audit.models import AuditLog, Result
-from common.context import system_context
+from common.context import OperationContext, system_context
 from common.enums import ActorRole, Scope
-from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
-from common.transactions import business_transaction, lock_users
+from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
+from common.transactions import business_savepoint, business_transaction, lock_users
 from equipment.models import Equipment, EquipmentCategory
 from notice import services as notice
 from notice.models import Notification
@@ -144,13 +145,77 @@ def _finish_dependents(ctx, bookings, expired, leaders):
         )
 
 
-def process_due_qualifications(*, lab_id: int, qualification_ids) -> list[int]:
-    """Materialize an explicit SYSTEM batch only with its required auditable consequences."""
-    _validate_id(lab_id)
+def _materialize_locked(ctx, *, initial, grants, leaders, bookings):
+    """Apply one locked batch of due grants and write its SYSTEM audit/notifications."""
+    actual = expire_qualifications(ctx=ctx, qualification_ids=[grant.pk for grant in grants])
+    expired_rows = Qualification.objects.filter(pk__in=actual, status=Qualification.Status.EXPIRED,
+                                               membership__lab_id=ctx.lab_id, category__lab_id=ctx.lab_id)
+    confirmed = {row.pk: row for row in expired_rows.select_related("membership")}
+    if set(confirmed) != set(actual):
+        raise ServiceUnavailable()
+    expired = {}
+    for pk in actual:
+        grant = confirmed[pk]
+        if (grant.active_marker is not None or grant.invalidated_reason != "EXPIRED"
+                or grant.expires_at is None or grant.invalidated_at != grant.expires_at or grant.expires_at > ctx.now):
+            raise ServiceUnavailable()
+        expired[grant.membership_id, grant.category_id] = grant
+        _record(
+            ctx, action=audit.Action.QUALIFICATION_EXPIRED, target_type="QUALIFICATION", pk=grant.pk,
+            owner=grant.membership.user_id, key=f"qualification:{pk}:2:expired",
+            before=Qualification.Status.ACTIVE, after=Qualification.Status.EXPIRED,
+        )
+    _finish_dependents(ctx, bookings, expired, leaders)
+    return actual
+
+
+def _validate_batch(qualification_ids):
     if (not isinstance(qualification_ids, (list, tuple, set, frozenset))
             or len(qualification_ids) > MAX_QUALIFICATION_EXPIRY_BATCH):
         raise InvalidInput()
-    ids = {_validate_id(pk) for pk in qualification_ids}
+    return {_validate_id(pk) for pk in qualification_ids}
+
+
+def expire_qualifications_with_events(*, ctx: OperationContext, qualification_ids) -> list[int]:
+    """Materialize due qualifications in an already locked SYSTEM/LAB caller transaction."""
+    if not isinstance(ctx, OperationContext):
+        raise InvalidInput()
+    if ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.SYSTEM:
+        raise AccessDenied()
+    lab_id = _validate_id(ctx.lab_id)
+    ids = _validate_batch(qualification_ids)
+    if not ids:
+        return []
+    with business_savepoint():
+        rows = Qualification.objects.filter(
+            membership__lab_id=lab_id, category__lab_id=lab_id,
+            status=Qualification.Status.ACTIVE, expires_at__isnull=False,
+        )
+        fields = ("pk", "membership_id", "category_id", "membership__user_id")
+        initial = list(rows.filter(pk__in=ids).order_by("pk").values_list(*fields))
+        if not initial:
+            return []
+        leaders = get_effective_leader_user_ids(lab_id)
+        _lock(Lab.objects.filter(pk=lab_id))
+        _lock(LabMembership.objects.filter(pk__in={member for _, member, _, _ in initial}, lab_id=lab_id))
+        _lock(EquipmentCategory.objects.filter(pk__in={category for _, _, category, _ in initial}, lab_id=lab_id))
+        scoped = rows.filter(pk__in=[pk for pk, _, _, _ in initial]).order_by("pk")
+        _lock(scoped)
+        grants = list(scoped.select_related("membership"))
+        if [(grant.pk, grant.membership_id, grant.category_id, grant.membership.user_id) for grant in grants] != initial:
+            raise ServiceUnavailable()
+        bookings = _lock_dependencies(lab_id, grants)
+        if get_effective_leader_user_ids(lab_id) != leaders:
+            raise ServiceUnavailable()
+        return _materialize_locked(ctx, initial=initial, grants=grants, leaders=leaders, bookings=bookings)
+
+
+def process_due_qualifications(*, lab_id: int, qualification_ids, now=None) -> list[int]:
+    """Materialize an explicit SYSTEM batch only with its required auditable consequences."""
+    _validate_id(lab_id)
+    if now is not None and (not isinstance(now, datetime) or not timezone.is_aware(now)):
+        raise InvalidInput()
+    ids = _validate_batch(qualification_ids)
     if not ids:
         return []
 
@@ -175,26 +240,8 @@ def process_due_qualifications(*, lab_id: int, qualification_ids) -> list[int]:
         if [(grant.pk, grant.membership_id, grant.category_id, grant.membership.user_id) for grant in grants] != initial:
             raise ServiceUnavailable()
         bookings = _lock_dependencies(lab_id, grants)
-        ctx = system_context(now=timezone.now(), scope=Scope.LAB, lab_id=lab_id, event_key="qualification_due")
+        ctx = system_context(now=timezone.now() if now is None else now, scope=Scope.LAB, lab_id=lab_id,
+                             event_key="qualification_due")
         if get_effective_leader_user_ids(lab_id) != leaders:
             raise ServiceUnavailable()
-        actual = expire_qualifications(ctx=ctx, qualification_ids=[grant.pk for grant in grants])
-        expired_rows = Qualification.objects.filter(pk__in=actual, status=Qualification.Status.EXPIRED,
-                                                   membership__lab_id=lab_id, category__lab_id=lab_id)
-        confirmed = {row.pk: row for row in expired_rows.select_related("membership")}
-        if set(confirmed) != set(actual):
-            raise ServiceUnavailable()
-        expired = {}
-        for pk in actual:
-            grant = confirmed[pk]
-            if (grant.active_marker is not None or grant.invalidated_reason != "EXPIRED"
-                    or grant.expires_at is None or grant.invalidated_at != grant.expires_at or grant.expires_at > ctx.now):
-                raise ServiceUnavailable()
-            expired[grant.membership_id, grant.category_id] = grant
-            _record(
-                ctx, action=audit.Action.QUALIFICATION_EXPIRED, target_type="QUALIFICATION", pk=grant.pk,
-                owner=grant.membership.user_id, key=f"qualification:{pk}:2:expired",
-                before=Qualification.Status.ACTIVE, after=Qualification.Status.EXPIRED,
-            )
-        _finish_dependents(ctx, bookings, expired, leaders)
-        return actual
+        return _materialize_locked(ctx, initial=initial, grants=grants, leaders=leaders, bookings=bookings)

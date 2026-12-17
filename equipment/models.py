@@ -25,6 +25,9 @@ class EquipmentCategory(models.Model):
     )
     policy_version = models.PositiveBigIntegerField(default=1)
     training_version = models.PositiveBigIntegerField(default=1)
+    last_policy_change_reason = models.TextField(
+        max_length=500, blank=True, default="", validators=[MaxLengthValidator(500)],
+    )
 
     class Meta:
         constraints = [
@@ -54,6 +57,9 @@ class Equipment(models.Model):
     )
     booking_open = models.BooleanField(default=True)
     policy_version = models.PositiveBigIntegerField(default=1)
+    last_policy_change_reason = models.TextField(
+        max_length=500, blank=True, default="", validators=[MaxLengthValidator(500)],
+    )
 
     class Meta:
         constraints = [

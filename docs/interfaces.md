@@ -656,6 +656,13 @@ C02 先锁定并重验操作者、故障、设备、标记及占用，在同事�
 
 工作流负责准确筛选受影响对象、核对接收人全集，无其他负责人时不调用负责人批次。本批要求发出的通知不得传空接收人。已有 M2、请假和治理事件沿用原契约。主线 e1daa50 已含 #57、#59、#61、#62、#65 的正式接口，覆盖 QUALIFICATION_LOST、EQUIPMENT_ARCHIVED 及误报接收集合。
 
+B02 策略变更与普通归档整改（PR #68，2026-12-17）：
+
+- `workflows.equipment_policy` 在最终外层公共事务内完成全部 User、Session、Lab、成员/负责人及实际业务对象锁定后采样统一 `now`，重验 Session、当地负责人、实际目标与作用范围，再在用户业务保存点之前按该 `now` 完整分页物化相关自然到期资格和预约（使用既有 SYSTEM/LAB 自然到期接口、审计及通知）。用户业务拒绝时独立自然到期按外层事务实际提交结果保留；自然到期不误记为 `POLICY_CHANGED` 或 `EQUIPMENT_ARCHIVED` 取消。
+- 策略变更理由非空且最多 500 字，按正式规则去除首尾空白；唯一负责人直接生效路径不再跳过理由校验，合法理由持久化至实际 `EquipmentCategory` / `Equipment` 的 `last_policy_change_reason`（迁移 `equipment/migrations/0004_policy_change_reason.py`），多负责人批准生效时同样将申请理由持久化至目标记录；审批申请继续在 `EquipmentPolicyRequest.reason` 保存原申请理由。理由不写入受限审计快照。
+- `EQUIPMENT_POLICY_CHANGED` 审计按变更类型采用严格最小字段白名单：类别审核方式、资格要求、培训要求分别记录 `policy_version` 与该安全属性的前后值；培训变更另记录 `training_version` 前后值；设备类别或型号变更记录 `policy_version` 与 `category_id` / `model` 的前后值；后值记录 `approval_method`（唯一负责人 `SOLE_LEADER`，多负责人交叉审批 `MANUAL`）。拒绝任意额外字段、自由文本、错误类型、错误目标或未授权角色。
+- 成功审计仍由实际 workflow 在业务保存点内写入。委托后重要业务拒绝按 PLATFORM 与已核实身份独立写入 `DENIED`；确认回滚按 `FAILED`（`SERVICE_UNAVAILABLE` / `TRANSACTION_MANAGEMENT_ERROR`）独立写入；`UNKNOWN`、已提交结果及提交后异常不补写失败。独立审计失败不覆盖或改变已经确定的真实业务结果与原始异常。
+
 #### M3.A03 资格被动变化通知（2026-12-17，待正式主线复验）
 
 - 沿用 `create_notification(s)`、LAB、`data={}` 与固定文案，不生成详情跳转。四类事件按账号去重后必须恰有一名接收人。首次写入时原成员关系与类别均须属于通知实验室，允许原当事人已失权或禁用。历史重放按下节处理。

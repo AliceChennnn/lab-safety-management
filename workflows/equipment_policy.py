@@ -1,6 +1,8 @@
 """B02 foreground equipment policy and ordinary archive workflows."""
+from contextlib import suppress
 from dataclasses import replace
 
+from django.db.transaction import TransactionManagementError
 from django.utils import timezone
 
 from accounts.models import User
@@ -9,10 +11,13 @@ from accounts.services import refresh_locked_session
 from audit import services as audit
 from audit.models import Result
 from audit.services import Action
-from common.context import OperationContext, RequestContext
+from common.context import DeniedAuditContext, OperationContext, RequestContext, system_context
 from common.enums import ActorRole, Scope
-from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
-from common.transactions import business_savepoint, business_transaction, lock_users
+from common.exceptions import (
+    AccessDenied, AuthRequired, CommitOutcomeUnknown, ExpectedBusinessError, InvalidInput,
+    PostCommitError, ResourceNotFound, ServiceUnavailable, StateConflict,
+)
+from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
 from equipment import policy, services
 from equipment.models import Equipment, EquipmentCategory, EquipmentPolicyRequest
 from notice import services as notice
@@ -21,15 +26,15 @@ from org.permissions import require_lab_leader
 from org.selectors import get_effective_leader_user_ids
 from qualification.models import Qualification, QualificationRequest
 from qualification.selectors import is_qualification_requirement_satisfied
-from reservation.models import Reservation
+from reservation.models import Reservation, ReservationSlot
 from reservation.selectors import list_unstarted_reservation_details
 from reservation.services import cancel_unstarted_reservations
 from reservation.validation import START_GRACE_PERIOD
 from usage.models import ActiveUsage, UsageRecord
 from usage.selectors import list_actual_usage_details
 
-from .qualification_expiry import process_due_qualifications
-from .reservation_expiry import process_due_reservations
+from .qualification_expiry import expire_qualifications_with_events
+from .reservation_expiry import expire_reservations_with_events
 from .usage_overdue import mark_usage_anomalies_with_events
 
 
@@ -82,9 +87,8 @@ def _scope_for(kind, target_id):
     return {"equipment_id": target_id}
 
 
-def _pre_expire(lab_id, kind, target_id):
-    """Run after authorization/object binding, outside the user's rejectable savepoint."""
-    now = timezone.now()
+def _pre_expire(lab_id, kind, target_id, *, now):
+    """Materialize due facts inside the final locked transaction before the user savepoint."""
     scope = _scope_for(kind, target_id)
     if kind in policy._CATEGORY_KINDS:
         after = 0
@@ -96,7 +100,11 @@ def _pre_expire(lab_id, kind, target_id):
             ).order_by("pk").values_list("pk", flat=True)[:100])
             if not due:
                 break
-            process_due_qualifications(lab_id=lab_id, qualification_ids=due)
+            ctx = system_context(
+                now=now, scope=Scope.LAB, lab_id=lab_id,
+                event_key="equipment_policy:qualification_expiry",
+            )
+            expire_qualifications_with_events(ctx=ctx, qualification_ids=due)
             after = due[-1]
             if len(due) < 100:
                 break
@@ -108,7 +116,16 @@ def _pre_expire(lab_id, kind, target_id):
         or (row["status"] == Reservation.Status.APPROVED and row["start_at"] + START_GRACE_PERIOD <= now)
     ]
     for offset in range(0, len(due_ids), 100):
-        process_due_reservations(lab_id=lab_id, reservation_ids=due_ids[offset:offset + 100])
+        batch = due_ids[offset:offset + 100]
+        list(Reservation.objects.select_for_update(of=("self",)).filter(pk__in=batch).order_by("pk")
+             .values_list("pk", flat=True))
+        list(ReservationSlot.objects.select_for_update(of=("self",)).filter(reservation_id__in=batch)
+             .order_by("pk").values_list("pk", flat=True))
+        ctx = system_context(
+            now=now, scope=Scope.LAB, lab_id=lab_id,
+            event_key="equipment_policy:reservation_expiry",
+        )
+        expire_reservations_with_events(ctx=ctx, reservation_ids=batch)
 
 
 def _lock_scope(request_ctx, lab_id, *, request_id=None, kind=None, target_id=None):
@@ -151,34 +168,57 @@ def _lock_scope(request_ctx, lab_id, *, request_id=None, kind=None, target_id=No
     return request_row, target
 
 
-def _authorize_scope(request_ctx, lab_id, *, request_id=None, kind=None, target_id=None):
-    """Establish transaction/locks, revalidate session+leader+object, then expose trusted scope."""
-    with business_transaction(request_id=request_ctx.request_id):
-        request_row, target = _lock_scope(
-            request_ctx, lab_id, request_id=request_id, kind=kind, target_id=target_id,
-        )
-        now = timezone.now()
-        user = revalidate_session(request_ctx, now=now)
-        if user.account_type != User.AccountType.BUSINESS:
-            raise AccessDenied()
-        require_lab_leader(user.pk, lab_id)
-        if request_id is not None:
-            if request_row is None or request_row.lab_id != lab_id:
-                raise ResourceNotFound()
-            if request_row.status != EquipmentPolicyRequest.Status.PENDING:
-                raise StateConflict()
-            kind = EquipmentPolicyRequest.Kind(request_row.request_type)
-            if kind not in policy._ALL_KINDS or target is None:
-                raise InvalidInput()
-            return lab_id, kind, target.pk, request_row.pk
-        if kind not in EquipmentPolicyRequest.Kind.values:
-            raise InvalidInput()
-        kind = EquipmentPolicyRequest.Kind(kind)
-        if kind not in policy._ALL_KINDS or target is None:
+def _bind_policy_scope(*, request_row, target, request_id, kind, target_id):
+    if request_id is not None:
+        if request_row is None:
             raise ResourceNotFound()
-        if isinstance(target, Equipment) and target.status == Equipment.Status.ARCHIVED:
-            raise StateConflict("已归档设备不能变更安全策略。")
-        return lab_id, kind, target.pk, None
+        if request_row.status != EquipmentPolicyRequest.Status.PENDING:
+            raise StateConflict()
+        kind = EquipmentPolicyRequest.Kind(request_row.request_type)
+        if kind not in policy._ALL_KINDS or target is None or target.pk != request_row.target_id:
+            raise InvalidInput()
+        return kind, target.pk, request_row.pk
+    if kind not in EquipmentPolicyRequest.Kind.values:
+        raise InvalidInput()
+    kind = EquipmentPolicyRequest.Kind(kind)
+    if kind not in policy._ALL_KINDS or target is None:
+        raise ResourceNotFound()
+    if isinstance(target, Equipment) and target.status == Equipment.Status.ARCHIVED:
+        raise StateConflict("已归档设备不能变更安全策略。")
+    return kind, target.pk, None
+
+
+def _denied_identity(request_ctx, user, now):
+    role = ActorRole.PLATFORM_ADMIN if user.account_type == User.AccountType.ADMIN else ActorRole.BUSINESS_USER
+    return DeniedAuditContext(
+        user.pk, role, Scope.PLATFORM, None, now, request_ctx.request_id, request_ctx.source_ip,
+    )
+
+
+def _unsuccessful(request_ctx, identity, action, error):
+    if identity is None or isinstance(error, AuthRequired):
+        identity = DeniedAuditContext(
+            None, ActorRole.ANONYMOUS, Scope.PLATFORM, None, timezone.now(),
+            request_ctx.request_id, request_ctx.source_ip,
+        )
+    if isinstance(error, ExpectedBusinessError):
+        result, reason = Result.DENIED, error.code
+    elif isinstance(error, TransactionManagementError):
+        result, reason = Result.FAILED, "TRANSACTION_MANAGEMENT_ERROR"
+    else:
+        result, reason = Result.FAILED, "SERVICE_UNAVAILABLE"
+    audit.record_denial(ctx=identity, action=action, result=result, reason_code=reason)
+
+
+def _record_failure(request_ctx, identity, action, error, receipt):
+    if isinstance(error, (CommitOutcomeUnknown, PostCommitError)):
+        return
+    if receipt is not None and receipt.outcome is not TransactionOutcome.ROLLED_BACK:
+        return
+    if receipt is None and isinstance(error, TransactionManagementError):
+        return
+    with suppress(Exception):
+        _unsuccessful(request_ctx, identity, action, error)
 
 
 def _related_scope(result):
@@ -260,13 +300,29 @@ def _recheck_usages(ctx, result):
         )
 
 
+def _policy_change_snapshot(result):
+    field = policy._field_for(result.kind)
+    before = {
+        "policy_version": result.before["policy_version"],
+        field: result.before[field],
+    }
+    after = {
+        "policy_version": result.after["policy_version"],
+        field: result.after[field],
+    }
+    if result.kind is EquipmentPolicyRequest.Kind.CHANGE_TRAINING:
+        before["training_version"] = result.before["training_version"]
+        after["training_version"] = result.after["training_version"]
+    after["approval_method"] = "SOLE_LEADER" if result.direct else "MANUAL"
+    return before, after
+
+
 def _complete_policy_request(ctx, result, *, action):
     row = result.request
     if row is None:
         target_type = "EQUIPMENT_CATEGORY" if result.target_type == "CATEGORY" else "EQUIPMENT"
-        _success(ctx, Action.EQUIPMENT_POLICY_CHANGED, target_type, result.target_id,
-                 {"policy_version": result.after.get("policy_version")},
-                 {"policy_version": result.before.get("policy_version")})
+        before, after = _policy_change_snapshot(result)
+        _success(ctx, Action.EQUIPMENT_POLICY_CHANGED, target_type, result.target_id, after, before)
         return
     if action is Action.EQUIPMENT_POLICY_SUBMITTED:
         _success(ctx, action, "EQUIPMENT_POLICY_REQUEST", row.pk, {"status": "PENDING"})
@@ -291,47 +347,91 @@ def _complete_policy_request(ctx, result, *, action):
     key = f"equipment_policy_request:{row.pk}:2:{row.status.lower()}"
     _notify(ctx, row.requested_by_id, event.value, key, "EQUIPMENT_POLICY_REQUEST", row.pk)
     if row.status == "APPROVED" and result.changed:
-        # The cross-approval is the actual policy-change decision; record its effective version snapshot.
+        # The cross-approval is the actual policy-change decision; record its restricted snapshot.
         target_type = "EQUIPMENT_CATEGORY" if result.target_type == "CATEGORY" else "EQUIPMENT"
-        _success(ctx, Action.EQUIPMENT_POLICY_CHANGED, target_type, result.target_id,
-                 {"policy_version": result.after.get("policy_version")},
-                 {"policy_version": result.before.get("policy_version")})
+        before, changed_after = _policy_change_snapshot(result)
+        _success(ctx, Action.EQUIPMENT_POLICY_CHANGED, target_type, result.target_id, changed_after, before)
+
+
+def _verify_policy_result(result, *, kind, target_id, request_id, actor_id):
+    if result.kind != kind or result.target_id != target_id:
+        raise StateConflict()
+    if request_id is not None:
+        if result.request is None or result.request.pk != request_id:
+            raise StateConflict()
+    elif result.request is not None:
+        if result.request.lab_id is None or result.request.requested_by_id != actor_id:
+            raise StateConflict()
 
 
 def _execute_policy(request_ctx, lab_id, *, kind, target_id, submit, value=None,
                     rejection_reason=None, request_id=None):
-    scope = _authorize_scope(request_ctx, lab_id, request_id=request_id, kind=kind, target_id=target_id)
-    lab_id, kind, target_id, request_id = scope
-    _pre_expire(lab_id, kind, target_id)
-    with business_transaction(request_id=request_ctx.request_id):
-        request_row, _ = _lock_scope(request_ctx, lab_id, request_id=request_id, kind=kind, target_id=target_id)
-        now = timezone.now()
-        user = revalidate_session(request_ctx, now=now)
-        if user.account_type != User.AccountType.BUSINESS:
-            raise AccessDenied()
-        require_lab_leader(user.pk, lab_id)
-        if request_id is not None and (request_row is None or request_row.lab_id != lab_id):
-            raise ResourceNotFound()
-        ctx = OperationContext(user.pk, ActorRole.LEADER, Scope.LAB, lab_id, now,
-                               request_ctx.request_id, request_ctx.request_id, request_ctx.source_ip)
-        with business_savepoint():
-            refresh_locked_session(request_ctx, now=now)
-            if submit:
-                result = policy.submit_policy_change(
-                    ctx=ctx, kind=kind, target_id=target_id, value=value, reason=rejection_reason,
-                )
-                action = Action.EQUIPMENT_POLICY_SUBMITTED
-            else:
-                result = policy.review_policy_change(ctx=ctx, request_id=request_id, rejection_reason=rejection_reason)
-                action = Action.EQUIPMENT_POLICY_REJECTED if rejection_reason is not None else Action.EQUIPMENT_POLICY_APPROVED
-                if result.request is not None and result.request.status == "INVALIDATED":
-                    action = Action.EQUIPMENT_POLICY_INVALIDATED
-            _complete_policy_request(ctx, result, action=action)
-            if result.changed:
-                _finish_qualifications(ctx, result)
-                _cancel_policy_reservations(ctx, result)
-                _recheck_usages(ctx, result)
-            return result
+    attempt_action = (
+        Action.EQUIPMENT_POLICY_CHANGED if submit else (
+            Action.EQUIPMENT_POLICY_REJECTED if rejection_reason is not None else Action.EQUIPMENT_POLICY_APPROVED
+        )
+    )
+    receipt = identity = None
+    refusal = None
+    try:
+        with business_transaction(request_id=request_ctx.request_id) as tx_receipt:
+            receipt = tx_receipt
+            request_row, target = _lock_scope(
+                request_ctx, lab_id, request_id=request_id, kind=kind, target_id=target_id,
+            )
+            now = timezone.now()
+            user = revalidate_session(request_ctx, now=now)
+            identity = _denied_identity(request_ctx, user, now)
+            if user.account_type != User.AccountType.BUSINESS:
+                raise AccessDenied()
+            require_lab_leader(user.pk, lab_id)
+            kind, target_id, request_id = _bind_policy_scope(
+                request_row=request_row, target=target, request_id=request_id, kind=kind, target_id=target_id,
+            )
+            _pre_expire(lab_id, kind, target_id, now=now)
+            # Recheck after materialization; any authority drift means roll back instead of locking later rows.
+            require_lab_leader(user.pk, lab_id)
+            ctx = OperationContext(user.pk, ActorRole.LEADER, Scope.LAB, lab_id, now,
+                                   request_ctx.request_id, request_ctx.request_id, request_ctx.source_ip)
+            try:
+                with business_savepoint():
+                    refresh_locked_session(request_ctx, now=now)
+                    if submit:
+                        result = policy.submit_policy_change(
+                            ctx=ctx, kind=kind, target_id=target_id, value=value, reason=rejection_reason,
+                        )
+                        action = Action.EQUIPMENT_POLICY_SUBMITTED
+                    else:
+                        result = policy.review_policy_change(
+                            ctx=ctx, request_id=request_id, rejection_reason=rejection_reason,
+                        )
+                        action = (
+                            Action.EQUIPMENT_POLICY_REJECTED if rejection_reason is not None
+                            else Action.EQUIPMENT_POLICY_APPROVED
+                        )
+                        if result.request is not None and result.request.status == "INVALIDATED":
+                            action = Action.EQUIPMENT_POLICY_INVALIDATED
+                    _verify_policy_result(
+                        result, kind=kind, target_id=target_id, request_id=request_id, actor_id=user.pk,
+                    )
+                    _complete_policy_request(ctx, result, action=action)
+                    if result.changed:
+                        _finish_qualifications(ctx, result)
+                        _cancel_policy_reservations(ctx, result)
+                        _recheck_usages(ctx, result)
+                    return result
+            except ExpectedBusinessError as error:
+                # The user's savepoint rolled back; keep independent natural expiry eligible to commit.
+                refusal = error
+    except (CommitOutcomeUnknown, PostCommitError):
+        raise
+    except Exception as error:
+        _record_failure(request_ctx, identity, attempt_action, error, receipt)
+        raise
+    if refusal is not None:
+        with suppress(Exception):
+            _unsuccessful(request_ctx, identity, attempt_action, refusal)
+        raise refusal
 
 
 def submit_policy_change(*, request_ctx, lab_id, kind, target_id, value, reason):
@@ -357,50 +457,60 @@ def reject_policy_change(*, request_ctx, lab_id, request_id, reason):
 def archive_equipment(*, request_ctx, lab_id, equipment_id):
     if not isinstance(request_ctx, RequestContext) or not _valid_id(lab_id) or not _valid_id(equipment_id):
         raise InvalidInput()
-    # First transaction authorizes and binds the real equipment; expiry runs only after that.
-    with business_transaction(request_id=request_ctx.request_id):
-        _, target = _lock_scope(request_ctx, lab_id, target_id=equipment_id)
-        if target is None:
-            raise ResourceNotFound()
-        now = timezone.now()
-        user = revalidate_session(request_ctx, now=now)
-        if user.account_type != User.AccountType.BUSINESS:
-            raise AccessDenied()
-        require_lab_leader(user.pk, lab_id)
-    _pre_expire(lab_id, EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_CATEGORY, equipment_id)
-    with business_transaction(request_id=request_ctx.request_id):
-        _lock_scope(request_ctx, lab_id, target_id=equipment_id)
-        equipment = Equipment.objects.select_for_update().select_related("category").filter(
-            pk=equipment_id, lab_id=lab_id,
-        ).first()
-        if equipment is None:
-            raise ResourceNotFound()
-        now = timezone.now()
-        user = revalidate_session(request_ctx, now=now)
-        if user.account_type != User.AccountType.BUSINESS:
-            raise AccessDenied()
-        require_lab_leader(user.pk, lab_id)
-        ctx = OperationContext(user.pk, ActorRole.LEADER, Scope.LAB, lab_id, now,
-                               request_ctx.request_id, request_ctx.request_id, request_ctx.source_ip)
-        with business_savepoint():
-            refresh_locked_session(request_ctx, now=now)
-            before_status = equipment.status
-            services.archive_equipment(ctx=ctx, equipment_id=equipment.pk)
-            _success(ctx, Action.EQUIPMENT_ARCHIVED, "EQUIPMENT", equipment.pk,
-                     {"status": "ARCHIVED", "booking_open": False}, {"status": before_status})
-            rows = _all_reservations(lab_id, equipment_id=equipment_id)
-            ids = [row["id"] for row in rows]
-            if ids:
-                for offset in range(0, len(ids), 100):
-                    chunk = ids[offset:offset + 100]
-                    cancelled = cancel_unstarted_reservations(reservation_ids=chunk, reason_code="EQUIPMENT_ARCHIVED", ctx=ctx)
-                    if cancelled != chunk:
-                        raise ServiceUnavailable()
-                owners = dict(LabMembership.objects.filter(pk__in={row["membership_id"] for row in rows})
-                              .values_list("pk", "user_id"))
-                for row in rows:
-                    _success(ctx, Action.RESERVATION_CANCELLED, "RESERVATION", row["id"],
-                             {"status": Reservation.Status.CANCELLED}, {"status": row["status"]}, reason="EQUIPMENT_ARCHIVED")
-                    _notify(ctx, owners[row["membership_id"]], "RESERVATION_CANCELLED",
-                            f"reservation:{row['id']}:1:cancelled", "RESERVATION", row["id"])
-            return equipment
+    receipt = identity = None
+    refusal = None
+    try:
+        with business_transaction(request_id=request_ctx.request_id) as tx_receipt:
+            receipt = tx_receipt
+            _, target = _lock_scope(request_ctx, lab_id, target_id=equipment_id)
+            if target is None:
+                raise ResourceNotFound()
+            now = timezone.now()
+            user = revalidate_session(request_ctx, now=now)
+            identity = _denied_identity(request_ctx, user, now)
+            if user.account_type != User.AccountType.BUSINESS:
+                raise AccessDenied()
+            require_lab_leader(user.pk, lab_id)
+            _pre_expire(
+                lab_id, EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_CATEGORY, target.pk, now=now,
+            )
+            require_lab_leader(user.pk, lab_id)
+            ctx = OperationContext(user.pk, ActorRole.LEADER, Scope.LAB, lab_id, now,
+                                   request_ctx.request_id, request_ctx.request_id, request_ctx.source_ip)
+            try:
+                with business_savepoint():
+                    refresh_locked_session(request_ctx, now=now)
+                    before_status = target.status
+                    services.archive_equipment(ctx=ctx, equipment_id=target.pk)
+                    _success(ctx, Action.EQUIPMENT_ARCHIVED, "EQUIPMENT", target.pk,
+                             {"status": "ARCHIVED", "booking_open": False}, {"status": before_status})
+                    rows = _all_reservations(lab_id, equipment_id=equipment_id)
+                    ids = [row["id"] for row in rows]
+                    if ids:
+                        for offset in range(0, len(ids), 100):
+                            chunk = ids[offset:offset + 100]
+                            cancelled = cancel_unstarted_reservations(
+                                reservation_ids=chunk, reason_code="EQUIPMENT_ARCHIVED", ctx=ctx,
+                            )
+                            if cancelled != chunk:
+                                raise ServiceUnavailable()
+                        owners = dict(LabMembership.objects.filter(pk__in={row["membership_id"] for row in rows})
+                                      .values_list("pk", "user_id"))
+                        for row in rows:
+                            _success(ctx, Action.RESERVATION_CANCELLED, "RESERVATION", row["id"],
+                                     {"status": Reservation.Status.CANCELLED}, {"status": row["status"]},
+                                     reason="EQUIPMENT_ARCHIVED")
+                            _notify(ctx, owners[row["membership_id"]], "RESERVATION_CANCELLED",
+                                    f"reservation:{row['id']}:1:cancelled", "RESERVATION", row["id"])
+                    return target
+            except ExpectedBusinessError as error:
+                refusal = error
+    except (CommitOutcomeUnknown, PostCommitError):
+        raise
+    except Exception as error:
+        _record_failure(request_ctx, identity, Action.EQUIPMENT_ARCHIVED, error, receipt)
+        raise
+    if refusal is not None:
+        with suppress(Exception):
+            _unsuccessful(request_ctx, identity, Action.EQUIPMENT_ARCHIVED, refusal)
+        raise refusal

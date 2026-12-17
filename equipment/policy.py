@@ -95,15 +95,18 @@ def _locked_target(ctx, kind, target_id):
     return equipment
 
 
-def _apply_category(ctx, category, kind, value):
+def _apply_category(ctx, category, kind, value, *, reason):
     field = _field_for(kind)
     old = getattr(category, field)
     if old == value:
         raise StateConflict("策略值未发生变化。")
     before = {"policy_version": category.policy_version, field: old}
+    training_changed = kind is EquipmentPolicyRequest.Kind.CHANGE_TRAINING
+    if training_changed:
+        before["training_version"] = category.training_version
     setattr(category, field, value)
     category.policy_version += 1
-    training_changed = kind is EquipmentPolicyRequest.Kind.CHANGE_TRAINING
+    category.last_policy_change_reason = reason
     if training_changed:
         category.training_version += 1
     category.save()
@@ -120,7 +123,7 @@ def _apply_category(ctx, category, kind, value):
     return before, after, changed_q, changed_r
 
 
-def _apply_equipment(ctx, equipment, kind, value):
+def _apply_equipment(ctx, equipment, kind, value, *, reason):
     if kind is EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_CATEGORY:
         target_category = EquipmentCategory.objects.select_for_update().filter(
             pk=value, lab_id=ctx.lab_id,
@@ -138,6 +141,7 @@ def _apply_equipment(ctx, equipment, kind, value):
         equipment.model = value
     before = {"policy_version": equipment.policy_version, field: before_value}
     equipment.policy_version += 1
+    equipment.last_policy_change_reason = reason
     equipment.save()
     return before, {"policy_version": equipment.policy_version, field: value}
 
@@ -184,6 +188,7 @@ def submit_policy_change(*, ctx: OperationContext, kind: str, target_id: int, va
         kind = EquipmentPolicyRequest.Kind(kind)
         if kind not in _ALL_KINDS:
             raise InvalidInput()
+        reason = _text(reason, 500, required=True)
         value = _validated_value(kind, value)
         target = _locked_target(ctx, kind, target_id)
         if is_sole_leader_exception_applicable(
@@ -191,9 +196,9 @@ def submit_policy_change(*, ctx: OperationContext, kind: str, target_id: int, va
             requester_user_id=ctx.actor_id, action=SoleLeaderAction.CHANGE_POLICY,
         ):
             if kind in _CATEGORY_KINDS:
-                before, after, q_ids, r_ids = _apply_category(ctx, target, kind, value)
+                before, after, q_ids, r_ids = _apply_category(ctx, target, kind, value, reason=reason)
                 return PolicyChangeResult(None, True, True, kind, "CATEGORY", target.pk, q_ids, r_ids, before, after)
-            before, after = _apply_equipment(ctx, target, kind, value)
+            before, after = _apply_equipment(ctx, target, kind, value, reason=reason)
             return PolicyChangeResult(None, True, True, kind, "EQUIPMENT", target.pk, frozenset(), frozenset(), before, after)
         request = _make_request(ctx, kind=kind, target_id=target_id, value=value, reason=reason)
         return PolicyChangeResult(
@@ -281,9 +286,9 @@ def review_policy_change(
         value = request.proposed_changes.get(field)
         value = _validated_value(kind, value)
         if kind in _CATEGORY_KINDS:
-            before, after, q_ids, r_ids = _apply_category(ctx, target, kind, value)
+            before, after, q_ids, r_ids = _apply_category(ctx, target, kind, value, reason=request.reason)
         else:
-            before, after = _apply_equipment(ctx, target, kind, value)
+            before, after = _apply_equipment(ctx, target, kind, value, reason=request.reason)
             q_ids, r_ids = frozenset(), frozenset()
         request.status = EquipmentPolicyRequest.Status.APPROVED
         request.review_reason = ""
