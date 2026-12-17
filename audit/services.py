@@ -92,6 +92,11 @@ class Action(StrEnum):
     QUALIFICATION_REQUEST_INVALIDATED = "QUALIFICATION_REQUEST_INVALIDATED"
     FAULT_REPORTED = "FAULT_REPORTED"
     FAULT_CLOSED = "FAULT_CLOSED"
+    FAULT_CONFIRMED = "FAULT_CONFIRMED"
+    FAULT_DISMISSED = "FAULT_DISMISSED"
+    FAULT_RESOLVED = "FAULT_RESOLVED"
+    FAULT_SCRAPPED = "FAULT_SCRAPPED"
+    EQUIPMENT_BOOKING_REOPENED = "EQUIPMENT_BOOKING_REOPENED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
     ANNOUNCEMENT_PUBLISHED = "ANNOUNCEMENT_PUBLISHED"
     ANNOUNCEMENT_EDITED = "ANNOUNCEMENT_EDITED"
@@ -427,7 +432,7 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in FAULT_ACTIONS:
         if result != Result.SUCCESS:
-            raise ValueError("FAULT_CLOSED only accepts verified success.")
+            raise ValueError("Fault lifecycle actions only accept verified success.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         validate_fault_payload(action, before_data, after_data)
         with business_savepoint():

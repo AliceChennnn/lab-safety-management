@@ -6,6 +6,7 @@ from django.utils import timezone
 
 from accounts.models import User
 from audit.models import AuditLog, Result
+from audit.services import Action, record_event
 from common.context import system_context
 from common.enums import ActorRole, Scope
 from common.transactions import business_transaction, lock_users
@@ -20,7 +21,7 @@ from .targets import resolve_notification_target
 from .services import NotificationContractError, NotificationEventConflict, create_notifications
 
 
-class QualificationNoticeTests(BusinessMySQLTestCase):
+class _QualificationNoticeCase(BusinessMySQLTestCase):
     def setUp(self):
         super().setUp()
         self.assert_innodb_tables(QualificationRequest, Qualification, Notification, AuditLog)
@@ -64,6 +65,27 @@ class QualificationNoticeTests(BusinessMySQLTestCase):
                       target_id=pk, event_key=f"{target}:{pk}:{version}:{purpose}", ctx=self.ctx, data={})
         return create_notifications(recipient_ids=[u.pk for u in users], **(params | changes))
 
+    def leader_event(self, key):
+        self.ctx = replace(self.ctx, actor_role=ActorRole.LEADER, actor_id=self.reviewer.pk, event_key=key)
+
+    def assert_bound(self, action):
+        for users in ((), (self.outside,), (self.member, self.reviewer)):
+            with self.assertRaises(NotificationContractError):
+                self.send(action, *users)
+        for changes in ({"target_id": 2**62}, {"ctx": replace(self.ctx, lab_id=self.foreign.pk)},
+                        {"event_key": "qualification:1:1:granted"}, {"data": {"reason": "private"}}):
+            with self.assertRaises(NotificationContractError):
+                self.send(action, self.member, **changes)
+        row, = self.send(action, self.member)
+        self.assertIsNone(resolve_notification_target(account=self.member, notification_id=row.pk))
+        Notification.objects.filter(pk=row.pk).update(read_at=self.ctx.now)
+        original = Notification.objects.values().get(pk=row.pk)
+        later = replace(self.ctx, now=self.ctx.now + timedelta(days=1))
+        replay, = self.send(action, self.member, ctx=later)
+        self.assertEqual(Notification.objects.values().get(pk=replay.pk), original)
+
+
+class QualificationNoticeTests(_QualificationNoticeCase):
     def test_submission_includes_applicant_but_requires_effective_leaders(self):
         with self.locked():
             for user in (self.member, self.outside):
@@ -198,22 +220,6 @@ class QualificationNoticeTests(BusinessMySQLTestCase):
         )
         return reason
 
-    def assert_bound(self, action):
-        for users in ((), (self.outside,), (self.member, self.reviewer)):
-            with self.assertRaises(NotificationContractError):
-                self.send(action, *users)
-        for changes in ({"target_id": 2**62}, {"ctx": replace(self.ctx, lab_id=self.foreign.pk)},
-                        {"event_key": "qualification:1:1:granted"}, {"data": {"reason": "private"}}):
-            with self.assertRaises(NotificationContractError):
-                self.send(action, self.member, **changes)
-        row, = self.send(action, self.member)
-        self.assertIsNone(resolve_notification_target(account=self.member, notification_id=row.pk))
-        Notification.objects.filter(pk=row.pk).update(read_at=self.ctx.now)
-        original = Notification.objects.values().get(pk=row.pk)
-        later = replace(self.ctx, now=self.ctx.now + timedelta(days=1))
-        replay, = self.send(action, self.member, ctx=later)
-        self.assertEqual(Notification.objects.values().get(pk=replay.pk), original)
-
     def test_removal_allows_disabled_original_subject(self):
         with self.locked():
             reason = self.end_membership(removed=True)
@@ -324,12 +330,50 @@ class QualificationNoticeTests(BusinessMySQLTestCase):
                                                               actor_id=self.reviewer.pk))
             self.assert_bound("expired")
 
-    def test_revocation_rejects_first_delivery_until_audit_contract(self):
+    def test_direct_revocation_requires_current_facts_and_exact_audit(self):
         with self.locked():
-            Qualification.objects.filter(pk=self.grant.pk).update(status="REVOKED", active_marker=None)
-            with self.assertRaisesRegex(NotificationContractError, "pending audit contract"):
+            self.leader_event(f"qualification:{self.grant.pk}:2:revoked")
+            grants = Qualification.objects.filter(pk=self.grant.pk)
+            grants.update(status="REVOKED", active_marker=None, invalidated_reason="REVOKED",
+                          valid_from=self.ctx.now - timedelta(days=1), invalidated_at=self.ctx.now)
+            with self.assertRaises(NotificationContractError):
                 self.send("revoked", self.member)
-            self.assertFalse(Notification.objects.exists())
+            log = self.success_audit("revoked", "REVOKED")
+            with self.assertRaises(NotificationContractError):
+                self.send("revoked", self.member)
+            log.after_data = {"status": "REVOKED", "invalidated_reason": "REVOKED"}
+            log.save()
+            grants.update(invalidated_reason="EXPIRED")
+            with self.assertRaises(NotificationContractError):
+                self.send("revoked", self.member)
+            grants.update(invalidated_reason="REVOKED")
+            User.objects.filter(pk=self.member.pk).update(is_active=False)
+            self.assert_bound("revoked")
+
+    def test_new_grant_key_and_success_belong_to_new_row(self):
+        with self.locked():
+            old = self.grant.pk
+            Qualification.objects.filter(pk=old).update(
+                status="SUPERSEDED", active_marker=None, invalidated_reason="SUPERSEDED",
+                invalidated_at=self.ctx.now,
+            )
+            self.grant.pk = None
+            self.grant.granted_at = self.grant.valid_from = self.ctx.now
+            self.grant.save(force_insert=True)
+            self.leader_event(f"qualification:{self.grant.pk}:1:granted")
+            with self.assertRaises(NotificationContractError):
+                self.send("granted", self.member)
+            AuditLog.objects.create(
+                actor=self.reviewer, actor_role=ActorRole.LEADER, scope=Scope.LAB, lab=self.lab,
+                occurred_at=self.ctx.now, request_id=self.ctx.request_id, action="QUALIFICATION_GRANTED",
+                target_type="QUALIFICATION", target_id=self.grant.pk, result=Result.SUCCESS,
+                after_data={"status": "ACTIVE"},
+            )
+            with self.assertRaises(NotificationContractError):
+                self.send("granted", self.member, target_id=old)
+            row, = self.send("granted", self.member)
+            self.assertEqual(row.target_id, self.grant.pk)
+            self.assertEqual(Notification.objects.count(), 1)
 
     def test_revocation_replays_only_matching_history(self):
         with self.locked():
@@ -376,3 +420,41 @@ class QualificationNoticeTests(BusinessMySQLTestCase):
         self.assertEqual((self.grant.status, self.request.status), ("ACTIVE", "PENDING"))
         self.assertFalse(AuditLog.objects.filter(request_id=self.ctx.request_id).exists())
         self.assertFalse(Notification.objects.exists())
+
+
+class PolicyInvalidationNoticeTests(_QualificationNoticeCase):
+    def test_policy_grant_requires_real_policy_and_audit(self):
+        with self.locked():
+            self.leader_event(f"qualification:{self.grant.pk}:2:invalidated")
+            Qualification.objects.filter(pk=self.grant.pk).update(
+                status="INVALIDATED", active_marker=None, invalidated_reason="POLICY_CHANGED",
+                invalidated_at=self.ctx.now,
+            )
+            record_event(
+                ctx=self.ctx, action=Action.QUALIFICATION_INVALIDATED, target_type="QUALIFICATION",
+                target_id=self.grant.pk, result=Result.SUCCESS, before_data={"status": "ACTIVE"},
+                after_data={"status": "INVALIDATED", "invalidated_reason": "POLICY_CHANGED"},
+            )
+            with self.assertRaises(NotificationContractError):
+                self.send("invalidated", self.member)
+            EquipmentCategory.objects.filter(pk=self.grant.category_id).update(training_version=2)
+            self.assert_bound("invalidated")
+
+    def test_policy_application_notifies_actual_applicant(self):
+        with self.locked():
+            self.leader_event(f"qualification_request:{self.request.pk}:2:invalidated")
+            EquipmentCategory.objects.filter(pk=self.request.category_id).update(requires_qualification=False)
+            QualificationRequest.objects.filter(pk=self.request.pk).update(
+                status="INVALIDATED", invalidated_reason="POLICY_CHANGED",
+            )
+            with self.assertRaises(NotificationContractError):
+                self.send("request_invalidated", self.applicant)
+            record_event(
+                ctx=self.ctx, action=Action.QUALIFICATION_REQUEST_INVALIDATED, target_type="QUALIFICATION_REQUEST",
+                target_id=self.request.pk, result=Result.SUCCESS, before_data={"status": "PENDING"},
+                after_data={"status": "INVALIDATED", "invalidated_reason": "POLICY_CHANGED"},
+            )
+            with self.assertRaises(NotificationContractError):
+                self.send("request_invalidated", self.member)
+            row, = self.send("request_invalidated", self.applicant)
+            self.assertEqual(row.target_id, self.request.pk)

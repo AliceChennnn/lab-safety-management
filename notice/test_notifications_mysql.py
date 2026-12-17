@@ -11,7 +11,8 @@ from django.utils import timezone
 
 from accounts.models import User
 from common.context import system_context
-from common.enums import Scope
+from audit.models import AuditLog, Result
+from common.enums import ActorRole, Scope
 from common.exceptions import ExpectedBusinessError
 from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
 from equipment.models import Equipment, EquipmentCategory
@@ -383,7 +384,15 @@ class NotificationMySQLTests(NotificationWriteCase):
             "event_key": f"qualification:{grant.pk}:1:granted",
             "target_type": "QUALIFICATION",
         }
+        ctx = replace(self.ctx, actor_role=ActorRole.LEADER, actor_id=self.leader.pk, event_key=params["event_key"])
+        params["ctx"] = ctx
         with self.locked():
+            Qualification.objects.filter(pk=grant.pk).update(granted_at=ctx.now, valid_from=ctx.now)
+            AuditLog.objects.create(
+                actor_id=ctx.actor_id, actor_role=ctx.actor_role, scope=ctx.scope, lab_id=ctx.lab_id,
+                request_id=ctx.request_id, occurred_at=ctx.now, action="QUALIFICATION_GRANTED",
+                target_type="QUALIFICATION", target_id=grant.pk, result=Result.SUCCESS, after_data={"status": "ACTIVE"},
+            )
             self.notify(self.member, **params)
         with self.assertRaises(NotificationContractError), self.locked():
             self.notify(self.outsider, **params)
