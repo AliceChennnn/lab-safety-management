@@ -918,3 +918,10 @@ C07/C09 真实 workflow 接入与 C13 成功链验收待 PR #35、#36 与本审�
 按触发业务 org/accounts/equipment/qualification/reservation/usage/fault/leave/maintenance 拆文件。底层 service 不反向调用 workflow。典型 approve_leave：锁→重验→到期→savepoint→检查审批/实际使用冲突→选出重叠未执行预约→批准→C取消→通知/审计→提交；预期拒绝只回滚保存点，独立到期事实以外层提交结果为准。禁用、退出、解散、策略、资格、故障同理；明确操作权限、影响范围及通知接收人。
 
 先 common/User/配置与首批迁移，后 A 成员和 B 认证审计及 C 占用公共能力，再走 M2 闭环、M3 完整联动。测试替身只在测试使用，集成必须真实 MySQL/真实模块。候选签名中的具体枚举、DTO、异常代码与事件模板由 owner 评审统一；不得假定已有实现。
+
+## B02 设备安全策略与普通归档实现口径（待正式 PR 联验）
+
+- `workflows.equipment_policy`：入口 `submit_policy_change(*, request_ctx, lab_id, kind, target_id, value, reason)`、`approve_policy_change(*, request_ctx, lab_id, request_id)`、`reject_policy_change(*, request_ctx, lab_id, request_id, reason)`、`archive_equipment(*, request_ctx, lab_id, equipment_id)`。审批/驳回仅绑定真实申请，业务类型、目标、版本均从锁内申请取得。
+- 先以公共事务、账号锁计划、Session 重验、负责人权限及目标归属完成授权预检，再独立处理自然到期，之后进入实际业务事务和用户保存点；未授权、失效 Session 或跨实验室请求不触发起草范围外的到期写入。
+- 预约与实际使用按 C 分页接口完整枚举并分批处理；策略变化与归档保留实际占用、不恢复已终止授权。直接/审批策略变更写 `EQUIPMENT_POLICY_CHANGED`，普通归档写 `EQUIPMENT_ARCHIVED`，策略触发资格失效沿用 `POLICY_CHANGED` 原因审计。
+- 本口径在正式 NOTICE 失权/被动取消契约合入前不得宣称完整跨模块联验通过。

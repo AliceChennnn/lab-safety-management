@@ -1,13 +1,17 @@
 from uuid import uuid4
+from dataclasses import replace
 
 from django.utils import timezone
+from datetime import timedelta
 
 from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog
 from common.context import RequestContext
+from common.exceptions import AccessDenied, ResourceNotFound
 from equipment.models import Equipment, EquipmentCategory
 from org.models import Lab, LabMembership
+from reservation.models import Reservation
 from tests.mysql import BusinessMySQLTestCase
 
 from . import equipment_policy as workflow
@@ -48,6 +52,41 @@ class EquipmentPolicyWorkflowTests(BusinessMySQLTestCase):
         self.assertEqual((log.action, log.target_type, log.target_id, log.before_data, log.after_data),
                          ("EQUIPMENT_POLICY_CHANGED", "EQUIPMENT_CATEGORY", self.category.pk,
                           {"policy_version": 1}, {"policy_version": 2}))
+
+    def test_unauthorized_session_and_cross_lab_do_not_trigger_natural_expiry(self):
+        now = timezone.now()
+        equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="A1")
+        booking = Reservation.objects.create(
+            membership=self.membership, equipment=equipment, start_at=now - timedelta(minutes=1),
+            end_at=now + timedelta(hours=1), effective_end_at=now + timedelta(hours=1),
+            status="PENDING", approval_method="MANUAL", lab_name_snapshot="PolicyLab",
+            equipment_name_snapshot="E",
+        )
+        member = User.objects.create_user(username="ordinary-member")
+        LabMembership.objects.create(user=member, lab=self.lab)
+        member_ctx = self.login(member)
+        with self.assertRaises(AccessDenied):
+            workflow.submit_policy_change(
+                request_ctx=member_ctx, lab_id=self.lab.pk,
+                kind="CHANGE_CATEGORY_APPROVAL_MODE", target_id=self.category.pk,
+                value="MANUAL", reason="no authority",
+            )
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "PENDING")
+        other_actor = User.objects.create_user(username="other-leader")
+        other_lab = Lab.objects.create(name="OtherLab", created_by=other_actor)
+        LabMembership.objects.create(user=other_actor, lab=other_lab, role="LEADER")
+        other_category = EquipmentCategory.objects.create(lab=other_lab, name="OtherCat")
+        self.req_ctx = replace(self.req_ctx, request_id=uuid4().hex)
+        with self.assertRaises(ResourceNotFound):
+            workflow.submit_policy_change(
+                request_ctx=self.req_ctx, lab_id=other_lab.pk,
+                kind="CHANGE_CATEGORY_APPROVAL_MODE", target_id=self.category.pk,
+                value="MANUAL", reason="stolen target",
+            )
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "PENDING")
+        self.assertFalse(other_category.policy_version != 1)
 
     def test_archive_workflow_audits_ordinary_archive(self):
         equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="A1")
