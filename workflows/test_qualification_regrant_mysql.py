@@ -9,7 +9,7 @@ from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog
 from common.context import RequestContext
-from common.exceptions import AuthRequired, StateConflict
+from common.exceptions import AuthRequired, InvalidInput, StateConflict
 from notice.services import NotificationContractError
 from equipment.models import Equipment, EquipmentCategory
 from org.models import Lab, LabMembership
@@ -111,6 +111,57 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
             )
         row.refresh_from_db()
         self.assertEqual((row.status, row.active_marker), ("ACTIVE", 1))
+
+    def test_extension_preserves_legal_booking_and_temporary_permanent_conversion(self):
+        old = self.grant(expires_at=self.now + timedelta(days=30))
+        booking = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now + timedelta(days=1), end_at=self.now + timedelta(days=20),
+            effective_end_at=self.now + timedelta(days=20), status="APPROVED", approval_method="AUTO",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        with patch("workflows.qualification_regrant.notice.create_notification"):
+            extended = regrant_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk,
+                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+                expires_at=self.now + timedelta(days=90), **self.training,
+            )
+        booking.refresh_from_db()
+        old.refresh_from_db()
+        self.assertEqual(booking.status, "APPROVED")
+        self.assertEqual((old.status, old.active_marker), ("SUPERSEDED", None))
+        self.assertEqual(extended.qualification.status, "ACTIVE")
+        with patch("workflows.qualification_regrant.notice.create_notification"):
+            permanent = regrant_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk,
+                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+                expires_at=None, **self.training,
+            )
+        extended.qualification.refresh_from_db()
+        self.assertEqual(extended.qualification.status, "SUPERSEDED")
+        self.assertIsNone(permanent.qualification.expires_at)
+        self.assertEqual(permanent.qualification.status, "ACTIVE")
+
+    def test_shortening_rolls_back_until_qualification_lost_contract_ready(self):
+        old = self.grant()
+        booking = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now + timedelta(days=1), end_at=self.now + timedelta(days=20),
+            effective_end_at=self.now + timedelta(days=20), status="APPROVED", approval_method="AUTO",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        with patch("workflows.qualification_regrant.notice.create_notification"):
+            with self.assertRaises(InvalidInput):
+                regrant_qualification(
+                    request_ctx=self.request_ctx, lab_id=self.lab.pk,
+                    beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+                    expires_at=self.now + timedelta(days=10), **self.training,
+                )
+        old.refresh_from_db()
+        booking.refresh_from_db()
+        self.assertEqual((old.status, old.active_marker), ("ACTIVE", 1))
+        self.assertEqual(booking.status, "APPROVED")
+        self.assertEqual(Qualification.objects.count(), 1)
 
     def test_regrant_workflow_supersedes_history_and_writes_grant_audit(self):
         old = self.grant()
