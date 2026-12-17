@@ -9,5 +9,9 @@
 <p><a href="{% url 'reservation:availability' lab.id item.id %}">查询预约时段</a> ·
 <a href="{% url 'fault:device_status' lab.id item.id %}">故障状态</a>
 {% if item.status != 'ARCHIVED' %} · <a href="{% url 'fault:report' lab.id %}?equipment_id={{ item.id }}">报告故障</a>{% endif %}</p>
-{% if leader and item.status != 'ARCHIVED' %}<p><a class="button" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a></p>{% endif %}
+{% if leader and item.status != 'ARCHIVED' %}<p><a class="button" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a></p>
+<form class="card" method="post" action="{% url 'equipment:equipment_archive' lab.id item.id %}">{% csrf_token %}
+<p>普通归档不可恢复；存在实际占用或未关闭故障时将被拒绝。</p>
+<label><input type="checkbox" name="confirm" value="true"> 确认永久归档</label>
+<button class="button button--secondary" type="submit">归档设备</button></form>{% endif %}
 {% endblock %}
