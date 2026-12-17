@@ -163,7 +163,11 @@ class C13SessionQualificationMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(reservation.slots.count(), 2)
         self.assertFalse(UsageRecord.objects.exists())
         self.assertFalse(ActiveUsage.objects.exists())
-        self.assertFalse(AuditLog.objects.filter(action="USAGE_STARTED").exists())
+        denial = AuditLog.objects.get(request_id=request.request_id, action="USAGE_STARTED")
+        self.assertEqual(
+            (denial.result, denial.reason_code, denial.actor_id, denial.scope, denial.target_id),
+            (Result.DENIED, "STATE_CONFLICT", self.owner.pk, Scope.PLATFORM, None),
+        )
         self.assertFalse(Notification.objects.exists())
         self.assertEqual(
             Session.objects.values("session_data", "expire_date").get(pk=request.session_key), before,
@@ -175,7 +179,7 @@ class C13SessionQualificationMySQLTests(BusinessMySQLTestCase):
         with patch("django.utils.timezone.now", return_value=now):
             usage = start_usage(request_ctx=request, lab_id=self.lab.pk, reservation_id=reservation.pk)
         self.assertEqual(ActiveUsage.objects.get(equipment=self.device).usage_id, usage.pk)
-        row = AuditLog.objects.get(action="USAGE_STARTED")
+        row = AuditLog.objects.get(action="USAGE_STARTED", result=Result.SUCCESS)
         self.assertEqual((row.target_id, row.actor_id, row.after_data),
                          (usage.pk, self.owner.pk, {"start_condition": "NORMAL"}))
 
