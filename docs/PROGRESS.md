@@ -1719,3 +1719,10 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - 基于 C 资格到期 `2e3a3e3` 和 #57 范围查询 `9e7e4c7`。在调用方的公共事务及必要锁内重验管理员、真实禁用账号或当地负责人，以及实际使用范围和占用。账号禁用、策略变更、资格丧失复用同一审计与通知实现。成员退出或移除待单独确认关系绑定和操作者。
 - macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。本批运行 `workflows.test_usage_overdue_mysql.UsageOverdueMySQLTests` 中新增的 4 项定向测试，**4/4 通过，0.194 秒，零跳过、零失败**。覆盖角色和禁用账号绑定、真实范围与占用、无效审计回执后的原子回滚。
 - 另用未提交的严格审计和通知契约预览运行 `workflows.test_eligibility_contract_preview_mysql.EligibilityProviderPreviewMySQLTests` 的 3 项实际联动用例，**3/3 通过，0.176 秒，零跳过、零失败**。覆盖账号禁用本人通知与重复调用、真实负责人审计和首次终止授权保留、第二条负责人通知触发实库约束后整批回滚。两次 Django check、迁移一致性与 32/32 空库迁移通过，测试库和临时实例已清理。正式 A/B 实现合入后复验。
+
+### M3.B03 主动撤销与重新授予收口证据（IMPLEMENTED / 内部专项 TESTED）
+
+- 提交：`3265ef3`（workflow 核心）、`3c6f93c`（正式负责人页面、完整区间重评修正）、`7c08424`（延长与永久/临时转换、缩短阻塞回滚验证）。
+- 已实现：正式主动撤销/重新授予 workflow、公共事务与锁计划、Session/负责人/对象重验、独立自然到期、原资格 SUPERSEDED 历史保护、未执行预约完整区间重评、实际使用重评、审计通知调用；负责人当前资格/历史列表、详情、撤销确认、重授表单、永久或临时期限选择及导航。
+- 真实 MySQL 内部专项：`workflows.test_qualification_regrant_mysql` 7/7 通过（5.427 秒，0 跳过）；`qualification.test_regrant_pages_mysql` 3/3 通过（6.635 秒，0 跳过）。验证范围包括主动撤销联动、独立到期保留、失效 Session 不触发到期、延长保留合法预约、临时转永久、历史保护、页面权限/CSRF/跨实验室及失权拒绝。
+- 阻塞：正式主动撤销通知事件 `QUALIFICATION_REVOKED`（稳定键 `qualification:{id}:2:revoked`，角色 LEADER，目标 QUALIFICATION）被当前 A 正式 NOTICE 契约以 `NotificationContractError("New revocation notices require the pending audit contract.")` 拒绝；期限缩短预约取消所需的 `QUALIFICATION_LOST` 尚未进入 C 的预约取消原因契约，缩短事务已验证会整体回滚。上述阻塞未绕过，当前仅为内部专项 TESTED，不是正式跨模块联验或完整业务交付。
