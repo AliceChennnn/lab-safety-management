@@ -16,10 +16,16 @@ def _valid_id(value):
     return type(value) is int and 0 < value < 2**63
 
 
-_CREATION_KINDS = (
+_POLICY_KINDS = (
     EquipmentPolicyRequest.Kind.CREATE_CATEGORY,
     EquipmentPolicyRequest.Kind.ADD_EQUIPMENT,
+    EquipmentPolicyRequest.Kind.CHANGE_APPROVAL_MODE,
+    EquipmentPolicyRequest.Kind.CHANGE_QUALIFICATION,
+    EquipmentPolicyRequest.Kind.CHANGE_TRAINING,
+    EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_CATEGORY,
+    EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_MODEL,
 )
+_CREATION_KINDS = _POLICY_KINDS
 
 
 def _invalidate_rows(rows) -> list[int]:
