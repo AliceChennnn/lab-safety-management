@@ -1768,3 +1768,5 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - 另用未提交的严格审计和通知契约预览运行 `workflows.test_eligibility_contract_preview_mysql.EligibilityProviderPreviewMySQLTests` 的 3 项实际联动用例，**3/3 通过，0.176 秒，零跳过、零失败**。覆盖账号禁用本人通知与重复调用、真实负责人审计和首次终止授权保留、第二条负责人通知触发实库约束后整批回滚。两次 Django check、迁移一致性与 32/32 空库迁移通过，测试库和临时实例已清理。正式 A/B 实现合入后复验。
 
 - 2026-12-17，#57 同步 `c0c0b2b`，补齐 `QUALIFICATION_LOST → LEADER/LAB`。资格重授调用维持既有签名，按真实当前当地负责人、预约成员关系、设备及类别共同核验范围，拒绝混入越界 ID 的整批请求。独立 MySQL 8.0.46/InnoDB 相关 **3/3 通过，0.144 秒，0 跳过**，覆盖跨范围、幂等、占用保留及既有账号禁用和策略原因。Django check、迁移一致性、空库迁移 32/32 通过，测试库和实例已清理。
+
+- 2026-12-17，#57 同步含 #61、#62 的 `dfb303f`，实现 `EQUIPMENT_ARCHIVED → LEADER/LAB` 且维持取消签名。RES 将显式 ID 绑定同一台已归档设备，重验当地负责人、同事务的设备归档审计、实际使用及开放故障门禁。自然到期仍优先。独立 MySQL 8.0.46/InnoDB 运行 `reservation.test_reservation_lifecycle_mysql.ReservationLifecycleMySQLTests` 中新增三项归档专项，**3/3 通过，0.150 秒，0 跳过**。系统检查、迁移一致性及空库迁移 32/32 通过。验证使用真实库中的设备和审计夹具。B02 workflow 与正式 NOTICE 留共同基线增量联验。
