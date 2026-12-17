@@ -25,7 +25,7 @@ from org.selectors import get_effective_leader_user_ids
 from qualification import revocation, services
 from qualification.lifecycle import expire_qualifications
 from qualification.models import Qualification
-from qualification.selectors import is_qualification_requirement_satisfied
+from qualification.selectors import is_qualification_requirement_satisfied, require_qualification_for_interval
 from reservation.models import Reservation
 from reservation.selectors import list_unstarted_reservation_details
 from reservation.services import cancel_unstarted_reservations
@@ -225,9 +225,12 @@ def regrant_qualification(*, request_ctx, lab_id, beneficiary_membership_id, cat
                 expired_rows = [item for item in rows if item["end_at"] > row.expires_at]
                 ids = []
                 for item in expired_rows:
-                    if not is_qualification_requirement_satisfied(
-                        membership_id=membership_id, equipment_id=item["equipment_id"], now=ctx.now,
-                    ):
+                    try:
+                        require_qualification_for_interval(
+                            membership_id=membership_id, equipment_id=item["equipment_id"],
+                            start_at=item["start_at"], end_at=item["end_at"], now=ctx.now,
+                        )
+                    except (ResourceNotFound, StateConflict):
                         ids.append(item["id"])
                 for offset in range(0, len(ids), 100):
                     chunk = ids[offset:offset + 100]

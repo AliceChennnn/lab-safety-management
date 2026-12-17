@@ -1,0 +1,15 @@
+{% extends "workspace.html" %}
+{% block title %}重新授予资格{% endblock %}
+{% block content %}
+<h1>{{ lab.name }} · 重新授予资格</h1>
+<p>目标：{{ qualification.username }} · {{ qualification.category_name }}。
+原历史资格保持不变；新资格使用当前培训版本。留空截止时间为永久资格，填写则按临时资格处理。</p>
+<form method="post" class="card">
+    {% csrf_token %}
+    {% include "components/form_fields.html" %}
+    <div class="form-actions">
+        <button class="button" type="submit">确认重新授予</button>
+        <a class="button button--secondary" href="{% url 'qualification:leader_detail' lab.id qualification.id %}">返回资格详情</a>
+    </div>
+</form>
+{% endblock %}

@@ -16,10 +16,12 @@ from org.permissions import require_lab_leader, require_lab_member
 from org.selectors import get_lab_overview
 from qualification import selectors
 from qualification.forms import (
-    QualificationGrantForm, QualificationRejectForm, QualificationRequestForm,
+    QualificationGrantForm, QualificationRegrantForm, QualificationRejectForm,
+    QualificationRequestForm,
 )
 from qualification.models import QualificationRequest
 from workflows import qualification as workflow
+from workflows import qualification_regrant as regrant_workflow
 
 
 def _member_scope(*, user_id, lab_id):
@@ -34,12 +36,16 @@ def _member_scope(*, user_id, lab_id):
     }
 
 
-def _leader_scope(*, user_id, lab_id, request_id=None):
+def _leader_scope(*, user_id, lab_id, request_id=None, qualification_id=None):
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
     require_lab_leader(user_id, lab_id)
     if request_id is not None:
         scope["item"] = selectors.get_qualification_request_in_lab(
             lab_id=lab_id, request_id=request_id,
+        )
+    if qualification_id is not None:
+        scope["qualification"] = selectors.get_lab_qualification(
+            lab_id=lab_id, qualification_id=qualification_id,
         )
     return scope
 
@@ -184,3 +190,65 @@ def grant(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
     )
     messages.success(request, f"资格 #{qualification.pk} 已授予。")
     return redirect("qualification:request_list", lab_id=lab_id)
+
+
+@business_read_page("qualification/leader_list.html")
+def leader_list(request, *, user_id, lab_id):
+    scope = _leader_scope(user_id=user_id, lab_id=lab_id)
+    now = timezone.now()
+    return {
+        **scope,
+        "current": selectors.list_lab_current_qualifications(lab_id=lab_id, now=now),
+        "history": selectors.list_lab_qualification_history(lab_id=lab_id),
+    }
+
+
+@business_read_page("qualification/leader_detail.html")
+def leader_detail(request, *, user_id, lab_id, qualification_id):
+    scope = _leader_scope(user_id=user_id, lab_id=lab_id, qualification_id=qualification_id)
+    return {**scope, "qualification": scope["qualification"]}
+
+
+_revoke_post = protected_page(
+    methods=("POST",), post_scope=_leader_scope,
+    result_list="qualification:leader_detail",
+    result_params=("lab_id", "qualification_id"), result_label="查看资格详情",
+)
+
+
+@_revoke_post
+def revoke(request, *, request_ctx, lab_id, qualification_id, scope):
+    if not StrictForm(request.POST).is_valid():
+        raise InvalidInput()
+    regrant_workflow.revoke_qualification(
+        request_ctx=request_ctx, lab_id=lab_id, qualification_id=qualification_id,
+    )
+    messages.success(request, f"资格 #{qualification_id} 已撤销。")
+    return redirect("qualification:leader_detail", lab_id=lab_id, qualification_id=qualification_id)
+
+
+@protected_page(
+    "qualification/regrant_form.html", methods=("GET", "HEAD", "POST"),
+    post_scope=_leader_scope,
+    result_list="qualification:leader_detail",
+    result_params=("lab_id", "qualification_id"), result_label="查看资格详情",
+)
+def regrant(request, *, lab_id, user_id=None, request_ctx=None, scope=None, qualification_id):
+    target = selectors.get_lab_qualification(lab_id=lab_id, qualification_id=qualification_id)
+    if request.method != "POST":
+        scope = _leader_scope(user_id=user_id, lab_id=lab_id, qualification_id=qualification_id)
+        return {**scope, "qualification": target, "form": QualificationRegrantForm()}
+    form = QualificationRegrantForm(request.POST)
+    if not form.is_valid():
+        return render(request, "qualification/regrant_form.html",
+                      {**scope, "qualification": target, "form": form}, status=400)
+    result = regrant_workflow.regrant_qualification(
+        request_ctx=request_ctx, lab_id=lab_id,
+        beneficiary_membership_id=target.membership_id, category_id=target.category_id,
+        trainer=form.cleaned_data["trainer"], training_date=form.cleaned_data["training_date"],
+        training_evidence=form.cleaned_data["training_evidence"],
+        expires_at=form.cleaned_data.get("expires_at"),
+    )
+    messages.success(request, f"资格 #{result.qualification.pk} 已重新授予，历史记录已保留。")
+    return redirect("qualification:leader_detail", lab_id=lab_id,
+                    qualification_id=result.qualification.pk)
