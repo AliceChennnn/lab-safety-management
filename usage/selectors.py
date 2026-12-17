@@ -1,12 +1,16 @@
 from datetime import UTC, datetime
 
-from django.db.models import Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils.timezone import is_aware
 
 from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable
+from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
 
-from .models import ActiveUsage, UsageRecord
+from .models import ActiveUsage, UsageAnomaly, UsageRecord
+
+
+MAX_USAGE_EXPIRY_BATCH = 100
 
 
 def current_usage_rows(member, *, manage=False, include_confirmed_result=False):
@@ -40,6 +44,63 @@ def current_usage_detail(membership, usage_id, *, manage=False):
 def _validate_id(value: int) -> None:
     if type(value) is not int or not 0 < value < 2**63:
         raise InvalidInput()
+
+
+def _actual_usage_rows(lab_id: int | None):
+    rows = UsageRecord.objects.filter(
+        ended_at__isnull=True, reservation__status=Reservation.Status.IN_USE,
+        activeusage__equipment_id=F("reservation__equipment_id"),
+        reservation__equipment__lab_id=F("reservation__membership__lab_id"),
+        reservation__equipment__category__lab_id=F("reservation__membership__lab_id"),
+    )
+    if lab_id is not None:
+        _validate_id(lab_id)
+        rows = rows.filter(reservation__membership__lab_id=lab_id)
+    return rows
+
+
+def _unreported_overdue_usages(lab_id: int | None):
+    already_overdue = UsageAnomaly.objects.filter(usage_id=OuterRef("pk"), anomaly_type=UsageAnomaly.Type.OVERDUE)
+    return _actual_usage_rows(lab_id).filter(~Exists(already_overdue))
+
+
+def list_actual_usage_details(
+    *, lab_id: int, membership_id: int | None = None, equipment_id: int | None = None,
+    category_id: int | None = None, user_id: int | None = None, after_id: int = 0,
+    limit: int = MAX_USAGE_EXPIRY_BATCH,
+) -> list[dict]:
+    """Read actual occupations in a verified lab scope, including ended memberships."""
+    _validate_id(lab_id)
+    if (type(after_id) is not int or not 0 <= after_id < 2**63
+            or type(limit) is not int or not 0 < limit <= MAX_USAGE_EXPIRY_BATCH):
+        raise InvalidInput()
+    filters = {
+        "reservation__membership_id": membership_id,
+        "reservation__equipment_id": equipment_id,
+        "reservation__equipment__category_id": category_id,
+        "reservation__membership__user_id": user_id,
+    }
+    filters = {name: value for name, value in filters.items() if value is not None}
+    for value in filters.values():
+        _validate_id(value)
+    return list(_actual_usage_rows(lab_id).filter(pk__gt=after_id, **filters).order_by("pk").values(
+        "id", "started_at", "authorization_ended_at",
+        membership_id=F("reservation__membership_id"), equipment_id=F("reservation__equipment_id"),
+        user_id=F("reservation__membership__user_id"), reservation_end_at=F("reservation__end_at"),
+    )[:limit])
+
+
+def list_due_usage_ids(
+    *, now: datetime, lab_id: int | None = None, after_id: int = 0, limit: int = MAX_USAGE_EXPIRY_BATCH,
+) -> list[int]:
+    """Read bounded candidates for their first OVERDUE event."""
+    if (not isinstance(now, datetime) or not is_aware(now)
+            or type(after_id) is not int or not 0 <= after_id < 2**63
+            or type(limit) is not int or not 0 < limit <= MAX_USAGE_EXPIRY_BATCH):
+        raise InvalidInput()
+    return list(_unreported_overdue_usages(lab_id).filter(
+        pk__gt=after_id, reservation__end_at__lte=now,
+    ).order_by("pk").values_list("pk", flat=True)[:limit])
 
 
 def get_active_usage(equipment_id: int) -> UsageRecord | None:
