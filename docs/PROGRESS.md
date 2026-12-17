@@ -1719,3 +1719,12 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - 基于 C 资格到期 `2e3a3e3` 和 #57 范围查询 `9e7e4c7`。在调用方的公共事务及必要锁内重验管理员、真实禁用账号或当地负责人，以及实际使用范围和占用。账号禁用、策略变更、资格丧失复用同一审计与通知实现。成员退出或移除待单独确认关系绑定和操作者。
 - macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。本批运行 `workflows.test_usage_overdue_mysql.UsageOverdueMySQLTests` 中新增的 4 项定向测试，**4/4 通过，0.194 秒，零跳过、零失败**。覆盖角色和禁用账号绑定、真实范围与占用、无效审计回执后的原子回滚。
 - 另用未提交的严格审计和通知契约预览运行 `workflows.test_eligibility_contract_preview_mysql.EligibilityProviderPreviewMySQLTests` 的 3 项实际联动用例，**3/3 通过，0.176 秒，零跳过、零失败**。覆盖账号禁用本人通知与重复调用、真实负责人审计和首次终止授权保留、第二条负责人通知触发实库约束后整批回滚。两次 Django check、迁移一致性与 32/32 空库迁移通过，测试库和临时实例已清理。正式 A/B 实现合入后复验。
+
+### M3.B01 完整账号禁用恢复业务（本地分支完成，正式公共依赖待合入）
+
+- `feature/account-disable-restore` 已同步 `origin/main` `13c7ada`、#62 审计契约与 #57 联动接口；保留 `f15ce0d` 的账号、会话、请假、设备申请及通知基础。
+- workflow 按真实账号枚举所有实验室与成员关系并锁用户（操作者、目标、有效负责人）、实验室、成员关系、未执行预约、实际使用及占用；锁后重验 Session 与实际管理员权限；在用户保存点前以 SYSTEM/LAB 独立处理自然到期预约并写审计通知；账号保存点内更新账号/会话版本、写账号审计通知、失效设备申请与待审请假、按实验室及原成员关系分组调用 #57 `cancel_unstarted_reservations(reason_code="ACCOUNT_DISABLED", affected_user_id=...)` 写 `RESERVATION_CANCELLED` 审计通知、调用 #57 `mark_usage_anomalies_with_events(anomaly_type=ACCOUNT_DISABLED)` 标记使用异常并保留 `ActiveUsage` 与 `IN_USE` 预约；恢复只切回账号启用，不清会话版本、不复活旧预约/待办/终止授权。
+- 正式平台账号管理页面已恢复并接入实际 workflow；模板文案同步完整禁用后果。未修改 C 的预约/使用/机构生产代码。
+- 本分支真实 MySQL 8.0.46/InnoDB 运行 `workflows.test_account_disable_mysql accounts.test_account_pages_mysql`，**20/20 通过，37.824 秒，0 跳过**。覆盖跨实验室取消仅影响目标账号、同成员关系批量、自然到期先于拒绝保存点、保留其他成员预约、恢复不复活旧会话、账号/请假/预约/使用通知失败整批回滚、权限/自禁用/最后管理员/并发会话、正式页面权限。
+- 使用异常成功直通仅发生在临时集成分支 `temp/b01-notice-integration`（本地提交 `1e122d6`，未推送、不并入生产分支）：仅在临时分支扩展 NOTICE 异常白名单后，`test_disable_marks_active_usage_anomaly_and_keeps_occupation` 与迟到通知失败回滚用例 2/2 通过。当前共同 main 的 NOTICE 仍拒绝新失权异常键，故正式 B01 PR 待 A 正式 NOTICE 契约合入后复验；`#57` 尚未合入 main，也未将临时契约作为正式生产实现。
+- #61/#62 正式 PR 当前无评审意见；#56 已由 B APPROVE；#57 取消原因列表仍缺 `QUALIFICATION_LOST`，已在 #59 请求 C 增补。
