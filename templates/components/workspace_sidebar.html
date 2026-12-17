@@ -1,7 +1,13 @@
 <ul class="nav-list">
+    <li><a class="nav-link" href="{% url 'announcements:list' %}">平台公告</a></li>
+    {% if lab.is_member %}<li><a class="nav-link" href="{% url 'announcements:list' lab.id %}">实验室公告</a></li>{% endif %}
     {% if platform %}
+    <li><a class="nav-link" href="{% url 'org:governance_labs' %}">实验室治理</a></li>
     <li><a class="nav-link" href="{% url 'org:creation_review_list' %}"{% if request.resolver_match.view_name == 'org:creation_review_list' %} aria-current="page"{% endif %}>实验室创建审批{% include "components/pending_badge.html" %}</a></li>
+    <li><a class="nav-link" href="{% url 'accounts:platform_accounts' %}"{% if request.resolver_match.view_name == 'accounts:platform_accounts' %} aria-current="page"{% endif %}>账号管理</a></li>
+    <li><a class="nav-link" href="{% url 'audit:platform_list' %}"{% if request.resolver_match.view_name == 'audit:platform_list' %} aria-current="page"{% endif %}>审计查询</a></li>
     {% else %}
+    <li><a class="nav-link" href="{% url 'org:membership_history' %}">我的历史成员关系</a></li>
     <li><a class="nav-link" href="{% url 'org:my_labs' %}"{% if request.resolver_match.view_name == 'org:my_labs' %} aria-current="page"{% endif %}>我的实验室</a></li>
     <li><a class="nav-link" href="{% url 'org:lab_discovery' %}"{% if request.resolver_match.view_name == 'org:lab_discovery' %} aria-current="page"{% endif %}>实验室发现</a></li>
     <li><a class="nav-link" href="{% url 'org:my_creation_requests' %}"{% if request.resolver_match.view_name == 'org:my_creation_requests' %} aria-current="page"{% endif %}>我的创建申请</a></li>
@@ -14,6 +20,7 @@
         <li><a class="nav-link" href="{% url 'leave:reviews' review_lab.id %}">请假审批</a></li>
         <li><a class="nav-link" href="{% url 'org:lab_home' review_lab.id %}">{{ review_lab.name }}</a></li>
         <li><a class="nav-link" href="{% url 'org:join_review_list' review_lab.id %}"{% if request.resolver_match.view_name == 'org:join_review_list' %} aria-current="page"{% endif %}>加入审批{% include "components/pending_badge.html" %}</a></li>
+        <li><a class="nav-link" href="{% url 'audit:lab_list' review_lab.id %}"{% if request.resolver_match.view_name == 'audit:lab_list' %} aria-current="page"{% endif %}>审计查询</a></li>
     {% endif %}
     {% endif %}
 </ul>
