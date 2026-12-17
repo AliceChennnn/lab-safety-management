@@ -1,6 +1,8 @@
 from uuid import uuid4
 from dataclasses import replace
+from unittest.mock import patch
 
+from django.contrib.sessions.models import Session
 from django.utils import timezone
 from datetime import timedelta
 
@@ -11,7 +13,9 @@ from common.context import RequestContext
 from common.exceptions import AccessDenied, ResourceNotFound, StateConflict
 from equipment.models import Equipment, EquipmentCategory
 from org.models import Lab, LabMembership
+from qualification.models import Qualification
 from reservation.models import Reservation
+from usage.models import ActiveUsage, UsageRecord
 from tests.mysql import BusinessMySQLTestCase
 
 from . import equipment_policy as workflow
@@ -87,6 +91,142 @@ class EquipmentPolicyWorkflowTests(BusinessMySQLTestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.status, "PENDING")
         self.assertFalse(other_category.policy_version != 1)
+
+    def test_invalid_session_does_not_expire_or_change_policy(self):
+        now = timezone.now()
+        equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="IS1")
+        booking = Reservation.objects.create(
+            membership=self.membership, equipment=equipment, start_at=now - timedelta(minutes=1),
+            end_at=now + timedelta(hours=1), effective_end_at=now + timedelta(hours=1),
+            status="PENDING", approval_method="MANUAL", lab_name_snapshot="PolicyLab",
+            equipment_name_snapshot="E",
+        )
+        Session.objects.filter(pk=self.req_ctx.session_key).update(
+            expire_date=now - timedelta(days=1),
+        )
+        with self.assertRaises(Exception):
+            workflow.submit_policy_change(
+                request_ctx=self.req_ctx, lab_id=self.lab.pk,
+                kind="CHANGE_CATEGORY_APPROVAL_MODE", target_id=self.category.pk,
+                value="MANUAL", reason="expired session",
+            )
+        booking.refresh_from_db()
+        self.category.refresh_from_db()
+        self.assertEqual(booking.status, "PENDING")
+        self.assertEqual((self.category.approval_mode, self.category.policy_version), ("AUTO", 1))
+
+    def test_authority_change_after_preflight_is_revalidated(self):
+        def demote(*args, **kwargs):
+            LabMembership.objects.filter(pk=self.membership.pk).update(role="MEMBER")
+        with patch.object(workflow, "_pre_expire", side_effect=demote):
+            with self.assertRaises(AccessDenied):
+                workflow.submit_policy_change(
+                    request_ctx=self.req_ctx, lab_id=self.lab.pk,
+                    kind="CHANGE_CATEGORY_APPROVAL_MODE", target_id=self.category.pk,
+                    value="MANUAL", reason="lost leadership",
+                )
+        self.category.refresh_from_db()
+        self.assertEqual((self.category.approval_mode, self.category.policy_version), ("AUTO", 1))
+
+    def test_later_batch_audit_failure_rolls_back_all_batches(self):
+        now = timezone.now()
+        equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="RF1")
+        Reservation.objects.bulk_create([
+            Reservation(
+                membership=self.membership, equipment=equipment,
+                start_at=now + timedelta(hours=2, minutes=i),
+                end_at=now + timedelta(hours=3, minutes=i),
+                effective_end_at=now + timedelta(hours=3, minutes=i), status="PENDING",
+                approval_method="MANUAL", lab_name_snapshot="PolicyLab",
+                equipment_name_snapshot="E",
+            )
+            for i in range(101)
+        ])
+        original = workflow.audit.record_event
+        count = {"value": 0}
+
+        def fail_on_101(*args, **kwargs):
+            count["value"] += 1
+            if count["value"] == 101:
+                raise RuntimeError("later batch audit failure")
+            return original(*args, **kwargs)
+
+        with patch.object(workflow.audit, "record_event", side_effect=fail_on_101):
+            with self.assertRaises(RuntimeError):
+                workflow.submit_policy_change(
+                    request_ctx=self.req_ctx, lab_id=self.lab.pk,
+                    kind="CHANGE_CATEGORY_TRAINING", target_id=self.category.pk,
+                    value="New training", reason="rollback all batches",
+                )
+        self.category.refresh_from_db()
+        self.assertEqual(self.category.training_version, 1)
+        self.assertEqual(Reservation.objects.filter(status="PENDING").count(), 101)
+        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_CANCELLED").exists())
+
+    def test_independent_expiry_survives_rejected_business_change(self):
+        now = timezone.now()
+        expires = now - timedelta(minutes=1)
+        qualification = Qualification.objects.create(
+            membership=self.membership, category=self.category,
+            status="ACTIVE", active_marker=1, valid_from=now - timedelta(days=5),
+            expires_at=expires, granted_by=self.actor, granted_at=now - timedelta(days=5),
+            trainer="Trainer", training_date=(now - timedelta(days=5)).date(),
+            training_evidence="evidence", training_version=1,
+            lab_name_snapshot="PolicyLab", category_name_snapshot="Cat",
+        )
+        with patch.object(workflow.policy, "submit_policy_change", side_effect=StateConflict("rejected")):
+            with self.assertRaises(StateConflict):
+                workflow.submit_policy_change(
+                    request_ctx=self.req_ctx, lab_id=self.lab.pk,
+                    kind="CHANGE_CATEGORY_APPROVAL_MODE", target_id=self.category.pk,
+                    value="MANUAL", reason="business rejection",
+                )
+        qualification.refresh_from_db()
+        self.category.refresh_from_db()
+        self.assertEqual((qualification.status, qualification.invalidated_reason), ("EXPIRED", "EXPIRED"))
+        self.assertEqual((self.category.approval_mode, self.category.policy_version), ("AUTO", 1))
+
+    def test_more_than_100_active_usages_are_reevaluated_in_batches(self):
+        now = timezone.now()
+        Equipment.objects.bulk_create([
+            Equipment(lab=self.lab, category=self.category, name=f"E{i}", asset_code=f"U{i}")
+            for i in range(101)
+        ])
+        equipments = list(Equipment.objects.filter(lab=self.lab).order_by("pk"))
+        Reservation.objects.bulk_create([
+            Reservation(
+                membership=self.membership, equipment=equipment, start_at=now - timedelta(minutes=5),
+                end_at=now + timedelta(hours=1), effective_end_at=now + timedelta(hours=1),
+                status="IN_USE", approval_method="AUTO", lab_name_snapshot="PolicyLab",
+                equipment_name_snapshot=equipment.name,
+            )
+            for equipment in equipments
+        ])
+        bookings = list(Reservation.objects.filter(equipment__in=equipments).order_by("pk"))
+        UsageRecord.objects.bulk_create([
+            UsageRecord(reservation=booking, started_at=now - timedelta(minutes=5),
+                        start_condition="NORMAL")
+            for booking in bookings
+        ])
+        usages = list(UsageRecord.objects.filter(reservation__in=bookings).order_by("pk"))
+        ActiveUsage.objects.bulk_create([
+            ActiveUsage(equipment=usage.reservation.equipment, usage=usage) for usage in usages
+        ])
+        calls = []
+
+        def capture(**kwargs):
+            calls.append(list(kwargs["usage_ids"]))
+            return []
+
+        with patch.object(workflow, "mark_usage_anomalies_with_events", side_effect=capture):
+            workflow.submit_policy_change(
+                request_ctx=self.req_ctx, lab_id=self.lab.pk,
+                kind="CHANGE_CATEGORY_TRAINING", target_id=self.category.pk,
+                value="New training", reason="usage re-eval",
+            )
+        self.assertEqual([len(call) for call in calls], [100, 1])
+        self.assertEqual(set(calls[0] + calls[1]), {usage.pk for usage in usages})
+        self.assertEqual(ActiveUsage.objects.filter(equipment__in=equipments).count(), 101)
 
     def test_multi_leader_approval_binds_real_request_and_writes_both_audits(self):
         reviewer = User.objects.create_user(username="policy-reviewer")
