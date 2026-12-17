@@ -43,6 +43,7 @@ _CANCEL_REASON_ROLES = {
     "QUALIFICATION_EXPIRED": frozenset({ActorRole.SYSTEM}),
     "QUALIFICATION_LOST": frozenset({ActorRole.LEADER}),
     "POLICY_CHANGED": frozenset({ActorRole.LEADER}),
+    "EQUIPMENT_ARCHIVED": frozenset({ActorRole.LEADER}),
     "OWNER_CANCELLED": frozenset({ActorRole.MEMBER, ActorRole.LEADER}),
     "LEADER_CANCELLED": frozenset({ActorRole.LEADER}),
 }

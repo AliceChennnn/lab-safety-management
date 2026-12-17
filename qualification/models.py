@@ -94,6 +94,7 @@ class QualificationRequest(models.Model):
     training_evidence = models.TextField(max_length=500, validators=[MaxLengthValidator(500)])
     expected_training_version = models.PositiveBigIntegerField(validators=[MinValueValidator(1)])
     status = models.CharField(max_length=16, choices=Status, default=Status.PENDING, db_collation="utf8mb4_0900_bin")
+    invalidated_reason = models.CharField(max_length=64, blank=True, default="")
     created_at = models.DateTimeField(default=timezone.now)
     reviewed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
