@@ -22,7 +22,7 @@ def validate(ctx, action, result, reason_code, before, after):
                  and after == {"status": "REVOKED", "invalidated_reason": "REVOKED"})
     else:
         role = {"MEMBER_EXIT": ActorRole.MEMBER, "MEMBER_REMOVED": ActorRole.LEADER,
-                "LAB_DISSOLVED": ActorRole.PLATFORM_ADMIN}.get(
+                "LAB_DISSOLVED": ActorRole.PLATFORM_ADMIN, "POLICY_CHANGED": ActorRole.LEADER}.get(
             after.get("invalidated_reason")
         )
         old = "ACTIVE" if action == "QUALIFICATION_INVALIDATED" else "PENDING"

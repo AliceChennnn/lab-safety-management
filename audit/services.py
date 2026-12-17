@@ -53,6 +53,8 @@ class Action(StrEnum):
     EQUIPMENT_POLICY_APPROVED = "EQUIPMENT_POLICY_APPROVED"
     EQUIPMENT_POLICY_REJECTED = "EQUIPMENT_POLICY_REJECTED"
     EQUIPMENT_POLICY_INVALIDATED = "EQUIPMENT_POLICY_INVALIDATED"
+    EQUIPMENT_POLICY_CHANGED = "EQUIPMENT_POLICY_CHANGED"
+    EQUIPMENT_ARCHIVED = "EQUIPMENT_ARCHIVED"
     LAB_LEADER_APPOINTED = "LAB_LEADER_APPOINTED"
     LAB_LEADER_REMOVED = "LAB_LEADER_REMOVED"
     LAB_MEMBER_LEFT = "LAB_MEMBER_LEFT"
@@ -105,6 +107,8 @@ _EQUIP_TARGETS = {
     Action.EQUIPMENT_CREATED: "EQUIPMENT",
     Action.EQUIPMENT_EDITED: "EQUIPMENT",
     Action.EQUIPMENT_BOOKING_CLOSED: "EQUIPMENT",
+    Action.EQUIPMENT_ARCHIVED: "EQUIPMENT",
+    Action.EQUIPMENT_POLICY_CHANGED: "EQUIPMENT_CATEGORY",
     **{action: "EQUIPMENT_POLICY_REQUEST" for action in _POLICY_STATUS},
 }
 
@@ -317,7 +321,12 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
         allowed_target = org_rule.target_type
     target_type = target_type or ""
     if target_type or target_id is not None:
-        if action is Action.PROTECTED_ACCESS or target_type != allowed_target or not _valid_id(target_id):
+        if action is Action.PROTECTED_ACCESS or not _valid_id(target_id):
+            raise ValueError("Target is not allowed for this audit action.")
+        if action is Action.EQUIPMENT_POLICY_CHANGED:
+            if target_type not in ("EQUIPMENT_CATEGORY", "EQUIPMENT"):
+                raise ValueError("Target is not allowed for this audit action.")
+        elif target_type != allowed_target:
             raise ValueError("Target is not allowed for this audit action.")
     elif result == Result.SUCCESS and action not in _QUERY_ACTIONS:
         raise ValueError("Success requires a target.")
@@ -498,6 +507,16 @@ def _validate_lab_join_invalidated_payload(before_data, after_data):
 
 
 def _validate_equipment_payload(action, before, after):
+    if action is Action.EQUIPMENT_ARCHIVED:
+        if (before != {"status": "AVAILABLE"} or after != {"status": "ARCHIVED", "booking_open": False}):
+            raise ValueError("Invalid ordinary equipment archive snapshot.")
+        return
+    if action is Action.EQUIPMENT_POLICY_CHANGED:
+        if (type(before) is not dict or type(after) is not dict or before.keys() != {"policy_version"}
+                or not _valid_id(before.get("policy_version")) or after.keys() != {"policy_version"}
+                or not _valid_id(after.get("policy_version")) or after["policy_version"] <= before["policy_version"]):
+            raise ValueError("Invalid direct policy change snapshot.")
+        return
     if action is Action.EQUIPMENT_BOOKING_CLOSED:
         if (type(before) is not dict or set(before) != {"booking_open"} or before["booking_open"] is not True
                 or type(after) is not dict or set(after) != {"booking_open"} or after["booking_open"] is not False):
