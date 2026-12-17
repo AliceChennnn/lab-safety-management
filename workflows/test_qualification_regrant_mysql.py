@@ -1,5 +1,4 @@
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -10,14 +9,16 @@ from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog
 from common.context import RequestContext
-from common.exceptions import AuthRequired, InvalidInput, StateConflict
+from common.exceptions import AuthRequired, StateConflict
 from notice import services as notice_services
+from notice.models import Notification
 from notice.services import NotificationContractError
 from equipment.models import Equipment, EquipmentCategory
 from org.models import Lab, LabMembership
 from qualification.models import Qualification
-from reservation.models import Reservation
+from reservation.models import Reservation, ReservationSlot
 from tests.mysql import BusinessMySQLTestCase
+from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
 from workflows.qualification_regrant import regrant_qualification, revoke_qualification
 
 
@@ -67,10 +68,9 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
             effective_end_at=self.now + timedelta(hours=2), status="APPROVED", approval_method="AUTO",
             lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
         )
-        with patch("workflows.qualification_regrant.notice.create_notification") as sent:
-            result = revoke_qualification(
-                request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
-            )
+        result = revoke_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+        )
         self.assertTrue(result.changed)
         row.refresh_from_db()
         booking.refresh_from_db()
@@ -78,7 +78,10 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
         self.assertEqual((booking.status, booking.cancel_reason), ("CANCELLED", "QUALIFICATION_REVOKED"))
         self.assertTrue(AuditLog.objects.filter(action="QUALIFICATION_REVOKED", target_id=row.pk).exists())
         self.assertTrue(AuditLog.objects.filter(action="RESERVATION_CANCELLED", target_id=booking.pk).exists())
-        self.assertEqual(sent.call_count, 2)
+        self.assertEqual(
+            set(Notification.objects.filter(recipient=self.member_user).values_list("event_key", flat=True)),
+            {f"qualification:{row.pk}:2:revoked", f"reservation:{booking.pk}:1:cancelled"},
+        )
 
     def test_revoke_formal_notice_contract_failure_rolls_back_business_change(self):
         row = self.grant()
@@ -106,16 +109,9 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
             effective_end_at=self.now + timedelta(hours=3), status="APPROVED", approval_method="AUTO",
             lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
         )
-        real_create_notification = notice_services.create_notification
-        def create_notification(**kwargs):
-            if kwargs["event_type"] == "QUALIFICATION_REVOKED":
-                return SimpleNamespace(recipient_id=kwargs["recipient_id"])
-            return real_create_notification(**kwargs)
-        with patch("workflows.qualification_regrant.notice.create_notification",
-                   side_effect=create_notification):
-            result = revoke_qualification(
-                request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
-            )
+        result = revoke_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+        )
         row.refresh_from_db()
         due.refresh_from_db()
         future.refresh_from_db()
@@ -127,6 +123,15 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
             action="RESERVATION_CANCELLED", target_id=due.pk,
         ).exists())
         self.assertEqual((future.status, future.cancel_reason), ("CANCELLED", "QUALIFICATION_REVOKED"))
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"qualification:{row.pk}:2:revoked",
+        ).exists())
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"reservation:{due.pk}:1:expired",
+        ).exists())
+        self.assertFalse(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"reservation:{due.pk}:1:cancelled",
+        ).exists())
 
     def test_regrant_expires_due_pending_reservation_without_marking_qualification_lost(self):
         old = self.grant()
@@ -205,57 +210,138 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
             effective_end_at=self.now + timedelta(days=20), status="APPROVED", approval_method="AUTO",
             lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
         )
-        with patch("workflows.qualification_regrant.notice.create_notification"):
-            extended = regrant_qualification(
-                request_ctx=self.request_ctx, lab_id=self.lab.pk,
-                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
-                expires_at=self.now + timedelta(days=90), **self.training,
-            )
+        extended = regrant_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk,
+            beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+            expires_at=self.now + timedelta(days=90), **self.training,
+        )
         booking.refresh_from_db()
         old.refresh_from_db()
         self.assertEqual(booking.status, "APPROVED")
         self.assertEqual((old.status, old.active_marker), ("SUPERSEDED", None))
         self.assertEqual(extended.qualification.status, "ACTIVE")
-        with patch("workflows.qualification_regrant.notice.create_notification"):
-            permanent = regrant_qualification(
-                request_ctx=self.request_ctx, lab_id=self.lab.pk,
-                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
-                expires_at=None, **self.training,
-            )
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"qualification:{extended.qualification.pk}:1:granted",
+        ).exists())
+        permanent = regrant_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk,
+            beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+            expires_at=None, **self.training,
+        )
         extended.qualification.refresh_from_db()
         self.assertEqual(extended.qualification.status, "SUPERSEDED")
         self.assertIsNone(permanent.qualification.expires_at)
         self.assertEqual(permanent.qualification.status, "ACTIVE")
 
-    def test_shortening_rolls_back_until_qualification_lost_contract_ready(self):
+    def test_shortening_cancels_only_bookings_without_full_coverage(self):
         old = self.grant()
-        booking = Reservation.objects.create(
+        kept = Reservation.objects.create(
             membership=self.member, equipment=self.equipment,
             start_at=self.now + timedelta(days=1), end_at=self.now + timedelta(days=20),
             effective_end_at=self.now + timedelta(days=20), status="APPROVED", approval_method="AUTO",
             lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
         )
-        with patch("workflows.qualification_regrant.notice.create_notification"):
-            with self.assertRaises(InvalidInput):
+        lost = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now + timedelta(days=1), end_at=self.now + timedelta(days=40),
+            effective_end_at=self.now + timedelta(days=40), status="APPROVED", approval_method="AUTO",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        result = regrant_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk,
+            beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+            expires_at=self.now + timedelta(days=30), **self.training,
+        )
+        old.refresh_from_db()
+        kept.refresh_from_db()
+        lost.refresh_from_db()
+        self.assertEqual((old.status, old.active_marker, old.invalidated_reason), ("SUPERSEDED", None, "SUPERSEDED"))
+        self.assertEqual(result.qualification.status, "ACTIVE")
+        self.assertEqual(kept.status, "APPROVED")
+        self.assertEqual((lost.status, lost.cancel_reason), ("CANCELLED", "QUALIFICATION_LOST"))
+        self.assertTrue(AuditLog.objects.filter(
+            action="RESERVATION_CANCELLED", target_id=lost.pk, reason_code="QUALIFICATION_LOST",
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_CANCELLED", target_id=kept.pk).exists())
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"qualification:{result.qualification.pk}:1:granted",
+        ).exists())
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"reservation:{lost.pk}:1:cancelled",
+        ).exists())
+        self.assertFalse(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"reservation:{kept.pk}:1:cancelled",
+        ).exists())
+
+    def test_shortening_notice_failure_rolls_back_grant_qualification_lost_and_cancellation(self):
+        old = self.grant()
+        lost = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now + timedelta(days=1), end_at=self.now + timedelta(days=40),
+            effective_end_at=self.now + timedelta(days=40), status="APPROVED", approval_method="AUTO",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        real_create_notification = notice_services.create_notification
+        def fail_on_reservation_cancelled(**kwargs):
+            if kwargs["event_type"] == "RESERVATION_CANCELLED":
+                raise NotificationContractError("injected reservation notice failure")
+            return real_create_notification(**kwargs)
+        with patch("workflows.qualification_regrant.notice.create_notification",
+                   side_effect=fail_on_reservation_cancelled):
+            with self.assertRaises(NotificationContractError):
                 regrant_qualification(
                     request_ctx=self.request_ctx, lab_id=self.lab.pk,
                     beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
-                    expires_at=self.now + timedelta(days=10), **self.training,
+                    expires_at=self.now + timedelta(days=30), **self.training,
                 )
         old.refresh_from_db()
-        booking.refresh_from_db()
+        lost.refresh_from_db()
         self.assertEqual((old.status, old.active_marker), ("ACTIVE", 1))
-        self.assertEqual(booking.status, "APPROVED")
         self.assertEqual(Qualification.objects.count(), 1)
+        self.assertEqual(lost.status, "APPROVED")
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_GRANTED").exists())
+        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_CANCELLED", target_id=lost.pk).exists())
+        self.assertFalse(Notification.objects.filter(event_type="QUALIFICATION_GRANTED").exists())
+
+    def test_revoke_marks_actual_usage_anomaly_and_preserves_occupation(self):
+        row = self.grant()
+        start = self.now - timedelta(minutes=10)
+        end = self.now + timedelta(hours=1)
+        booking = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=start, end_at=end, effective_end_at=end, status="IN_USE", approval_method="AUTO",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        ReservationSlot.objects.create(reservation=booking, equipment=self.equipment, slot_start=start)
+        usage = UsageRecord.objects.create(reservation=booking, started_at=start, start_condition="NORMAL")
+        active = ActiveUsage.objects.create(usage=usage, equipment=self.equipment)
+        result = revoke_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+        )
+        booking.refresh_from_db()
+        usage.refresh_from_db()
+        self.assertTrue(result.changed)
+        self.assertEqual(booking.status, "IN_USE")
+        self.assertIsNone(usage.ended_at)
+        self.assertEqual(usage.authorization_end_reason, "QUALIFICATION_LOST")
+        self.assertTrue(ActiveUsage.objects.filter(pk=active.pk).exists())
+        self.assertTrue(UsageAnomaly.objects.filter(
+            usage=usage, anomaly_type="QUALIFICATION_LOST",
+        ).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action="USAGE_ANOMALY_MARKED", target_type="USAGE_RECORD", target_id=usage.pk,
+        ).exists())
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_type="USAGE_ANOMALY_USER",
+        ).exists())
 
     def test_regrant_workflow_supersedes_history_and_writes_grant_audit(self):
         old = self.grant()
-        with patch("workflows.qualification_regrant.notice.create_notification") as sent:
-            result = regrant_qualification(
-                request_ctx=self.request_ctx, lab_id=self.lab.pk,
-                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
-                expires_at=self.now + timedelta(days=30), **self.training,
-            )
+        result = regrant_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk,
+            beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+            expires_at=self.now + timedelta(days=30), **self.training,
+        )
         old.refresh_from_db()
         new = result.qualification
         self.assertEqual(result.superseded_id, old.pk)
@@ -263,4 +349,9 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
         self.assertEqual((new.status, new.active_marker), ("ACTIVE", 1))
         self.assertEqual(new.training_version, self.category.training_version)
         self.assertTrue(AuditLog.objects.filter(action="QUALIFICATION_GRANTED", target_id=new.pk).exists())
-        self.assertEqual(sent.call_count, 1)
+        notifications = Notification.objects.filter(recipient=self.member_user)
+        self.assertEqual(
+            set(notifications.values_list("event_key", flat=True)),
+            {f"qualification:{new.pk}:1:granted"},
+        )
+        self.assertFalse(notifications.filter(event_type="QUALIFICATION_REVOKED").exists())

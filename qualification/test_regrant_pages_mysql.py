@@ -96,20 +96,26 @@ class QualificationRegrantPagesMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(self.member_client.get(self.root + f"{self.qualification.pk}/").status_code, 403)
         self.assertEqual(self.member_client.get(self.root + f"{self.qualification.pk}/regrant/").status_code, 403)
         regrant_url = self.root + f"{self.qualification.pk}/regrant/"
+        revoke_url = self.root + f"{self.qualification.pk}/revoke/"
         self.assertEqual(self.post(self.member_client, regrant_url, **self.form_data()).status_code, 403)
+        self.assertEqual(self.post(self.member_client, revoke_url).status_code, 403)
         self.assertEqual(self.outside_client.get(self.root).status_code, 404)
         self.assertEqual(self.outside_client.get(regrant_url).status_code, 404)
+        self.assertEqual(self.post(self.outside_client, revoke_url).status_code, 404)
         missing_csrf = self.leader_client.post(regrant_url, self.form_data())
         self.assertEqual(missing_csrf.status_code, 403)
+        self.assertEqual(self.leader_client.post(revoke_url, {}).status_code, 403)
         self.assertEqual(Qualification.objects.count(), 1)
         LabMembership.objects.filter(user=self.leader, lab=self.lab).update(role="MEMBER")
         self.assertEqual(self.leader_client.get(regrant_url).status_code, 403)
         self.assertEqual(self.post(self.leader_client, regrant_url, **self.form_data()).status_code, 403)
+        self.assertEqual(self.post(self.leader_client, revoke_url).status_code, 403)
         self.assertEqual(Qualification.objects.count(), 1)
 
-    def test_revoke_page_failure_keeps_qualification_and_rejects_missing_csrf(self):
+    def test_revoke_page_failure_keeps_qualification_and_success_uses_formal_notice(self):
         revoke_url = self.root + f"{self.qualification.pk}/revoke/"
-        self.assertEqual(self.leader_client.post(revoke_url, {}).status_code, 403)
+        missing_csrf = self.leader_client.post(revoke_url, {})
+        self.assertEqual(missing_csrf.status_code, 403)
         self.leader_client.raise_request_exception = False
         with patch("workflows.qualification_regrant.notice.create_notification",
                    side_effect=NotificationContractError("injected failure")):
@@ -117,3 +123,12 @@ class QualificationRegrantPagesMySQLTests(BusinessMySQLTestCase):
         self.assertIn(response.status_code, (500, 503))
         self.qualification.refresh_from_db()
         self.assertEqual((self.qualification.status, self.qualification.active_marker), ("ACTIVE", 1))
+
+        response = self.post(self.leader_client, revoke_url)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, self.root + f"{self.qualification.pk}/")
+        self.qualification.refresh_from_db()
+        self.assertEqual((self.qualification.status, self.qualification.active_marker), ("REVOKED", None))
+        detail = self.leader_client.get(response.url)
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "REVOKED")
