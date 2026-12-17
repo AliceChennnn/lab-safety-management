@@ -114,14 +114,57 @@ class EquipmentPolicyWorkflowTests(BusinessMySQLTestCase):
         ).values_list("action", flat=True))
         self.assertEqual(actions, {"EQUIPMENT_POLICY_APPROVED", "EQUIPMENT_POLICY_CHANGED"})
 
+    def test_pagination_later_page_expiry_and_more_than_100_policy_cancellations(self):
+        now = timezone.now()
+        equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="PAGE")
+        rows = [
+            Reservation(
+                membership=self.membership, equipment=equipment,
+                start_at=now + timedelta(hours=1, minutes=i), end_at=now + timedelta(hours=2, minutes=i),
+                effective_end_at=now + timedelta(hours=2, minutes=i), status="PENDING",
+                approval_method="MANUAL", lab_name_snapshot="PolicyLab", equipment_name_snapshot="E",
+            )
+            for i in range(100)
+        ]
+        rows.append(Reservation(
+            membership=self.membership, equipment=equipment, start_at=now - timedelta(minutes=1),
+            end_at=now + timedelta(hours=1), effective_end_at=now + timedelta(hours=1),
+            status="PENDING", approval_method="MANUAL", lab_name_snapshot="PolicyLab",
+            equipment_name_snapshot="E",
+        ))
+        Reservation.objects.bulk_create(rows)
+        all_ids = list(Reservation.objects.filter(equipment=equipment).values_list("pk", flat=True))
+        due_pk = Reservation.objects.get(equipment=equipment, start_at__lt=now).pk
+        result = workflow.submit_policy_change(
+            request_ctx=self.req_ctx, lab_id=self.lab.pk,
+            kind="CHANGE_CATEGORY_TRAINING", target_id=self.category.pk,
+            value="New training requirement", reason="substantive change",
+        )
+        self.assertTrue(result.changed)
+        statuses = dict(Reservation.objects.filter(pk__in=all_ids)
+                        .values_list("pk", "status"))
+        self.assertEqual(statuses.pop(due_pk), "EXPIRED")
+        self.assertEqual(set(statuses.values()), {"CANCELLED"})
+        self.assertEqual(len(statuses), 100)
+        self.assertEqual(AuditLog.objects.filter(action="RESERVATION_CANCELLED").count(), 100)
+
     def test_archive_workflow_audits_ordinary_archive(self):
         equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="A1")
+        now = timezone.now()
+        booking = Reservation.objects.create(
+            membership=self.membership, equipment=equipment,
+            start_at=now + timedelta(hours=1), end_at=now + timedelta(hours=2),
+            effective_end_at=now + timedelta(hours=2), status="APPROVED",
+            approval_method="AUTO", lab_name_snapshot="PolicyLab", equipment_name_snapshot="E",
+        )
         result = workflow.archive_equipment(
             request_ctx=self.req_ctx, lab_id=self.lab.pk, equipment_id=equipment.pk,
         )
         equipment.refresh_from_db()
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, "CANCELLED")
         self.assertEqual((equipment.status, equipment.booking_open), ("ARCHIVED", False))
-        log = AuditLog.objects.get(request_id=self.req_ctx.request_id)
+        log = AuditLog.objects.get(request_id=self.req_ctx.request_id, action="EQUIPMENT_ARCHIVED")
         self.assertEqual((log.action, log.target_type, log.target_id, log.before_data, log.after_data),
                          ("EQUIPMENT_ARCHIVED", "EQUIPMENT", equipment.pk,
                           {"status": "AVAILABLE"}, {"status": "ARCHIVED", "booking_open": False}))
