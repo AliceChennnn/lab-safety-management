@@ -73,6 +73,32 @@ class LifecycleNotificationTests(NotificationWriteCase):
         self.assertEqual(Notification.objects.count(), 6)
         self.assertEqual(Notification.objects.values("content").distinct().count(), 6)
 
+    def test_equipment_archive_cancellation_requires_leader_owner_and_matching_audit(self):
+        reason = "EQUIPMENT_ARCHIVED"
+        with self.locked():
+            self.equipment.status = "ARCHIVED"
+            self.equipment.booking_open = False
+            self.equipment.save(update_fields=["status", "booking_open"])
+            for role in (ActorRole.SYSTEM, ActorRole.PLATFORM_ADMIN):
+                params = self.cancellation(reason, role)
+                self.cancel_log(params, reason)
+                with self.assertRaises(NotificationContractError):
+                    self.notify(self.member, **params)
+            wrong = self.cancellation(reason)
+            self.cancel_log(wrong, "POLICY_CHANGED")
+            with self.assertRaises(NotificationContractError):
+                self.notify(self.member, **wrong)
+            for before in ("PENDING", "APPROVED"):
+                params = self.cancellation(reason)
+                self.cancel_log(params, reason, before_data={"status": before})
+                with self.assertRaises(NotificationContractError):
+                    self.batch([self.member.pk, self.leader.pk], **params)
+                row = self.notify(self.member, **params)
+                self.assertEqual(row.content, "因设备已归档，你的一项预约已取消。")
+                self.assertEqual(row.event_key, f"reservation:{params['target_id']}:1:cancelled")
+                self.assertEqual(self.notify(self.member, **params), row)
+        self.assertEqual(Notification.objects.count(), 2)
+
     def test_legacy_cancellation_still_accepts_empty_batch(self):
         with self.locked():
             self.assertEqual(self.batch([], **self.cancellation("LEADER_CANCELLED")), [])
@@ -132,7 +158,7 @@ class LifecycleNotificationTests(NotificationWriteCase):
                 self.notify(self.member, **params)
 
     @skipUnless(hasattr(fault_selectors, "get_fault_dismissal_recipient_ids"), "Requires C02 selector from #59")
-    def test_dismissal_real_selector_mixed_batch_and_history(self):
+    def test_dismissal_real_selector_requires_exact_set_and_replays_history(self):
         with self.locked():
             params = self.dismissal()
             with self.assertRaises(NotificationContractError):
@@ -142,6 +168,11 @@ class LifecycleNotificationTests(NotificationWriteCase):
             end = start + timedelta(hours=1)
             self.reservation("APPROVED", membership=LabMembership.objects.get(lab=self.lab, user=self.leader),
                              start_at=start, end_at=end, effective_end_at=end)
+            for ids in ([self.member.pk], [self.leader.pk],
+                        [self.member.pk, self.leader.pk, self.outsider.pk]):
+                with self.subTest(ids=ids), self.assertRaisesRegex(NotificationContractError, "recipient set"):
+                    self.batch(ids, **params)
+                self.assertFalse(Notification.objects.exists())
             row, other = self.batch([self.member.pk, self.leader.pk, self.member.pk], **params)
             self.assertEqual(other.recipient_id, self.leader.pk)
             with self.assertRaises(NotificationContractError):
@@ -149,6 +180,36 @@ class LifecycleNotificationTests(NotificationWriteCase):
             with patch.object(fault_selectors, "get_fault_dismissal_recipient_ids",
                               side_effect=AssertionError("historical lookup")):
                 self.assertEqual(self.notify(self.member, **params), row)
+        self.assertEqual(Notification.objects.count(), 2)
+
+    def test_dismissal_mixed_batch_checks_entire_request_and_preserves_receipt(self):
+        with self.locked(), patch.object(
+            fault_selectors, "get_fault_dismissal_recipient_ids", create=True,
+            return_value=(self.member.pk,),
+        ) as selector:
+            params = self.dismissal()
+            self.audit(params, "FAULT_DISMISSED", {"status": "REPORTED"}, {"status": "DISMISSED"})
+            row = self.notify(self.member, **params)
+            Notification.objects.filter(pk=row.pk).update(read_at=self.ctx.now)
+            original = Notification.objects.values().get(pk=row.pk)
+            requested = [self.leader.pk, self.member.pk, self.leader.pk]
+            # The pending leader alone matches the first result, but the old recipient is extra.
+            for expected in ((self.leader.pk,), (self.member.pk, self.leader.pk, self.outsider.pk)):
+                selector.return_value = expected
+                with self.subTest(expected=expected), self.assertRaisesRegex(NotificationContractError, "recipient set"):
+                    self.batch(requested, **params)
+                self.assertEqual(list(Notification.objects.values()), [original])
+
+            selector.return_value = (self.member.pk, self.leader.pk)
+            selector.reset_mock()
+            new, prior = self.batch(requested, **params)
+            selector.assert_called_once_with(lab_id=self.lab.pk, fault_id=params["target_id"], now=self.ctx.now)
+            self.assertEqual((new.recipient_id, prior.pk, prior.read_at), (self.leader.pk, row.pk, self.ctx.now))
+            self.assertEqual(Notification.objects.values().get(pk=row.pk), original)
+            selector.reset_mock()
+            self.assertEqual(self.batch([self.member.pk], **params), [prior])
+            self.assertEqual(self.batch(requested, **params), [new, prior])
+            selector.assert_not_called()
         self.assertEqual(Notification.objects.count(), 2)
 
     def usage_params(self, reason, role):

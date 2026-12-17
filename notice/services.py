@@ -66,6 +66,7 @@ _LOSS_ROLES = {
     "POLICY_CHANGED": (ActorRole.LEADER,),
 }
 _CANCEL_RULES = {
+    "EQUIPMENT_ARCHIVED": (ActorRole.LEADER, "因设备已归档，你的一项预约已取消。"),
     "ACCOUNT_DISABLED": (ActorRole.PLATFORM_ADMIN, "因账号已禁用，你的一项预约已取消。"),
     "QUALIFICATION_LOST": (ActorRole.LEADER, "因资格不再覆盖预约时段，你的一项预约已取消。"),
     "QUALIFICATION_REVOKED": (ActorRole.LEADER, "因资格已撤销，你的一项预约已取消。"),
@@ -539,7 +540,7 @@ def _require_effect_audit(ctx, fields, action, roles, before, after, reason=""):
         raise NotificationContractError("Effect audit mismatch.")
 
 
-def _validate_dismissal(ids, fields, ctx):
+def _validate_dismissal(requested_ids, fields, ctx):
     pk = fields["target_id"]
     if not FaultReport.objects.filter(
         pk=pk, equipment__lab_id=ctx.lab_id, equipment__category__lab_id=ctx.lab_id,
@@ -552,11 +553,11 @@ def _validate_dismissal(ids, fields, ctx):
                           ({"status": "REPORTED"},), {"status": "DISMISSED"})
     if not hasattr(fault_selectors, "get_fault_dismissal_recipient_ids"):
         raise NotificationContractError("Fault dismissal requires the C02 recipient selector.")
-    allowed = fault_selectors.get_fault_dismissal_recipient_ids(
+    expected = fault_selectors.get_fault_dismissal_recipient_ids(
         lab_id=ctx.lab_id, fault_id=pk, now=ctx.now,
     )
-    if not set(ids).issubset(allowed):
-        raise NotificationContractError("Unrelated fault dismissal recipient.")
+    if set(requested_ids) != set(expected):
+        raise NotificationContractError("Fault dismissal recipient set mismatch.")
 
 
 def _cancellation_binding(ids, fields, ctx, event_key):
@@ -628,8 +629,6 @@ def _validate_new_recipients(ids, event, fields, event_key, ctx):
         subject_id = _reservation_owner(event_type, event_key, lab_id, fields["target_id"])
         if event.recipient_kind is RecipientKind.LAB_LEADER and subject_id in ids:
             raise NotificationContractError("The owner cannot receive the leader notification.")
-    elif event_type == "FAULT_DISMISSED":
-        _validate_dismissal(ids, fields, ctx)
     elif event_type == "FAULT_SUSPECTED":
         _validate_fault_report(lab_id, fields["target_id"])
     elif event.target_type == "EQUIPMENT_POLICY_REQUEST":
@@ -762,6 +761,9 @@ def create_notifications(
                 actual = set(_dissolved_members(ctx).values_list("user_id", flat=True))
                 if set(ids) != actual:
                     raise NotificationContractError("Dissolution recipient set changed.")
+            elif event_type == "FAULT_DISMISSED":
+                # Mixed deliveries must include the complete audience, including prior receipts.
+                _validate_dismissal(ids, fields, ctx)
             _validate_new_recipients(pending_ids, event, fields, event_key, ctx)
             if cancellation is not None:
                 _validate_cancellation(fields, ctx, cancellation)

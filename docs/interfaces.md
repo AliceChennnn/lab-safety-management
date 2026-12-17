@@ -629,13 +629,15 @@ C02 先锁定并重验操作者、故障、设备、标记及占用，在同事�
 | 事件 | 键及目标 | 首次写入 |
 | --- | --- | --- |
 | RESERVATION_CANCELLED_BY_FAULT | `reservation:{rid}:1:cancelled_by_fault`，RESERVATION | 仅 FAULT_CONFIRMED，LEADER。禁止再以通用取消发给原预约者 |
-| RESERVATION_CANCELLED | `reservation:{rid}:1:cancelled`，RESERVATION | 按真实取消原因选择固定正文。ACCOUNT_DISABLED 对应 PLATFORM_ADMIN，QUALIFICATION_EXPIRED 对应 SYSTEM，QUALIFICATION_REVOKED、QUALIFICATION_LOST（重授缩短）、POLICY_CHANGED 对应 LEADER |
-| FAULT_DISMISSED | `fault_report:{fid}:1:dismissed`，FAULT_REPORT | LEADER 已关闭且无活动故障标记。审计 FAULT_DISMISSED 仅 status 从 REPORTED 到 DISMISSED。核验后以 lab_id、fault_id、now=ctx.now 调用 C 的 `fault.selectors.get_fault_dismissal_recipient_ids`（#59），校验每个新增接收人 |
+| RESERVATION_CANCELLED | `reservation:{rid}:1:cancelled`，RESERVATION | 按真实取消原因选择固定正文。ACCOUNT_DISABLED 对应 PLATFORM_ADMIN，QUALIFICATION_EXPIRED 对应 SYSTEM，QUALIFICATION_REVOKED、QUALIFICATION_LOST（重授缩短）、POLICY_CHANGED、EQUIPMENT_ARCHIVED（普通设备归档）对应 LEADER |
+| FAULT_DISMISSED | `fault_report:{fid}:1:dismissed`，FAULT_REPORT | LEADER 已关闭且无活动故障标记。审计 FAULT_DISMISSED 仅 status 从 REPORTED 到 DISMISSED。核验后以 lab_id、fault_id、now=ctx.now 调用 C 的 `fault.selectors.get_fault_dismissal_recipient_ids`（#59）。存在新投递时，去重后的完整请求集合（含已有回执）须与查询结果相等，缺少或多出接收人均整批拒绝。纯历史重放只核对原回执语义，不重查接收人 |
 | USAGE_ANOMALY_USER / USAGE_ANOMALY_LEADER | `usage_anomaly:{aid}:1:{异常类型小写}`，USAGE_RECORD 的实际主键 | ACCOUNT_DISABLED 对应 PLATFORM_ADMIN，QUALIFICATION_LOST 对应 LEADER 或 SYSTEM，POLICY_CHANGED 对应 LEADER。本人及其他有效当地负责人分批接收 |
+
+普通设备归档（UC-10 / BR-EQUIP-08）通知原预约人，固定正文「因设备已归档，你的一项预约已取消。」使用预约的 RESERVATION_CANCELLED 成功审计，原因单列 EQUIPMENT_ARCHIVED，设备自身的归档审计不能替代预约取消审计。
 
 两种取消均核对原预约者、CANCELLED、取消人及取消时间，审计 RESERVATION_CANCELLED 的原因与预约一致，快照仅 status 从 PENDING 或 APPROVED 到 CANCELLED。禁用触发时本人须已禁用。异常校验实际占用、未结束使用、已终止授权、本次 detected_at，允许保留更早的终止事实。审计 USAGE_ANOMALY_MARKED 的前值为 None，后值仅含 anomaly_type。误报和异常审计原因均为空字符串。
 
-工作流负责准确筛选受影响对象、核对接收人全集，无其他负责人时不调用负责人批次。本批要求发出的通知不得传空接收人。已有 M2、请假和治理事件沿用原契约。#57 的预约取消原因仍待 C 加入 QUALIFICATION_LOST，NOTICE 接收该原因不代表上游已实现重授联动。
+工作流负责准确筛选受影响对象、核对接收人全集，无其他负责人时不调用负责人批次。本批要求发出的通知不得传空接收人。已有 M2、请假和治理事件沿用原契约。#57 的 8d25671 已加入 QUALIFICATION_LOST，普通归档 EQUIPMENT_ARCHIVED 待 B/C 正式依赖齐备后集中验收。
 
 #### M3.A03 资格被动变化通知（2026-12-17，待正式主线复验）
 
