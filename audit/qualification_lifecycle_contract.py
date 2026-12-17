@@ -21,12 +21,14 @@ def validate(ctx, action, result, reason_code, before, after):
                  and 0 < ctx.actor_id < 2**63 and before == {"status": "ACTIVE"}
                  and after == {"status": "REVOKED", "invalidated_reason": "REVOKED"})
     else:
+        reason = after.get("invalidated_reason")
         role = {"MEMBER_EXIT": ActorRole.MEMBER, "MEMBER_REMOVED": ActorRole.LEADER,
-                "LAB_DISSOLVED": ActorRole.PLATFORM_ADMIN}.get(
-            after.get("invalidated_reason")
-        )
+                "LAB_DISSOLVED": ActorRole.PLATFORM_ADMIN, "POLICY_CHANGED": ActorRole.LEADER}.get(reason)
         old = "ACTIVE" if action == "QUALIFICATION_INVALIDATED" else "PENDING"
         valid = (role is not None and ctx.actor_role is role and before == {"status": old}
-                 and after == {"status": "INVALIDATED", "invalidated_reason": after.get("invalidated_reason")})
+                 and after == {"status": "INVALIDATED", "invalidated_reason": reason})
+        if valid and reason == "POLICY_CHANGED":
+            valid = (type(ctx.actor_id) is int and 0 < ctx.actor_id < 2**63
+                     and type(ctx.lab_id) is int and 0 < ctx.lab_id < 2**63)
     if not valid:
         raise ValueError("Invalid qualification lifecycle transition.")
