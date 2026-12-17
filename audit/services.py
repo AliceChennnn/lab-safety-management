@@ -25,6 +25,9 @@ from .qualification_contract import validate_fields as validate_qualification_fi
 from .qualification_contract import validate_payload as validate_qualification_payload
 from .qualification_lifecycle_contract import QUAL_LIFECYCLE_ACTIONS
 from .qualification_lifecycle_contract import validate as validate_qualification_lifecycle
+from .fault_contract import FAULT_ACTIONS
+from .fault_contract import target_for as fault_target
+from .fault_contract import validate_fault_fields, validate_fault_payload
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +89,7 @@ class Action(StrEnum):
     QUALIFICATION_REVOKED = "QUALIFICATION_REVOKED"
     QUALIFICATION_REQUEST_INVALIDATED = "QUALIFICATION_REQUEST_INVALIDATED"
     FAULT_REPORTED = "FAULT_REPORTED"
+    FAULT_CLOSED = "FAULT_CLOSED"
     USAGE_ANOMALY_MARKED = "USAGE_ANOMALY_MARKED"
     ANNOUNCEMENT_PUBLISHED = "ANNOUNCEMENT_PUBLISHED"
     ANNOUNCEMENT_EDITED = "ANNOUNCEMENT_EDITED"
@@ -280,6 +284,9 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in LIFECYCLE_ACTIONS:
         validate_fields(ctx, action, result, reason_code, target_id)
         allowed_target = target_for(action)
+    elif action in FAULT_ACTIONS:
+        validate_fault_fields(ctx, action, result, reason_code, target_id)
+        allowed_target = fault_target(action)
     elif action in _C08_TARGETS:
         allowed_target = _C08_TARGETS[action]
         if result == Result.SUCCESS:
@@ -402,6 +409,13 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
             raise ValueError("Unsuccessful lifecycle events must use record_denial.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
         validate_payload(ctx, action, before_data, after_data)
+        with business_savepoint():
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in FAULT_ACTIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("FAULT_CLOSED only accepts verified success.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        validate_fault_payload(action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in _C08_TARGETS:
