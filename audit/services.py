@@ -304,10 +304,15 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     elif action in _C08_TARGETS:
         allowed_target = _C08_TARGETS[action]
         if result == Result.SUCCESS:
+            if action is Action.USAGE_ANOMALY_MARKED:
+                allowed_roles = (ActorRole.MEMBER, ActorRole.LEADER,
+                                 ActorRole.PLATFORM_ADMIN, ActorRole.SYSTEM)
+            else:
+                allowed_roles = (ActorRole.MEMBER, ActorRole.LEADER)
             if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
-                    or ctx.actor_role not in (ActorRole.MEMBER, ActorRole.LEADER)
+                    or ctx.actor_role not in allowed_roles
                     or reason_code not in (None, "")):
-                raise ValueError("C08 actions require a verified local reporter and SUCCESS.")
+                raise ValueError("Invalid C08 success context.")
         else:
             # Only the direct first-report entry has a user refusal path. The
             # usage anomaly marker is an internal success side effect.
@@ -429,7 +434,7 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
         if result != Result.SUCCESS:
             raise ValueError("Unsuccessful C08 events must use record_denial.")
         fields = _fields(ctx, action, result, reason_code, target_type, target_id)
-        _validate_c08_payload(action, before_data, after_data)
+        _validate_c08_payload(ctx, action, before_data, after_data)
         with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     if action in ANNOUNCEMENT_ACTIONS:
@@ -479,7 +484,7 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
     return _write_independent(fields)
 
 
-def _validate_c08_payload(action, before_data, after_data):
+def _validate_c08_payload(ctx, action, before_data, after_data):
     if before_data is not None or type(after_data) is not dict:
         raise ValueError("C08 requires an absent before snapshot and a structured after snapshot.")
     if action is Action.FAULT_REPORTED:
@@ -488,8 +493,18 @@ def _validate_c08_payload(action, before_data, after_data):
                 or not isinstance(after_data["occurrence_stage"], str)
                 or after_data["occurrence_stage"] not in ("BEFORE", "DURING", "AFTER", "OTHER")):
             raise ValueError("Invalid first fault report snapshot.")
-    elif after_data != {"anomaly_type": "EQUIPMENT_FAULT"}:
-        raise ValueError("Only equipment fault anomalies are supported by this audit batch.")
+        return
+    if set(after_data) != {"anomaly_type"} or not isinstance(after_data["anomaly_type"], str):
+        raise ValueError("Invalid usage anomaly snapshot.")
+    anomaly_type = after_data["anomaly_type"]
+    allowed_roles = {
+        "EQUIPMENT_FAULT": (ActorRole.MEMBER, ActorRole.LEADER),
+        "ACCOUNT_DISABLED": (ActorRole.PLATFORM_ADMIN,),
+        "POLICY_CHANGED": (ActorRole.LEADER,),
+        "QUALIFICATION_LOST": (ActorRole.LEADER, ActorRole.SYSTEM),
+    }.get(anomaly_type)
+    if allowed_roles is None or ctx.actor_role not in allowed_roles:
+        raise ValueError("Unsupported usage anomaly type or actor role for this audit action.")
 
 
 def record_denial(*, ctx, action, result, reason_code, target_type=None, target_id=None):
