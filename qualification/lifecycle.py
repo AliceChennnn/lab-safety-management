@@ -144,6 +144,7 @@ def invalidate_ended_membership_qualifications(*, ctx: OperationContext, members
             (expired if due else invalidated).add(row.pk)
         for row in requests:
             row.status = QualificationRequest.Status.INVALIDATED
-            row.save(update_fields=("status",))
+            row.invalidated_reason = reason
+            row.save(update_fields=("status", "invalidated_reason"))
         return MembershipQualificationChanges(frozenset(expired), frozenset(invalidated),
                                               frozenset(row.pk for row in requests))

@@ -57,6 +57,11 @@ EVENTS = MappingProxyType({
         "实验室加入申请已批准", "你的实验室加入申请已批准。",
         request_status=LabRequestStatus.APPROVED,
     ),
+    "LAB_JOIN_INVALIDATED": Event(
+        RecipientKind.SUBJECT, "LAB_JOIN_REQUEST",
+        "加入申请已失效", "因实验室解散，你的加入申请已失效。",
+        request_status=LabRequestStatus.INVALIDATED,
+    ),
     "LAB_JOIN_REJECTED": Event(
         RecipientKind.SUBJECT, "LAB_JOIN_REQUEST",
         "实验室加入申请已拒绝", "你的实验室加入申请未获批准。",
