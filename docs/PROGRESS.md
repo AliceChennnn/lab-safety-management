@@ -83,12 +83,6 @@ python manage.py test org workflows.test_governance workflows.test_org_context n
 - `before_data/after_data` 只允许 `source`、`status`、`revision_no` 三个键；标题、正文、修改原因、事件键及其他自由文本/扩展字段均拒绝。版本必须为非布尔正整数，并校验初始版本、编辑递增和撤回版本不变。系统公告手动编辑/撤回被拒绝。ORG 既有审计动作未修改。
 - 初版 10/10（0.288 秒）证据保留为历史记录；P2 整改后使用一次性独立 MySQL 8.0.46/InnoDB 仅运行 `audit.test_announcement_contract` 与 `audit.test_announcement_contract_mysql`：**16/16 通过（离线 7 + MySQL 9），0.693 秒，0 失败/错误/跳过**，测试库和临时实例已清理。覆盖六种手动角色/范围组合真实落库、错误组合、系统公告手动编辑/撤回拒绝、合法同语义重放返回原审计 ID 且不新增记录、跨实验室重放拒绝、快照及其他审计语义冲突拒绝且不新增成功审计、冲突后外层业务事务回滚、非法载荷与审计写入失败回滚。未重复 QUAL 5 项、A 公告业务测试、M2 全量或 P09。Django check 与 `git diff --check` 通过。
 
-## 2026-12-16 M3.C03 有界到期调度（C，LEAVE 首批 TESTED）
-
-- 基于 `main` `95433cce5f4a66c6eb365546342c7514014a2301`，交付一次性 `python manage.py process_due_events`。命令固定发现时间，按主键游标分批及实验室分组，调用真实 LEAVE 到期 workflow 进行锁后复验、状态变化、成功审计和必要通知。未知提交结果或提交后异常传递给调用方。
-- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 common.test_due_events_mysql`，**4/4 通过，0.196 秒，0 失败、0 错误、0 跳过**。覆盖多实验室的实际状态及事件归因、分页边界和重复运行、锁后重新取时，以及异常传播。Django check 和空库迁移 **30/30** 通过，临时实例及测试库已清理。
-- LEAVE 首批需由部署方触发命令。后续整合及实际定向证据见本页末尾 M3.C01/C03 记录。
-
 ## 2026-12-16 M3.C02 故障恢复记录与范围查询（C，首批 TESTED）
 
 - 基于 `main` `5235ad8`，关联 UC-19、BR-FAULT-19～23/26/27、BR-NOTICE-28/29 和 SEC-REQ-23。`FaultBookingRecovery` 按故障一对一保存真实恢复主键、操作者、开放时间和 `with_repair`。`fault.selectors.get_booking_recovery_in_lab` 同时核验实验室、故障和恢复记录，供 A03 使用实际 `recovery_id` 绑定公告。[接口及事件契约](interfaces.md#c02-故障恢复记录与-a03-系统公告)
@@ -1748,6 +1742,12 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 
 - 统一接口总表、A03 调用表和 C02 接入说明。系统公告唯一正式入口为 `workflows.announcements.publish_system_announcement`，业务协调方不得直调 NOTICE 底层同名函数跳过审计。
 - C 侧独立 MySQL 复跑 40/40 通过。本次仅修正文档，未重复运行测试。
+
+## 2026-12-16 M3.C03 有界到期调度（C，LEAVE 首批 TESTED）
+
+- 基于 `main` `95433cce5f4a66c6eb365546342c7514014a2301`，交付一次性 `python manage.py process_due_events`。命令固定发现时间，按主键游标分批及实验室分组，调用真实 LEAVE 到期 workflow 进行锁后复验、状态变化、成功审计和必要通知。未知提交结果或提交后异常传递给调用方。
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 common.test_due_events_mysql`，**4/4 通过，0.196 秒，0 失败、0 错误、0 跳过**。覆盖多实验室的实际状态及事件归因、分页边界和重复运行、锁后重新取时，以及异常传播。Django check 和空库迁移 **30/30** 通过，临时实例及测试库已清理。
+- LEAVE 首批需由部署方触发命令。后续整合及实际定向证据见本页末尾 M3.C01/C03 记录。
 
 ### M3.C01/C03 统一到期调度与使用超时（IN_PROGRESS）
 
