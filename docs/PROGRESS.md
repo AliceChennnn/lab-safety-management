@@ -4,11 +4,13 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
-## 2026-12-16 M3.B03 资格重新授予核心服务（B，定向 TESTED，待 C 联动）
+## 2026-12-17 M3 失权联动 AUDIT 公共契约（B，定向 TESTED，待 PR）
 
-- 基于 `origin/main=52414ea` 创建 `feature/qualification-regrant`，新增 `qualification.services.regrant_qualification`：仅当前有效本地成员关系及当前类别，复验培训版本/培训信息，支持永久、临时、延长和缩短；原仍有效 ACTIVE 转 `SUPERSEDED` 并保留历史，当前有效唯一约束不被破坏；已到期 ACTIVE 要求先由调用方物化到期，终态历史不复活；复用正式交叉审批与唯一有效负责人例外。不另建续期流程。
-- 定向真实 MySQL 测试 `qualification.test_regrant_mysql` **6/6 通过，0.547 秒**，覆盖 SUPERSEDED/延长缩短/永久临时/当前培训版本/终态历史不复活/到期前置/结束成员与免资格类别拒绝/多负责人禁止自授与他人重授。
-- 阻塞：C 的 `cancel_unstarted_reservations` 原因码与 `usage` 异常 workflow 尚不覆盖资格失效/策略变更，B 已提出具体接口需求（见 #56 评论）。按“不得开放缺少必要安全联动的生产入口”，本轮不开放完整重授 workflow/页面，不写审计通知与 RES/USAGE 联动；待 C 接口就绪后补齐预约仅取消不再合法项、实际使用标异常并终止继续使用授权、审计通知与完整原子性验收，不宣称 B03 完成。
+- 基于 `origin/main=13c7ada` 创建 `feature/m3-loss-audit-contracts`，集中补 M3 失权联动审计，不混合故障审计 #61。
+- `RESERVATION_CANCELLED` 新增 `ACCOUNT_DISABLED → PLATFORM_ADMIN`、`QUALIFICATION_REVOKED → LEADER`、`QUALIFICATION_EXPIRED → SYSTEM`、`POLICY_CHANGED → LEADER`、`QUALIFICATION_LOST → LEADER` 及故障确认 `FAULT_CONFIRMED → LEADER`；自然到期继续走 `RESERVATION_EXPIRED`，不误记为主动撤销。
+- `USAGE_ANOMALY_MARKED` 在原有 `EQUIPMENT_FAULT` 基础上支持 `ACCOUNT_DISABLED`（PLATFORM_ADMIN）、`POLICY_CHANGED`（LEADER）、`QUALIFICATION_LOST`（LEADER/SYSTEM）；严格限制 `USAGE_RECORD` 真实 ID、`before_data=None`、仅 `{"anomaly_type":类型}` 及空原因码。
+- 独立 MySQL 8.0.46/InnoDB 运行新增 `audit.test_loss_audit_contract_mysql` 4/4 通过（0.333 秒）；与既有 `audit.test_c08_mysql`、`audit.test_a01_final_contracts_mysql` 同批 18 项中既有 14 项通过（失败项为新增测试自身 SYSTEM context actor_id 构造错误，已修正并复跑新增 4/4）。另在 #57 `eefd916` 临时验证分支应用本提交后运行 `workflows.test_usage_overdue_mysql workflows.test_qualification_expiry_mysql` **13/13 通过，1.601 秒**，证明与 C 已实现失权使用异常及资格到期工作流兼容；未运行全量/P09。
+- 依赖记录：#57 `eefd916` 已实现 `list_unstarted_reservation_details`、`list_actual_usage_details`、带 `affected_user_id` 的 `cancel_unstarted_reservations`、`mark_usage_anomalies_with_events`；其预约取消角色表已含 `ACCOUNT_DISABLED/QUALIFICATION_REVOKED/QUALIFICATION_EXPIRED/POLICY_CHANGED`，但尚未含 `QUALIFICATION_LOST`，已请 C 补齐重授缩短独立原因。A 需同步扩展 NOTICE 对失权使用异常及被动取消原因的对象/接收人绑定。
 
 ## 2026-12-16 M3.B03 资格自然到期公共能力（B，首批 TESTED，待评审）
 
