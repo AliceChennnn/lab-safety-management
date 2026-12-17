@@ -90,7 +90,8 @@ class ReservationC13AuditTests(BusinessMySQLTestCase):
         seen = []
 
         def interrupt(execute, sql, params, many, context):
-            if sql.startswith(sql_prefix) and operation in (params or ()):
+            if (sql.startswith(sql_prefix) and operation in (params or ())
+                    and (model is not AuditLog or Result.SUCCESS in (params or ()))):
                 seen.append(observe())
                 raise IntegrityError(3819, "Injected C13 insert failure")
             return execute(sql, params, many, context)
@@ -214,7 +215,9 @@ class ReservationC13AuditTests(BusinessMySQLTestCase):
         self.assertEqual(seen, [(1, 2)])
         self.assertFalse(Reservation.objects.filter(equipment=self.auto).exists())
         self.assertFalse(ReservationSlot.objects.filter(equipment=self.auto).exists())
-        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_SUBMITTED").exists())
+        failure = AuditLog.objects.get(action="RESERVATION_SUBMITTED", request_id=request_ctx.request_id)
+        self.assertEqual((failure.result, failure.reason_code, failure.actor_id, failure.lab_id, failure.target_id),
+                         (Result.FAILED, "SERVICE_UNAVAILABLE", self.member.pk, None, None))
         self.assertFalse(Notification.objects.filter(target_type="RESERVATION").exists())
 
     def test_failed_required_notice_rolls_back_actual_approval_slots_and_success_audit(self):
@@ -235,6 +238,8 @@ class ReservationC13AuditTests(BusinessMySQLTestCase):
         pending.refresh_from_db()
         self.assertEqual((pending.status, pending.reviewed_by_id, pending.reviewed_at), ("PENDING", None, None))
         self.assertFalse(pending.slots.exists())
-        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_APPROVED", target_id=pending.pk).exists())
+        failure = AuditLog.objects.get(action="RESERVATION_APPROVED", request_id=reviewer.request_id)
+        self.assertEqual((failure.result, failure.reason_code, failure.actor_id, failure.lab_id, failure.target_id),
+                         (Result.FAILED, "SERVICE_UNAVAILABLE", self.leader.pk, None, pending.pk))
         self.assert_notice(pending, "MANUAL_RESERVATION_SUBMITTED", "submitted", [self.leader, self.peer])
         self.assert_notice(pending, "MANUAL_RESERVATION_APPROVED", "approved", [])

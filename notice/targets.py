@@ -6,13 +6,46 @@ from django.utils import timezone
 from accounts.models import User
 from common.exceptions import AccessDenied, ResourceNotFound
 from equipment.selectors import get_policy_request_in_lab
+from fault.selectors import current_fault_detail
 from leave import selectors as leaves
 from org import selectors
 from org.permissions import require_lab_leader, require_lab_member
 from qualification.selectors import get_own_current_qualification_detail, get_qualification_request_in_lab
+from reservation.selectors import current_reservation_detail
+from usage.selectors import current_usage_detail
 
 from .events import EVENTS
 from .selectors import _inbox
+
+
+_RESERVATION_EVENTS = {
+    "MANUAL_RESERVATION_SUBMITTED", "MANUAL_RESERVATION_APPROVED", "MANUAL_RESERVATION_REJECTED",
+    "RESERVATION_CANCELLED", "RESERVATION_CANCELLED_BY_FAULT", "RESERVATION_EXPIRED",
+}
+_USAGE_EVENTS = {"USAGE_ANOMALY_USER", "USAGE_ANOMALY_LEADER"}
+_FAULT_EVENTS = {"FAULT_SUSPECTED", "FAULT_DISMISSED"}
+_C_LEADER_EVENTS = {"MANUAL_RESERVATION_SUBMITTED", "USAGE_ANOMALY_LEADER", "FAULT_SUSPECTED"}
+
+
+def _c_target(*, user_id, lab_id, event, target):
+    manage = event in _C_LEADER_EVENTS
+    require_scope = require_lab_leader if manage else require_lab_member
+    membership = require_scope(user_id, lab_id)
+    if event in _RESERVATION_EVENTS:
+        item = current_reservation_detail(membership, target, manage=manage)
+        if manage and item.membership.user_id == user_id:
+            return None
+        page = "reservation:manage_detail" if manage else "reservation:my_detail"
+        return reverse(page, kwargs={"lab_id": lab_id, "reservation_id": target})
+    if event in _USAGE_EVENTS:
+        item = current_usage_detail(membership, target, manage=manage)
+        if manage and item.reservation.membership.user_id == user_id:
+            return None
+        page = "usage:manage_detail" if manage else "usage:my_detail"
+        return reverse(page, kwargs={"lab_id": lab_id, "usage_id": target})
+    # A dismissal can notify affected users whose report details are private.
+    current_fault_detail(membership, target, manage=manage)
+    return reverse("fault:detail", kwargs={"lab_id": lab_id, "fault_id": target})
 
 
 def resolve_notification_target(*, account, notification_id):
@@ -36,6 +69,8 @@ def resolve_notification_target(*, account, notification_id):
             return reverse("org:creation_review_detail", args=[target])
         if account.account_type != User.AccountType.BUSINESS:
             return None
+        if lab_id and event in _RESERVATION_EVENTS | _USAGE_EVENTS | _FAULT_EVENTS:
+            return _c_target(user_id=account.pk, lab_id=lab_id, event=event, target=target)
         if event in ("LAB_CREATION_APPROVED", "LAB_CREATION_REJECTED"):
             selectors.get_my_creation_request(user_id=account.pk, request_id=target)
             return reverse("org:my_creation_request_detail", args=[target])
