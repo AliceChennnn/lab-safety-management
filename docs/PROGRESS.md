@@ -4,6 +4,54 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-17 M3.A03 #66 最小前置已合入 main（8c92277）。同步正式依赖后执行 `python -B manage.py test notice.test_qualification_notifications_mysql.PolicyInvalidationNoticeTests --noinput -v 1`，2/2 通过，0.789 秒，0 跳过，测试数据库正常销毁。原两项 BLOCKED 全部解除。结合此前 197/197 正式验收，NOTICE 子项累计分阶段验收 199/199，状态 TESTED，待 #64 正式评审。B/C 完整业务联验另行执行，未重复历史全量或临时组合测试。
+
+## 2026-12-17 M3.A03 #64 主线同步与验收
+
+**正式主线依赖分批验收**（2026-12-17）已完成当前可执行范围，整体验收仍有 2 项 BLOCKED。#64 保持 Draft。
+
+- 已推送 `ef2aaff`、`2016afc`。后者含普通归档取消及误报完整接收人校验。主线 `e1daa50` 已含 #57、#59、#61、#62、#65。#57 已支持 QUALIFICATION_LOST 和 EQUIPMENT_ARCHIVED，#59 已提供误报查询，#65 已补普通归档预约取消审计。
+- 本次验收使用 `feature/m3-notice-events@2016afc` 与 `origin/main@e1daa50` 无冲突合并后的本地工作树，包含本地验收测试调整。合并及测试调整尚未提交推送。未加载外部分支或临时组合代码。
+- MySQL 8.0.46/InnoDB 独立测试库，**197/197 通过，0 跳过，196.270 秒**，测试库正常销毁，系统检查通过。含普通归档固定文案、实际预约与负责人绑定、正式 RES 归档前置、误报完整集合、混合回执和纯历史重放。两个策略失效用例单列待验，未计入 197 项。
+- B02 `cab8816`、B03 `ebd1b9e` 为单独开发分支，完整业务联验另行进行。当前 main 不含 `workflows.test_equipment_policy_mysql` 和 `workflows.test_qualification_regrant_mysql`，两者不作为 #64 的前置测试模块。
+
+在本次同步后的工作树执行以下命令。
+
+```powershell
+python -B manage.py test notice.tests notice.test_page_urls workflows.test_notice notice.test_m3_effects_mysql notice.test_c_notifications_mysql notice.test_notifications_mysql notice.test_c_notification_links_mysql notice.test_qualification_notifications_mysql.QualificationNoticeTests notice.test_qualification_notification_links_mysql notice.test_equipment_notifications_mysql fault.test_dismissal_recipients_mysql reservation.test_reservation_lifecycle_mysql workflows.test_qualification_expiry_mysql workflows.test_usage_overdue_mysql workflows.test_qualification_mysql audit.test_loss_audit_contract_mysql audit.test_fault_closed_mysql --noinput -v 1
+```
+
+**剩余最小前置**为 B 从 `feature/b02-equipment-policy@cab8816` 独立交付以下三处变更及相应测试，无需等待完整 B02 业务 PR。
+
+1. `qualification/models.py` 的 `QualificationRequest.invalidated_reason`（CharField，max_length=64，blank=True，default=""）和配套 `qualification/migrations/0002_qualificationrequest_invalidated_reason.py`，依赖 0001。
+2. `audit/qualification_lifecycle_contract.py` 对两类失效增加 `POLICY_CHANGED → LEADER/LAB`。QUALIFICATION_INVALIDATED 前值为 ACTIVE，QUALIFICATION_REQUEST_INVALIDATED 前值为 PENDING，后值均为 `{"status":"INVALIDATED","invalidated_reason":"POLICY_CHANGED"}`，SUCCESS、空 reason_code。现有 #62 的预约取消及使用异常白名单不覆盖这两类动作。
+
+`e1daa50` 的资格迁移止于 0001，两类真实策略失效审计校验均拒绝。两项待验测试使用正式模型和 `audit.services.record_event`，不允许以缺字段、跳过或绕过审计代替验收。最小前置合入并同步后补验，必须两项通过、零跳过。
+
+```powershell
+python -B manage.py test notice.test_qualification_notifications_mysql.PolicyInvalidationNoticeTests --noinput -v 1
+```
+
+## 2026-12-17 M3.A03 误报通知完整集合校验（#64，IMPLEMENTED）
+
+- UC-18、BR-FAULT-18、BR-NOTICE-26/27、SEC-REQ-21/24。存在新增接收人时，按 #59 查询核对完整请求集合，含已有回执。纯历史重放不重算。缺人、多余接收人、完整去重集合、混合回执保留已读状态及纯历史重放均已补充测试。
+- 该阶段仅执行 8 项离线模拟检查（替代数据库、审计及接收人查询，仅验证集合比较和重放分支）及 `python -B manage.py check`，均通过。与 EQUIPMENT_ARCHIVED 一并列入本页上方正式依赖集中验收。未重跑 MySQL，既有 70/70、2/2、7/7 不覆盖这两项增量。
+
+## 2026-12-17 M3.A03 普通设备归档取消通知（IMPLEMENTED，待集中验收）
+
+- UC-10、BR-EQUIP-08、BR-NOTICE-24/26/27。按 #57 确认的 EQUIPMENT_ARCHIVED 原因复用 RESERVATION_CANCELLED。新增专项覆盖原预约人、两种前态、操作者、错误原因、固定正文和重放。未运行测试，原临时组合证据保持原范围。
+- #57 的 8d25671 已补齐重授缩短取消原因。普通设备归档通知已列入上方正式依赖集中验收，新增用例已包含在 notice.test_m3_effects_mysql 中。
+
+## 2026-12-17 M3.A03 直接通知增量与最终自查（A，临时组合 TESTED）
+
+- 对照 #51、B02 `df051f1` 和 B03 `04fe171`，补齐策略导致的资格及申请失效、主动撤销、新资格授予和重授绑定，见接口 §6。既有策略申请结果通知继续使用 EQUIPMENT_POLICY 系列。未改 A01 或 B/C 工作树。
+- 独立 MySQL 8.0.46 临时组合只新增执行 7 项，7/7 通过，8.896 秒，零跳过，测试库正常销毁。组合本分支、B02 相对主线的 Python 增量及 B03 资格模块和重授工作流增量。4 项新增 NOTICE 专项，另 3 项临时成功场景直接调用 B 工作流，验证培训策略变化同时通知失效资格与待审申请、撤销并取消预约、重授通知新资格。未重复下方 70/70 及 2/2。
+## 2026-12-17 M3.A03 故障与失权通知绑定（A，首批临时组合 TESTED）
+
+- `feature/m3-notice-events` 基于 `origin/main@c0c0b2b`。关联 UC-02/11/13/15/18/19/21、BR-AUTH-09、BR-QUAL-11/12/15、BR-EQUIP-17、BR-FAULT-18/25、BR-USAGE-18/23、BR-NOTICE-24/26/27、SEC-REQ-04/05/06/07/15/21/24。范围与调用约束见接口 §6。
+- 首轮 NOTICE MySQL 回归 33/33、新增专项 7/7。自查后将失权取消原因识别移到空批次返回前，补充重复审计、未知原因、错误关闭人及 #59 查询缺失反例，保留旧取消空批次。最终 `python -B manage.py test notice.tests notice.test_page_urls workflows.test_notice` 47/47，`python -B manage.py check` 通过。
+- 隔离 MySQL 8.0.46/InnoDB，临时源码目录组合本分支与 #57 `eefd916`、#59 `d2e08cc`、#61 `f85ebbf`、#62 `b7a7b9d`。两份 audit/services.py 增量按共同基线的变更段组合，未改其他工作树。直接通知补齐前的原组合测试 70/70，42.994 秒，0 跳过，测试库正常销毁。NOTICE 专项以真实 AuditLog 表构造正反例。另用临时用例调用 #57 资格到期引起预约取消及使用异常、账号禁用引起使用异常的成功路径，2/2，1.033 秒，未入库。
+
 ## 2026-12-17 M3.A01 解散故障关闭与集中验收（TESTED）
 
 - 21 个未提交文件在工作树外逐一通过 SHA-256 校验，9ade2cc 快进至 5fb1765。合并工程记录并保留主线通知跳转及实验室首页入口。UC-04～07、BR-ORG-16，沿用治理权限、锁序、独立到期与真实占用门禁。
