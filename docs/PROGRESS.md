@@ -4,6 +4,12 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-17 C02 故障生命周期与恢复开放审计契约完成（B，定向 TESTED，待 PR）
+
+- C/A 在 #56/#59 已确认全部 C02 审计契约。B 在 `feature/c02-fault-audit-actions` 扩充 `audit/fault_contract.py` 与 `Action`：新增 `FAULT_CONFIRMED`（REPORTED→CONFIRMED）、`FAULT_DISMISSED`（仅 REPORTED→DISMISSED）、`FAULT_RESOLVED`（CONFIRMED→RESOLVED）、`FAULT_SCRAPPED`（CONFIRMED→SCRAPPED），均为当地 `LEADER/LAB`、真实 `FAULT_REPORT`、`SUCCESS`、空原因码及严格状态快照；新增 `EQUIPMENT_BOOKING_REOPENED`（`LEADER/LAB`、真实 `EQUIPMENT`、空原因码、仅布尔 `booking_open:false→true`，拒绝 0/1 或其他字段）。保留 `FAULT_CLOSED` 的 `PLATFORM_ADMIN/LAB`、`LAB_DISSOLVED` 及 REPORTED/CONFIRMED→LAB_CLOSED 严格边界，不新增 `EQUIPMENT_STATUS_CHANGED`。
+- `audit/reservation_contract.py` 补齐故障确认取消的 `FAULT_CONFIRMED → LEADER` 映射（C 确认实际取消使用 `RESERVATION_CANCELLED` + `FAULT_CONFIRMED`）。
+- 定向 MySQL/离线运行 `audit.test_fault_closed_contract audit.test_fault_closed_mysql audit.test_a01_final_contracts_mysql`：**12/12 通过，0.727 秒**；覆盖六类动作真实落库、严格拒绝非法角色/范围/原因/目标/快照/额外字段、保存点回滚与 `FAULT_CONFIRMED` 预约取消审计。`manage.py check` 通过；未重跑全量/P09。
+
 ## 2026-12-16 M3.B04 C02 `FAULT_CLOSED` 审计白名单（B，定向 TESTED）
 
 - 基于 `origin/main=9ade2ccd1e95424c906c355a22f9bceb7c6e6ab6` 创建 `feature/c02-fault-audit-actions`，新增 `audit/fault_contract.py` 并接入 `Action.FAULT_CLOSED` 与 `record_event` 严格校验：仅 `PLATFORM_ADMIN/LAB`、实际非空操作者、`FAULT_REPORT` 真实目标 ID、`SUCCESS`、`reason_code=LAB_DISSOLVED`、`before_data={"status":"REPORTED"|"CONFIRMED"}`、`after_data={"status":"LAB_CLOSED"}`；拒绝拒绝/失败记录、其他角色/范围/原因/目标、额外字段及自由文本（含 `closure_note`）。
