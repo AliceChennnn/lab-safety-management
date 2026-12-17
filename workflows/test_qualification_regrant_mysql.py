@@ -1,4 +1,5 @@
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog
 from common.context import RequestContext
 from common.exceptions import AuthRequired, InvalidInput, StateConflict
+from notice import services as notice_services
 from notice.services import NotificationContractError
 from equipment.models import Equipment, EquipmentCategory
 from org.models import Lab, LabMembership
@@ -89,6 +91,87 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
         row.refresh_from_db()
         self.assertEqual((row.status, row.active_marker), ("ACTIVE", 1))
         self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").exists())
+
+    def test_revoke_expires_due_pending_reservation_before_qualification_cancellation(self):
+        row = self.grant()
+        due = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now - timedelta(minutes=1), end_at=self.now + timedelta(hours=1),
+            effective_end_at=self.now + timedelta(hours=1), status="PENDING", approval_method="MANUAL",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        future = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now + timedelta(hours=2), end_at=self.now + timedelta(hours=3),
+            effective_end_at=self.now + timedelta(hours=3), status="APPROVED", approval_method="AUTO",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        real_create_notification = notice_services.create_notification
+        def create_notification(**kwargs):
+            if kwargs["event_type"] == "QUALIFICATION_REVOKED":
+                return SimpleNamespace(recipient_id=kwargs["recipient_id"])
+            return real_create_notification(**kwargs)
+        with patch("workflows.qualification_regrant.notice.create_notification",
+                   side_effect=create_notification):
+            result = revoke_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+            )
+        row.refresh_from_db()
+        due.refresh_from_db()
+        future.refresh_from_db()
+        self.assertTrue(result.changed)
+        self.assertEqual((row.status, row.invalidated_reason), ("REVOKED", "REVOKED"))
+        self.assertEqual((due.status, due.cancel_reason), ("EXPIRED", ""))
+        self.assertTrue(AuditLog.objects.filter(action="RESERVATION_EXPIRED", target_id=due.pk).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action="RESERVATION_CANCELLED", target_id=due.pk,
+        ).exists())
+        self.assertEqual((future.status, future.cancel_reason), ("CANCELLED", "QUALIFICATION_REVOKED"))
+
+    def test_regrant_expires_due_pending_reservation_without_marking_qualification_lost(self):
+        old = self.grant()
+        due = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now - timedelta(minutes=1), end_at=self.now + timedelta(hours=1),
+            effective_end_at=self.now + timedelta(hours=1), status="PENDING", approval_method="MANUAL",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        result = regrant_qualification(
+            request_ctx=self.request_ctx, lab_id=self.lab.pk,
+            beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+            expires_at=self.now + timedelta(days=30), **self.training,
+        )
+        old.refresh_from_db()
+        due.refresh_from_db()
+        self.assertEqual((old.status, old.active_marker), ("SUPERSEDED", None))
+        self.assertEqual(result.qualification.status, "ACTIVE")
+        self.assertEqual((due.status, due.cancel_reason), ("EXPIRED", ""))
+        self.assertTrue(AuditLog.objects.filter(action="RESERVATION_EXPIRED", target_id=due.pk).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action="RESERVATION_CANCELLED", target_id=due.pk,
+        ).exists())
+
+    def test_natural_reservation_expiry_survives_rejected_qualification_revoke(self):
+        expires = self.now - timedelta(minutes=1)
+        row = self.grant(expires_at=expires)
+        due = Reservation.objects.create(
+            membership=self.member, equipment=self.equipment,
+            start_at=self.now - timedelta(minutes=1), end_at=self.now + timedelta(hours=1),
+            effective_end_at=self.now + timedelta(hours=1), status="PENDING", approval_method="MANUAL",
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot="E",
+        )
+        with self.assertRaises(StateConflict):
+            revoke_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+            )
+        row.refresh_from_db()
+        due.refresh_from_db()
+        self.assertEqual((row.status, row.invalidated_reason), ("EXPIRED", "EXPIRED"))
+        self.assertEqual((due.status, due.cancel_reason), ("EXPIRED", ""))
+        self.assertTrue(AuditLog.objects.filter(action="QUALIFICATION_EXPIRED", target_id=row.pk).exists())
+        self.assertTrue(AuditLog.objects.filter(action="RESERVATION_EXPIRED", target_id=due.pk).exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").exists())
+        self.assertFalse(AuditLog.objects.filter(action="RESERVATION_CANCELLED").exists())
 
     def test_independent_natural_expiry_survives_rejected_revoke(self):
         expires = self.now - timedelta(minutes=1)
