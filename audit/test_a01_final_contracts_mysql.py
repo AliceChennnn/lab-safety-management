@@ -49,6 +49,7 @@ class A01ReservationAndJoinAuditContractTests(BusinessMySQLTestCase):
             ("MEMBER_EXIT", "MEMBER", self.member_ctx),
             ("MEMBER_REMOVED", "LEADER", self.leader_ctx),
             ("LAB_DISSOLVED", "PLATFORM_ADMIN", self.admin_ctx),
+            ("FAULT_CONFIRMED", "LEADER", self.leader_ctx),
         )
         with business_transaction():
             for reason, role, ctx in pairs:
@@ -66,7 +67,7 @@ class A01ReservationAndJoinAuditContractTests(BusinessMySQLTestCase):
                              "RESERVATION", 42, "SUCCESS", reason,
                              {"status": previous}, {"status": "CANCELLED"}),
                         )
-        self.assertEqual(AuditLog.objects.filter(action="RESERVATION_CANCELLED").count(), 6)
+        self.assertEqual(AuditLog.objects.filter(action="RESERVATION_CANCELLED").count(), 8)
 
     def test_cancellation_rejects_wrong_role_reason_scope_target_and_snapshots(self):
         with business_transaction():
