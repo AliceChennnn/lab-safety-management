@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta, timezone
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.transaction import TransactionManagementError
 
 from accounts.models import User
@@ -218,7 +218,7 @@ class ReservationLifecycleMySQLTests(BusinessMySQLTestCase):
     def test_qualification_and_policy_cancellation_revalidate_the_local_leader(self):
         ctx = self.human(self.start - timedelta(minutes=5))
         claimed_leader = self.human(ctx.now, membership=self.membership, role=ActorRole.LEADER)
-        for reason in ("QUALIFICATION_REVOKED", "POLICY_CHANGED"):
+        for reason in ("QUALIFICATION_REVOKED", "QUALIFICATION_LOST", "POLICY_CHANGED"):
             with self.subTest(reason=reason), business_transaction():
                 row = self.reserve(Reservation.Status.APPROVED)
                 slot = self.add_slot(row)
@@ -232,6 +232,59 @@ class ReservationLifecycleMySQLTests(BusinessMySQLTestCase):
                 self.assertEqual((row.status, row.cancel_reason, row.cancelled_by_id),
                                  ("CANCELLED", reason, self.leader.pk))
                 self.assertFalse(ReservationSlot.objects.filter(pk=slot.pk).exists())
+
+    def test_qualification_loss_cancellation_rejects_mixed_scope_and_preserves_usage(self):
+        status = Reservation.Status
+        pending = self.reserve(status.PENDING)
+        booking = self.reserve(status.APPROVED, equipment=self.second_equipment)
+        self.add_slot(booking)
+        running = self.reserve(status.IN_USE, start_at=self.start - SLOT_DURATION)
+        self.add_slot(running)
+        usage = UsageRecord.objects.create(reservation=running, started_at=running.start_at, start_condition="OK")
+        marker = ActiveUsage.objects.create(equipment=running.equipment, usage=usage)
+        foreign_member = self.reserve(status.PENDING, membership=self.other_membership)
+        foreign_equipment = self.reserve(status.PENDING, equipment=self.other_equipment)
+        wrong_category = Equipment.objects.create(
+            lab=self.lab, category=self.other_equipment.category, name="Wrong category", asset_code="LC-01",
+        )
+        foreign_category = self.reserve(status.PENDING, equipment=wrong_category)
+        now = self.start - timedelta(minutes=5)
+        ctx = self.human(now)
+        reservation_table = connection.ops.quote_name(Reservation._meta.db_table)
+
+        def reject_foreign_lock(execute, sql, params, many, context):
+            self.assertFalse(f"FROM {reservation_table} " in sql and "FOR UPDATE" in sql)
+            return execute(sql, params, many, context)
+
+        reason = "QUALIFICATION_LOST"
+        with business_transaction():
+            with self.assertRaises(AccessDenied):
+                cancel_unstarted_reservations(reservation_ids=[booking.pk], reason_code=reason, ctx=self.system(now))
+            with self.assertRaises(InvalidInput):
+                cancel_unstarted_reservations(reservation_ids=[booking.pk], reason_code=reason, ctx=ctx,
+                                               affected_user_id=self.owner.pk)
+            for out_of_scope in (foreign_member, foreign_equipment, foreign_category):
+                with (self.subTest(pk=out_of_scope.pk), connection.execute_wrapper(reject_foreign_lock),
+                      self.assertRaises(ResourceNotFound)):
+                    cancel_unstarted_reservations(reservation_ids=[booking.pk, out_of_scope.pk],
+                                                   reason_code=reason, ctx=ctx)
+            self.assert_status(booking, status.APPROVED)
+            self.assertTrue(booking.slots.exists())
+            ids = [booking.pk, running.pk, pending.pk, booking.pk]
+            self.assertEqual(cancel_unstarted_reservations(reservation_ids=ids, reason_code=reason, ctx=ctx),
+                             [pending.pk, booking.pk])
+            self.assertEqual(cancel_unstarted_reservations(reservation_ids=ids, reason_code=reason, ctx=ctx), [])
+
+        for changed in (pending, booking):
+            self.assert_status(changed, status.CANCELLED)
+            self.assertEqual((changed.cancel_reason, changed.cancelled_by_id, changed.cancelled_at),
+                             (reason, self.leader.pk, now))
+        self.assertFalse(booking.slots.exists())
+        self.assert_status(running, status.IN_USE)
+        self.assertTrue(running.slots.exists())
+        self.assertTrue(ActiveUsage.objects.filter(pk=marker.pk).exists())
+        for out_of_scope in (foreign_member, foreign_equipment, foreign_category):
+            self.assert_status(out_of_scope, status.PENDING)
 
     def test_cancel_rejects_missing_and_cross_lab_ids_without_partial_changes(self):
         status = Reservation.Status

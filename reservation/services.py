@@ -32,6 +32,7 @@ from .validation import (
 
 _CANCELLATION_ROLES = {
     "QUALIFICATION_EXPIRED": (ActorRole.SYSTEM,),
+    "QUALIFICATION_LOST": (ActorRole.LEADER,),
     "QUALIFICATION_REVOKED": (ActorRole.LEADER,),
     "POLICY_CHANGED": (ActorRole.LEADER,),
     "LEAVE_APPROVED": (ActorRole.LEADER,),
@@ -211,6 +212,11 @@ def cancel_unstarted_reservations(
             disabled_membership = _disabled_owner_membership(ctx, affected_user_id, ids)
         elif affected_user_id is not None:
             raise InvalidInput()
+        if reason_code == "QUALIFICATION_LOST":
+            _require_current_actor(ctx)
+            local_ids = _reservations_in_lab(ctx.lab_id).filter(pk__in=ids).values_list("pk", flat=True)
+            if set(local_ids) != ids:
+                raise ResourceNotFound()
         rows = _lock_reservations(ctx.lab_id, ids)
         if len(rows) != len(ids) or (disabled_membership is not None
                                     and any(row.membership_id != disabled_membership for row in rows)):
