@@ -238,42 +238,71 @@ def _all_actual_usage_ids(*, lab_id: int, user_id: int) -> list[int]:
     return ids
 
 
-def _prepare_disable_scope(*, actor: User, target: User, now):
-    """Lock the account's real cross-lab scope and process independent expiry.
+def _plan_disable_lock_users(*, actor_id: int, target_id: int, active: bool):
+    """Plan the complete User lock set before locking Session or business rows.
 
-    Lock order follows the public plan: target account/session (already held),
-    effective leaders, labs, memberships, unstarted reservations, actual usages
-    and their ActiveUsage markers. Natural reservation expiry runs before the
-    caller's user decision savepoint.
+    Pre-reads only size the lock plan and are never treated as authorization.
     """
-    memberships = list(
-        LabMembership.objects.filter(user_id=target.pk).order_by("pk")
-    )
+    planned_users = {actor_id, target_id}
+    planned_labs: set[int] = set()
+    if active is False:
+        account_type = (
+            User.objects.filter(pk=target_id).values_list("account_type", flat=True).first()
+        )
+        if account_type == User.AccountType.BUSINESS:
+            planned_labs = set(
+                LabMembership.objects.filter(
+                    user_id=target_id, lab__status=Lab.Status.ACTIVE,
+                ).values_list("lab_id", flat=True).distinct()
+            )
+            for lab_id in sorted(planned_labs):
+                planned_users.update(get_effective_leader_user_ids(lab_id))
+    return sorted(planned_users), planned_labs
+
+
+def _lock_disable_scope(*, target: User, planned_lab_ids: set[int], planned_user_ids: set[int]):
+    """Acquire all business locks in public order after User and Session locks.
+
+    Any post-lock scope drift is rejected instead of appending unordered User
+    locks; callers may retry as a fresh transaction.
+    """
+    memberships = list(LabMembership.objects.filter(user_id=target.pk).order_by("pk"))
+    membership_ids = [row.pk for row in memberships]
     lab_ids = sorted({row.lab_id for row in memberships})
+    if not set(lab_ids) <= planned_lab_ids:
+        # Archived labs need no disabled-account workflow; a newly active lab
+        # was not in the User lock plan, so refuse and roll back.
+        active_new = set(
+            Lab.objects.filter(pk__in=lab_ids, status=Lab.Status.ACTIVE)
+            .values_list("pk", flat=True)
+        ) - planned_lab_ids
+        if active_new:
+            raise StateConflict("账号所属实验室范围在锁定前发生变化，请重试。")
     list(
         Lab.objects.filter(pk__in=lab_ids).select_for_update(of=("self",))
         .order_by("pk").values_list("pk", flat=True)
     )
-    membership_ids = [row.pk for row in memberships]
     list(
         LabMembership.objects.filter(pk__in=membership_ids).select_for_update(of=("self",))
         .order_by("pk").values_list("pk", flat=True)
     )
+    locked_memberships = list(
+        LabMembership.objects.filter(pk__in=membership_ids).order_by("pk")
+    )
+    if [row.pk for row in locked_memberships] != membership_ids:
+        raise StateConflict("账号成员关系在锁定前发生变化，请重试。")
     active_lab_ids = set(
         Lab.objects.filter(pk__in=lab_ids, status=Lab.Status.ACTIVE)
         .values_list("pk", flat=True)
     )
+    if active_lab_ids - planned_lab_ids:
+        raise StateConflict("账号所属实验室范围在锁定前发生变化，请重试。")
     active_memberships = [
-        row for row in memberships
+        row for row in locked_memberships
         if row.lab_id in active_lab_ids
         and row.status == LabMembership.Status.ACTIVE
         and row.active_marker == 1
     ]
-
-    leader_ids = {actor.pk, target.pk}
-    for lab_id in sorted(active_lab_ids):
-        leader_ids.update(get_effective_leader_user_ids(lab_id))
-    lock_users(user_ids=sorted(leader_ids))
 
     details_by_lab: dict[int, list[dict]] = {}
     detail_lab: dict[int, int] = {}
@@ -291,6 +320,44 @@ def _prepare_disable_scope(*, actor: User, target: User, now):
             .values_list("pk", flat=True)
         )
 
+    usage_by_lab: dict[int, list[int]] = {}
+    for lab_id in sorted(active_lab_ids):
+        usage_ids = _all_actual_usage_ids(lab_id=lab_id, user_id=target.pk)
+        if usage_ids:
+            usage_by_lab[lab_id] = usage_ids
+    all_usage_ids = sorted({pk for ids in usage_by_lab.values() for pk in ids})
+    if all_usage_ids:
+        list(
+            UsageRecord.objects.filter(pk__in=all_usage_ids)
+            .select_for_update(of=("self",)).order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        list(
+            ActiveUsage.objects.filter(usage_id__in=all_usage_ids)
+            .select_for_update(of=("self",)).order_by("pk")
+            .values_list("pk", flat=True)
+        )
+    return {
+        "active_lab_ids": active_lab_ids,
+        "active_memberships": active_memberships,
+        "details_by_lab": details_by_lab,
+        "detail_lab": detail_lab,
+        "usage_by_lab": usage_by_lab,
+        "planned_user_ids": set(planned_user_ids),
+    }
+
+
+def _finish_disable_scope(scope: dict, *, now):
+    """Revalidate the locked plan and materialize natural expiry at lock-time now."""
+    active_lab_ids = scope["active_lab_ids"]
+    current_leaders: set[int] = set()
+    for lab_id in sorted(active_lab_ids):
+        current_leaders.update(get_effective_leader_user_ids(lab_id))
+    if current_leaders - scope["planned_user_ids"]:
+        raise StateConflict("实验室有效负责人在锁定前发生变化，请重试。")
+
+    details_by_lab = scope["details_by_lab"]
+    detail_lab = scope["detail_lab"]
     expired_ids: set[int] = set()
     for lab_id in sorted(details_by_lab):
         ids = sorted(row["id"] for row in details_by_lab[lab_id])
@@ -316,25 +383,7 @@ def _prepare_disable_scope(*, actor: User, target: User, now):
             "status": status,
             "lab_id": detail_lab[row["id"]],
         }
-
-    usage_by_lab: dict[int, list[int]] = {}
-    for lab_id in sorted(active_lab_ids):
-        usage_ids = _all_actual_usage_ids(lab_id=lab_id, user_id=target.pk)
-        if usage_ids:
-            usage_by_lab[lab_id] = usage_ids
-    all_usage_ids = sorted({pk for ids in usage_by_lab.values() for pk in ids})
-    if all_usage_ids:
-        list(
-            UsageRecord.objects.filter(pk__in=all_usage_ids)
-            .select_for_update(of=("self",)).order_by("pk")
-            .values_list("pk", flat=True)
-        )
-        list(
-            ActiveUsage.objects.filter(usage_id__in=all_usage_ids)
-            .select_for_update(of=("self",)).order_by("pk")
-            .values_list("pk", flat=True)
-        )
-    return active_memberships, remaining, usage_by_lab
+    return scope["active_memberships"], remaining, scope["usage_by_lab"]
 
 
 def _cancel_disabled_reservations(*, platform_ctx, target, active_memberships, remaining):
@@ -430,9 +479,27 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
     try:
         with business_transaction(request_id=request_ctx.request_id) as tx_receipt:
             receipt = tx_receipt
-            users = lock_users(user_ids=[request_ctx.actor_id, target_user_id])
+            planned_user_ids, planned_lab_ids = _plan_disable_lock_users(
+                actor_id=request_ctx.actor_id, target_id=target_user_id, active=active,
+            )
+            users = lock_users(user_ids=planned_user_ids)
             locked_target_id = target_user_id if target_user_id in users else None
             lock_session(request_ctx)
+
+            target = users.get(target_user_id)
+            if target is None:
+                raise ResourceNotFound()
+
+            locked_scope = None
+            if active is False and target.account_type == User.AccountType.BUSINESS:
+                locked_scope = _lock_disable_scope(
+                    target=target,
+                    planned_lab_ids=planned_lab_ids,
+                    planned_user_ids=set(planned_user_ids),
+                )
+
+            # Decision time is sampled only after all planned User, Session,
+            # Lab, Membership, reservation and usage locks are acquired.
             now = timezone.now()
             actor = revalidate_session(request_ctx, now=now)
             verified = actor
@@ -440,13 +507,9 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
             if actor.account_type != User.AccountType.ADMIN:
                 raise AccessDenied()
 
-            target = users.get(target_user_id)
-            if target is None:
-                raise ResourceNotFound()
-
             disable_scope = None
-            if active is False and target.account_type == User.AccountType.BUSINESS:
-                disable_scope = _prepare_disable_scope(actor=actor, target=target, now=now)
+            if locked_scope is not None:
+                disable_scope = _finish_disable_scope(locked_scope, now=now)
 
             required_write = False
             try:

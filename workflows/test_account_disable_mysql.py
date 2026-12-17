@@ -26,6 +26,7 @@ from org.models import Lab, LabMembership
 from reservation.models import Reservation, ReservationSlot
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
+from workflows import accounts as accounts_workflow
 from workflows.accounts import disable_account, restore_account
 
 
@@ -677,6 +678,104 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
                 target_id=self.admin.pk,
             ).exists()
         )
+
+    def test_lock_plan_includes_other_leaders_before_session_and_business_locks(self):
+        lab = Lab.objects.create(name="B01 plan lab", created_by=self.member)
+        membership = LabMembership.objects.create(lab=lab, user=self.member)
+        other_leader = self.user("b01-plan-leader")
+        LabMembership.objects.create(lab=lab, user=other_leader, role=LabMembership.Role.LEADER)
+        events = []
+        real_lock_users = accounts_workflow.lock_users
+        real_lock_session = accounts_workflow.lock_session
+
+        def lock_users_spy(**kwargs):
+            events.append(("users", tuple(kwargs["user_ids"])))
+            return real_lock_users(**kwargs)
+
+        def lock_session_spy(request_ctx):
+            events.append(("session", None))
+            return real_lock_session(request_ctx)
+
+        with patch("workflows.accounts.lock_users", side_effect=lock_users_spy), patch(
+            "workflows.accounts.lock_session", side_effect=lock_session_spy,
+        ):
+            disable_account(
+                request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk,
+            )
+        self.assertEqual([item[0] for item in events], ["users", "session"])
+        planned_ids = events[0][1]
+        self.assertEqual(planned_ids, tuple(sorted(planned_ids)))
+        self.assertTrue({self.admin.pk, self.member.pk, other_leader.pk} <= set(planned_ids))
+        self.assertEqual(LabMembership.objects.filter(pk=membership.pk).get().user_id, self.member.pk)
+
+    def test_scope_drift_after_lock_plan_is_rejected_without_extra_user_lock(self):
+        lab = Lab.objects.create(name="B01 drift lab", created_by=self.member)
+        LabMembership.objects.create(lab=lab, user=self.member)
+        other_leader = self.user("b01-drift-leader")
+        LabMembership.objects.create(lab=lab, user=other_leader, role=LabMembership.Role.LEADER)
+        real_plan = accounts_workflow._plan_disable_lock_users
+        calls = []
+
+        def stale_plan(**kwargs):
+            planned_users, planned_labs = real_plan(**kwargs)
+            calls.append(list(planned_users))
+            return [uid for uid in planned_users if uid != other_leader.pk], planned_labs
+
+        with patch("workflows.accounts._plan_disable_lock_users", side_effect=stale_plan):
+            with self.assertRaises(StateConflict):
+                disable_account(
+                    request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk,
+                )
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.DENIED, target_id=self.member.pk,
+            reason_code="STATE_CONFLICT",
+        ).exists())
+        self.member.refresh_from_db()
+        self.assertTrue(self.member.is_active)
+
+    def test_decision_time_is_sampled_after_current_locks_and_drives_natural_expiry(self):
+        lab, membership, equipment = self.scope("B01 lock-time lab")
+        fixed_now = timezone.now() + timedelta(minutes=2)
+        due = self.booking(
+            lab, membership, equipment, start_at=fixed_now - timedelta(seconds=30),
+        )
+        events = []
+        real_lock_users = accounts_workflow.lock_users
+        real_lock_session = accounts_workflow.lock_session
+        real_now = accounts_workflow.timezone.now
+
+        def lock_users_spy(**kwargs):
+            events.append("users")
+            return real_lock_users(**kwargs)
+
+        def lock_session_spy(request_ctx):
+            events.append("session")
+            return real_lock_session(request_ctx)
+
+        def now_spy():
+            events.append("now")
+            return fixed_now
+
+        with patch("workflows.accounts.lock_users", side_effect=lock_users_spy), patch(
+            "workflows.accounts.lock_session", side_effect=lock_session_spy,
+        ), patch("workflows.accounts.timezone.now", side_effect=now_spy):
+            disable_account(
+                request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk,
+            )
+        self.assertEqual(events, ["users", "session", "now"])
+        due.refresh_from_db()
+        self.assertEqual((due.status, due.cancel_reason), ("EXPIRED", ""))
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.SUCCESS, target_id=self.member.pk,
+            occurred_at=fixed_now,
+        ).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.RESERVATION_EXPIRED, target_id=due.pk, actor_role="SYSTEM",
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action=Action.RESERVATION_CANCELLED, target_id=due.pk,
+        ).exists())
+        self.assertIs(real_now, accounts_workflow.timezone.now)
 
     def scope(self, name):
         lab = Lab.objects.create(name=name, created_by=self.member)
