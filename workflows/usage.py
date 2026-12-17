@@ -6,22 +6,22 @@ from audit import services as audit
 from audit.models import Result
 from common.context import OperationContext, RequestContext, system_context
 from common.enums import Scope
-from common.exceptions import ExpectedBusinessError, InvalidInput, ServiceUnavailable, StateConflict
+from common.exceptions import InvalidInput, ServiceUnavailable, StateConflict
 from common.transactions import business_savepoint
 from fault.models import FaultReport
 from fault.selectors import get_open_fault
 from fault.services import FaultReportResult
-from notice import services as notice
 from org.selectors import get_effective_leader_user_ids
 from reservation.selectors import _reservations_in_lab
 from usage import services
-from usage.models import UsageAnomaly, UsageRecord
+from usage.models import UsageRecord
 from usage.selectors import get_active_usage
 
 from .c_context import (
     AuditAttempt, LockPlan, expire_in_scope, lab_operation, require_audit_actions, require_planned_users, valid_id,
 )
 from .fault import plan_fault_report, report_fault_in_transaction
+from .usage_overdue import record_usage_overdue_with_events
 
 
 def _start_plan(lab_id: int, reservation_id: int, actor_id: int) -> LockPlan:
@@ -70,32 +70,10 @@ def _record_overdue(*, usage: UsageRecord | None, ctx: OperationContext) -> None
     leaders = tuple(get_effective_leader_user_ids(ctx.lab_id))
     require_planned_users(owner_id, *leaders)
     system = system_context(now=ctx.now, scope=Scope.LAB, lab_id=ctx.lab_id, event_key=ctx.event_key)
-    try:
-        anomaly, created = services.record_usage_anomaly_state(
-            usage_id=usage.pk, anomaly_type=UsageAnomaly.Type.OVERDUE,
-            occurred_at=usage.reservation.end_at, ctx=system,
-        )
-    except ExpectedBusinessError as error:
-        raise ServiceUnavailable() from error
-    if not created:
-        return
-
-    require_audit_actions("USAGE_OVERDUE")
-    event = replace(system, event_key=f"usage_anomaly:{anomaly.pk}:1:overdue")
-    _record_usage_event(
-        ctx=event, action_name="USAGE_OVERDUE", usage_id=anomaly.usage_id,
-        after_data={"anomaly_type": anomaly.anomaly_type},
+    record_usage_overdue_with_events(
+        ctx=system, usage_id=usage.pk, owner_id=owner_id,
+        cutoff=usage.reservation.end_at, leader_ids=leaders,
     )
-    for event_type, recipients in (
-        ("USAGE_ANOMALY_USER", (owner_id,)),
-        ("USAGE_ANOMALY_LEADER", tuple(user_id for user_id in leaders if user_id != owner_id)),
-    ):
-        deliveries = notice.create_notifications(
-            ctx=event, recipient_ids=recipients, event_type=event_type, event_key=event.event_key,
-            target_type="USAGE_RECORD", target_id=anomaly.usage_id, data={},
-        )
-        if tuple(row.recipient_id for row in deliveries) != recipients:
-            raise notice.NotificationContractError("Incomplete overdue notifications.")
 
 
 def start_usage(

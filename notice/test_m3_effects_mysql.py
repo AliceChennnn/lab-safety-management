@@ -1,10 +1,10 @@
 from dataclasses import replace
 from datetime import timedelta
-from unittest import skipUnless
 from unittest.mock import patch
 
 from accounts.models import User
 from audit.models import AuditLog, Result
+from audit.services import Action, record_event
 from common.enums import ActorRole
 from fault import selectors as fault_selectors
 from fault.models import FaultReport
@@ -90,7 +90,11 @@ class LifecycleNotificationTests(NotificationWriteCase):
                 self.notify(self.member, **wrong)
             for before in ("PENDING", "APPROVED"):
                 params = self.cancellation(reason)
-                self.cancel_log(params, reason, before_data={"status": before})
+                record_event(
+                    ctx=params["ctx"], action=Action.RESERVATION_CANCELLED, result=Result.SUCCESS,
+                    target_type="RESERVATION", target_id=params["target_id"], reason_code=reason,
+                    before_data={"status": before}, after_data={"status": "CANCELLED"},
+                )
                 with self.assertRaises(NotificationContractError):
                     self.batch([self.member.pk, self.leader.pk], **params)
                 row = self.notify(self.member, **params)
@@ -157,13 +161,16 @@ class LifecycleNotificationTests(NotificationWriteCase):
             with self.assertRaisesRegex(NotificationContractError, "dismissal mismatch"):
                 self.notify(self.member, **params)
 
-    @skipUnless(hasattr(fault_selectors, "get_fault_dismissal_recipient_ids"), "Requires C02 selector from #59")
     def test_dismissal_real_selector_requires_exact_set_and_replays_history(self):
         with self.locked():
             params = self.dismissal()
             with self.assertRaises(NotificationContractError):
                 self.notify(self.member, **params)
-            self.audit(params, "FAULT_DISMISSED", {"status": "REPORTED"}, {"status": "DISMISSED"})
+            record_event(
+                ctx=params["ctx"], action=Action.FAULT_DISMISSED, result=Result.SUCCESS,
+                target_type="FAULT_REPORT", target_id=params["target_id"],
+                before_data={"status": "REPORTED"}, after_data={"status": "DISMISSED"},
+            )
             start = self.ctx.now + timedelta(hours=1)
             end = start + timedelta(hours=1)
             self.reservation("APPROVED", membership=LabMembership.objects.get(lab=self.lab, user=self.leader),
