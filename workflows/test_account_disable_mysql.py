@@ -814,3 +814,53 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
             action=Action.ACCOUNT_DISABLED, result=Result.FAILED,
             target_type="USER", target_id=self.member.pk, reason_code="SERVICE_UNAVAILABLE",
         ).exists())
+
+    def test_late_usage_notice_failure_rolls_back_account_and_reservation_changes(self):
+        lab, membership, equipment = self.scope("B01 usage rollback lab")
+        pending = self.booking(lab, membership, equipment)
+        start = timezone.now() - timedelta(hours=1)
+        end = timezone.now() + timedelta(hours=1)
+        booking = Reservation.objects.create(
+            membership=membership, equipment=equipment, start_at=start, end_at=end,
+            effective_end_at=end, status=Reservation.Status.IN_USE, approval_method="AUTO",
+            lab_name_snapshot=lab.name, equipment_name_snapshot=equipment.name,
+        )
+        ReservationSlot.objects.create(reservation=booking, equipment=equipment, slot_start=start)
+        usage = UsageRecord.objects.create(
+            reservation=booking, started_at=start, start_condition="NORMAL",
+        )
+        active = ActiveUsage.objects.create(usage=usage, equipment=equipment)
+        before_version = User.objects.get(pk=self.member.pk).session_version
+        original = notice_services.create_notifications
+
+        def fail_usage_notice(*args, **kwargs):
+            if kwargs.get("event_type") == "USAGE_ANOMALY_USER":
+                raise notice_services.NotificationContractError("forced usage notice failure")
+            return original(*args, **kwargs)
+
+        with patch("workflows.usage_overdue.notice.create_notifications", side_effect=fail_usage_notice):
+            with self.assertRaises(notice_services.NotificationContractError):
+                disable_account(
+                    request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk,
+                )
+
+        self.member.refresh_from_db()
+        self.assertTrue(self.member.is_active)
+        self.assertEqual(self.member.session_version, before_version)
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Reservation.Status.PENDING)
+        self.assertFalse(Notification.objects.filter(
+            event_type__in=["ACCOUNT_DISABLED", "RESERVATION_CANCELLED"], recipient_id=self.member.pk,
+        ).exists())
+        self.assertFalse(UsageAnomaly.objects.filter(usage=usage).exists())
+        self.assertIsNone(UsageRecord.objects.get(pk=usage.pk).ended_at)
+        self.assertTrue(ActiveUsage.objects.filter(pk=active.pk).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action=Action.RESERVATION_CANCELLED, target_id=pending.pk,
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.SUCCESS, target_id=self.member.pk,
+        ).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action=Action.ACCOUNT_DISABLED, result=Result.FAILED, target_id=self.member.pk,
+        ).exists())
