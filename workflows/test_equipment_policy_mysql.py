@@ -8,7 +8,7 @@ from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog
 from common.context import RequestContext
-from common.exceptions import AccessDenied, ResourceNotFound
+from common.exceptions import AccessDenied, ResourceNotFound, StateConflict
 from equipment.models import Equipment, EquipmentCategory
 from org.models import Lab, LabMembership
 from reservation.models import Reservation
@@ -87,6 +87,32 @@ class EquipmentPolicyWorkflowTests(BusinessMySQLTestCase):
         booking.refresh_from_db()
         self.assertEqual(booking.status, "PENDING")
         self.assertFalse(other_category.policy_version != 1)
+
+    def test_multi_leader_approval_binds_real_request_and_writes_both_audits(self):
+        reviewer = User.objects.create_user(username="policy-reviewer")
+        LabMembership.objects.create(user=reviewer, lab=self.lab, role="LEADER")
+        submitted = workflow.submit_policy_change(
+            request_ctx=self.req_ctx, lab_id=self.lab.pk,
+            kind="CHANGE_CATEGORY_APPROVAL_MODE", target_id=self.category.pk,
+            value="MANUAL", reason="manual review",
+        )
+        request = submitted.request
+        self.assertEqual(request.status, "PENDING")
+        reviewer_ctx = self.login(reviewer)
+        with self.assertRaises(AccessDenied):
+            workflow.approve_policy_change(
+                request_ctx=self.req_ctx, lab_id=self.lab.pk, request_id=request.pk,
+            )
+        result = workflow.approve_policy_change(
+            request_ctx=reviewer_ctx, lab_id=self.lab.pk, request_id=request.pk,
+        )
+        self.assertTrue(result.changed)
+        self.category.refresh_from_db()
+        self.assertEqual((self.category.approval_mode, self.category.policy_version), ("MANUAL", 2))
+        actions = set(AuditLog.objects.filter(
+            action__in=("EQUIPMENT_POLICY_APPROVED", "EQUIPMENT_POLICY_CHANGED"),
+        ).values_list("action", flat=True))
+        self.assertEqual(actions, {"EQUIPMENT_POLICY_APPROVED", "EQUIPMENT_POLICY_CHANGED"})
 
     def test_archive_workflow_audits_ordinary_archive(self):
         equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="A1")
