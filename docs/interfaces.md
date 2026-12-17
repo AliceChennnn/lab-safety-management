@@ -369,6 +369,9 @@ PR #51 范围锁整改：实际当地负责人校验后先无锁预检资格及�
 - `QualificationRevocationResult` 不可变字段：`qualification_id`、`status`（REVOKED 或 EXPIRED）、`invalidated_at`、`invalidated_reason`、`changed`。
 - 正式 AUDIT：`Action.QUALIFICATION_REVOKED`，仅接受 `SUCCESS`、`LAB`、`LEADER`（实际非空 `actor_id`），目标 `QUALIFICATION` 为实际撤销资格 ID，`reason_code` 省略或为空；`before_data={"status":"ACTIVE"}`，`after_data={"status":"REVOKED","invalidated_reason":"REVOKED"}`。白名单严格拒绝其他角色/范围、错误目标或额外字段，不记录培训证明、私人信息、自由文本或完整撤销说明。自然到期仍使用既有 `QUALIFICATION_EXPIRED` 与 SYSTEM 身份；已合入的 `QUALIFICATION_INVALIDATED`、`QUALIFICATION_REQUEST_INVALIDATED` 契约保持不变。
 - 给 A 的 NOTICE 对接事实：事件 `QUALIFICATION_REVOKED`，目标 `QUALIFICATION` 为实际资格 ID，接收人为原 `membership.user_id`，键 `qualification:{id}:2:revoked`，LAB 范围，`data={}`，固定文案且无详情跳转。首次投递绑定应核对：资格 `status=REVOKED`、`active_marker is None`、`invalidated_at == ctx.now`、`invalidated_reason == "REVOKED"`，原成员关系与类别均属于通知实验室，操作者为实际当地 LEADER；同一请求、锁后时间、操作者、角色、实验室、动作及目标的 `SUCCESS` 审计存在，`reason_code` 为空，且前后快照与上述契约完全一致。A 的 NOTICE 已按 §6 接入该契约，临时组合验证通过，待正式主线复验。C 的预约取消原因码与资格撤销使用异常联动尚未闭合，本入口不取消预约、不标使用异常、不释放 ActiveUsage，完整撤销 workflow 仍未开放。
+- B03 PR #69 整改（2026-12-17）：`workflows.qualification_regrant` 的撤销与重授均改为单一外层公共事务：先规划并一次性按公共锁序获取必要 `User`（当前有效负责人、操作者、目标账号）锁，再锁定 Session、实验室、成员关系及实际目标；全部必要锁完成后采样统一决策时间 `now`，重新校验 Session、启用的 BUSINESS 实际负责人、目标资格/成员关系/类别归属及锁计划是否仍覆盖当前负责人。锁后若发现未计划负责人或目标账号范围变化，直接拒绝回滚，不在业务锁之后逆序补取 `User` 锁。
+- 在该最终锁定事务内、可拒绝用户业务保存点之前，按 `now` 完整分页物化目标成员所有已到期的 `ACTIVE` 资格（SYSTEM/LAB、既有 `QUALIFICATION_EXPIRED` 审计与通知及依赖预约/使用联动）和剩余到期预约（SYSTEM/LAB、既有 `RESERVATION_EXPIRED` 审计与通知）；预约自然到期优先及完整分页保留。用户操作被预期业务拒绝时仅回滚用户业务保存点，外层仍提交独立自然到期事实、审计及通知；已到期资格进入重授路径保持 `EXPIRED` 历史并创建新 `ACTIVE` 资格，不误记为 `SUPERSEDED`、`REVOKED` 或策略失效。
+- 独立拒绝/失败审计：撤销与重授在委托后重要业务拒绝及确认回滚时，事务外分别写入动作 `QUALIFICATION_REVOKED` / `QUALIFICATION_GRANTED` 的 `DENIED` 或 `FAILED` 审计，使用 `DeniedAuditContext`、`PLATFORM` 范围、`lab_id=None` 且不带客户端目标（不泄露资源/敏感字段）。`DENIED` 仅接受 `AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`；`FAILED` 仅接受 `SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`。未认证时使用匿名身份；`CommitOutcomeUnknown`、已提交结果及 `PostCommitError` 不补写失败或拒绝；独立审计写入失败不改变已经确定的真实业务结果或原始异常。成功审计仍由对应 workflow 在用户业务保存点内写入一次，不重复。
 
 ### QUAL 自然到期公共接口（M3.B03，B，待评审）
 
@@ -928,6 +931,8 @@ main 上原无四个 QUAL 动作，本批按第 8 节通用契约补齐，白名
 ### QUAL 主动撤销审计（M3.B03，待评审）
 
 `audit.services.Action.QUALIFICATION_REVOKED` 加入既有 QUAL 生命周期白名单，仅接受实际当地 LEADER 的 LAB 成功事件，目标为 `QUALIFICATION`，`reason_code` 为空。`before_data` 仅含 `{"status":"ACTIVE"}`，`after_data` 仅含 `{"status":"REVOKED","invalidated_reason":"REVOKED"}`；其他角色/范围、缺失或额外字段、培训证明或自由文本一律拒绝。实际对象绑定、锁后权限和调用方保存点由触发 workflow 负责；当前仅交付可独立验收的内部服务与审计契约，未开放完整撤销 workflow。自然到期继续使用 `QUALIFICATION_EXPIRED`/SYSTEM。
+
+PR #69 整改后，`QUALIFICATION_REVOKED` 的成功路径契约保持不变；另外开放受限独立拒绝/失败审计入口：仅接受 `DeniedAuditContext`、`PLATFORM` 范围、`lab_id=None`、目标类型为空且 `target_id=None`，`DENIED` 原因限 `AUTH_REQUIRED`、`PERMISSION_DENIED`、`RESOURCE_NOT_FOUND`、`INVALID_INPUT`、`STATE_CONFLICT`，`FAILED` 原因限 `SERVICE_UNAVAILABLE`、`TRANSACTION_MANAGEMENT_ERROR`。`record_event` 仍拒绝上述非成功事件；重复成功调用幂等不新增审计。
 
 ### C08 首报及设备故障异常审计
 

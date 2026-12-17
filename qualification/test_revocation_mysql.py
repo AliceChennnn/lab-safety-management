@@ -5,8 +5,8 @@ from django.utils import timezone
 
 from accounts.models import User
 from audit.models import AuditLog, Result
-from audit.services import Action, record_event
-from common.context import OperationContext
+from audit.services import Action, record_denial, record_event
+from common.context import DeniedAuditContext, OperationContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, StateConflict
 from common.transactions import business_transaction, lock_users
@@ -251,6 +251,41 @@ class QualificationRevocationTests(BusinessMySQLTestCase):
                             before_data=before_data, after_data=after_data,
                         )
         self.assertEqual(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").count(), 1)
+
+    def test_revocation_denial_audit_contract_rejects_invalid_metadata(self):
+        valid = DeniedAuditContext(
+            self.leader_user.pk, ActorRole.BUSINESS_USER, Scope.PLATFORM, None,
+            self.now, "revoke-denial-request", "192.0.2.61",
+        )
+        denied = record_denial(
+            ctx=valid, action=Action.QUALIFICATION_REVOKED, result=Result.DENIED,
+            reason_code="STATE_CONFLICT",
+        )
+        self.assertEqual(
+            (denied.action, denied.result, denied.reason_code, denied.actor_id, denied.actor_role,
+             denied.scope, denied.lab_id, denied.target_type, denied.target_id),
+            ("QUALIFICATION_REVOKED", "DENIED", "STATE_CONFLICT", self.leader_user.pk,
+             "BUSINESS_USER", "PLATFORM", None, "", None),
+        )
+        failed = record_denial(
+            ctx=valid, action=Action.QUALIFICATION_REVOKED, result=Result.FAILED,
+            reason_code="TRANSACTION_MANAGEMENT_ERROR",
+        )
+        self.assertEqual((failed.result, failed.reason_code), ("FAILED", "TRANSACTION_MANAGEMENT_ERROR"))
+        invalid_cases = (
+            (self.leader_ctx, "QUALIFICATION", None, Result.DENIED, "STATE_CONFLICT"),
+            (valid, "QUALIFICATION", 1, Result.DENIED, "STATE_CONFLICT"),
+            (valid, None, None, Result.DENIED, "REVOKED"),
+            (valid, None, None, Result.FAILED, "STATE_CONFLICT"),
+        )
+        for ctx, target_type, target_id, result, reason in invalid_cases:
+            with self.subTest(ctx=type(ctx).__name__, target=target_id, result=result, reason=reason):
+                with self.assertRaises(ValueError):
+                    record_denial(
+                        ctx=ctx, action=Action.QUALIFICATION_REVOKED, result=result,
+                        reason_code=reason, target_type=target_type, target_id=target_id,
+                    )
+        self.assertEqual(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").count(), 2)
 
     def test_outer_transaction_rollback_reverts_revocation_and_audit(self):
         row = self.grant()

@@ -25,6 +25,7 @@ from .qualification_contract import validate_fields as validate_qualification_fi
 from .qualification_contract import validate_payload as validate_qualification_payload
 from .qualification_lifecycle_contract import QUAL_LIFECYCLE_ACTIONS
 from .qualification_lifecycle_contract import validate as validate_qualification_lifecycle
+from .qualification_lifecycle_contract import validate_revocation_denial
 from .fault_contract import FAULT_ACTIONS
 from .fault_contract import target_for as fault_target
 from .fault_contract import validate_fault_fields, validate_fault_payload
@@ -249,7 +250,10 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
     org_rule = _ORG_ACTIONS.get(action)
     if action in QUAL_LIFECYCLE_ACTIONS:
         if result != Result.SUCCESS or not isinstance(ctx, OperationContext):
-            raise ValueError("Qualification lifecycle actions only accept verified success events.")
+            if action is Action.QUALIFICATION_REVOKED and result != Result.SUCCESS:
+                validate_revocation_denial(ctx, result, reason_code, target_id)
+            else:
+                raise ValueError("Qualification lifecycle actions only accept verified success events.")
         allowed_target = "QUALIFICATION_REQUEST" if action is Action.QUALIFICATION_REQUEST_INVALIDATED else "QUALIFICATION"
     elif action in QUAL_ACTIONS:
         validate_qualification_fields(ctx, action, result, reason_code, target_id)

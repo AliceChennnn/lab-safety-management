@@ -3,13 +3,16 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.sessions.models import Session
+from django.db import connection, transaction
+from django.db.transaction import TransactionManagementError
+from django.db.utils import OperationalError
 from django.utils import timezone
 
 from accounts.models import User
 from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog
 from common.context import RequestContext
-from common.exceptions import AuthRequired, StateConflict
+from common.exceptions import AuthRequired, CommitOutcomeUnknown, InvalidInput, PostCommitError, StateConflict
 from notice import services as notice_services
 from notice.models import Notification
 from notice.services import NotificationContractError
@@ -19,6 +22,7 @@ from qualification.models import Qualification
 from reservation.models import Reservation, ReservationSlot
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
+from workflows import qualification_regrant as workflow
 from workflows.qualification_regrant import regrant_qualification, revoke_qualification
 
 
@@ -93,7 +97,14 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
                 )
         row.refresh_from_db()
         self.assertEqual((row.status, row.active_marker), ("ACTIVE", 1))
-        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED", result="SUCCESS").exists())
+        failure = AuditLog.objects.get(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="FAILED",
+        )
+        self.assertEqual((failure.reason_code, failure.actor_id, failure.actor_role,
+                          failure.scope, failure.lab_id, failure.target_id),
+                         ("SERVICE_UNAVAILABLE", self.leader_user.pk, "BUSINESS_USER",
+                          "PLATFORM", None, None))
 
     def test_revoke_expires_due_pending_reservation_before_qualification_cancellation(self):
         row = self.grant()
@@ -173,9 +184,23 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
         due.refresh_from_db()
         self.assertEqual((row.status, row.invalidated_reason), ("EXPIRED", "EXPIRED"))
         self.assertEqual((due.status, due.cancel_reason), ("EXPIRED", ""))
-        self.assertTrue(AuditLog.objects.filter(action="QUALIFICATION_EXPIRED", target_id=row.pk).exists())
-        self.assertTrue(AuditLog.objects.filter(action="RESERVATION_EXPIRED", target_id=due.pk).exists())
-        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action="QUALIFICATION_EXPIRED", target_id=row.pk, result="SUCCESS",
+        ).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            action="RESERVATION_EXPIRED", target_id=due.pk, result="SUCCESS",
+        ).exists())
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"qualification:{row.pk}:2:expired",
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED", result="SUCCESS").exists())
+        denial = AuditLog.objects.get(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="DENIED",
+        )
+        self.assertEqual((denial.reason_code, denial.actor_id, denial.actor_role,
+                          denial.scope, denial.lab_id, denial.target_id),
+                         ("STATE_CONFLICT", self.leader_user.pk, "BUSINESS_USER",
+                          "PLATFORM", None, None))
         self.assertFalse(AuditLog.objects.filter(action="RESERVATION_CANCELLED").exists())
 
     def test_independent_natural_expiry_survives_rejected_revoke(self):
@@ -188,8 +213,15 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
         row.refresh_from_db()
         self.assertEqual((row.status, row.invalidated_at, row.invalidated_reason),
                          ("EXPIRED", expires, "EXPIRED"))
-        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED", result="SUCCESS").exists())
         self.assertTrue(AuditLog.objects.filter(action="QUALIFICATION_EXPIRED", target_id=row.pk).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="DENIED",
+            reason_code="STATE_CONFLICT",
+        ).exists())
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"qualification:{row.pk}:2:expired",
+        ).exists())
 
     def test_invalid_session_does_not_trigger_natural_expiry(self):
         expires = self.now - timedelta(minutes=1)
@@ -201,6 +233,12 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
             )
         row.refresh_from_db()
         self.assertEqual((row.status, row.active_marker), ("ACTIVE", 1))
+        denial = AuditLog.objects.get(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="DENIED",
+        )
+        self.assertEqual((denial.reason_code, denial.actor_id, denial.actor_role,
+                          denial.scope, denial.lab_id, denial.target_id),
+                         ("AUTH_REQUIRED", None, "ANONYMOUS", "PLATFORM", None, None))
 
     def test_extension_preserves_legal_booking_and_temporary_permanent_conversion(self):
         old = self.grant(expires_at=self.now + timedelta(days=30))
@@ -299,7 +337,14 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
         self.assertEqual((old.status, old.active_marker), ("ACTIVE", 1))
         self.assertEqual(Qualification.objects.count(), 1)
         self.assertEqual(lost.status, "APPROVED")
-        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_GRANTED").exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_GRANTED", result="SUCCESS").exists())
+        failure = AuditLog.objects.get(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_GRANTED", result="FAILED",
+        )
+        self.assertEqual((failure.reason_code, failure.actor_id, failure.actor_role,
+                          failure.scope, failure.lab_id, failure.target_id),
+                         ("SERVICE_UNAVAILABLE", self.leader_user.pk, "BUSINESS_USER",
+                          "PLATFORM", None, None))
         self.assertFalse(AuditLog.objects.filter(action="RESERVATION_CANCELLED", target_id=lost.pk).exists())
         self.assertFalse(Notification.objects.filter(event_type="QUALIFICATION_GRANTED").exists())
 
@@ -355,3 +400,155 @@ class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
             {f"qualification:{new.pk}:1:granted"},
         )
         self.assertFalse(notifications.filter(event_type="QUALIFICATION_REVOKED").exists())
+
+    def test_final_lock_time_expires_qualification_before_revoke_and_records_denial(self):
+        base = timezone.now()
+        decision = base + timedelta(seconds=30)
+        expires = base + timedelta(seconds=10)
+        row = self.grant(expires_at=expires)
+        with patch.object(workflow.timezone, "now", return_value=decision):
+            with self.assertRaises(StateConflict):
+                revoke_qualification(
+                    request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+                )
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.active_marker, row.invalidated_at, row.invalidated_reason),
+                         ("EXPIRED", None, expires, "EXPIRED"))
+        expired = AuditLog.objects.get(action="QUALIFICATION_EXPIRED", target_id=row.pk)
+        self.assertEqual((expired.result, expired.actor_role, expired.actor_id,
+                          expired.scope, expired.lab_id),
+                         ("SUCCESS", "SYSTEM", None, "LAB", self.lab.pk))
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"qualification:{row.pk}:2:expired",
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED", result="SUCCESS").exists())
+        denial = AuditLog.objects.get(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="DENIED",
+        )
+        self.assertEqual((denial.reason_code, denial.actor_id, denial.actor_role,
+                          denial.scope, denial.lab_id, denial.target_id),
+                         ("STATE_CONFLICT", self.leader_user.pk, "BUSINESS_USER",
+                          "PLATFORM", None, None))
+
+    def test_final_lock_time_expires_qualification_before_regrant_preserves_history(self):
+        base = timezone.now()
+        decision = base + timedelta(seconds=30)
+        expires = base + timedelta(seconds=10)
+        old = self.grant(expires_at=expires)
+        with patch.object(workflow.timezone, "now", return_value=decision):
+            result = regrant_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk,
+                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+                expires_at=decision + timedelta(days=30), **self.training,
+            )
+        old.refresh_from_db()
+        self.assertEqual((old.status, old.active_marker, old.invalidated_at, old.invalidated_reason),
+                         ("EXPIRED", None, expires, "EXPIRED"))
+        self.assertIsNone(result.superseded_id)
+        self.assertEqual((result.qualification.status, result.qualification.active_marker), ("ACTIVE", 1))
+        expiry_audit = AuditLog.objects.get(
+            action="QUALIFICATION_EXPIRED", target_id=old.pk, result="SUCCESS",
+        )
+        self.assertEqual((expiry_audit.actor_role, expiry_audit.scope, expiry_audit.lab_id),
+                         ("SYSTEM", "LAB", self.lab.pk))
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.member_user, event_key=f"qualification:{old.pk}:2:expired",
+        ).exists())
+        self.assertTrue(AuditLog.objects.filter(
+            request_id=self.request_ctx.request_id,
+            action="QUALIFICATION_GRANTED", target_id=result.qualification.pk, result="SUCCESS",
+        ).exists())
+
+    def test_regrant_important_denial_records_independent_audit(self):
+        with self.assertRaises(InvalidInput):
+            regrant_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk,
+                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+                expires_at=self.now - timedelta(seconds=1), **self.training,
+            )
+        self.assertFalse(Qualification.objects.exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_GRANTED", result="SUCCESS").exists())
+        denial = AuditLog.objects.get(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_GRANTED", result="DENIED",
+        )
+        self.assertEqual((denial.reason_code, denial.actor_id, denial.actor_role,
+                          denial.scope, denial.lab_id, denial.target_id),
+                         ("INVALID_INPUT", self.leader_user.pk, "BUSINESS_USER",
+                          "PLATFORM", None, None))
+
+    def test_confirmed_rollback_classifies_transaction_management_error(self):
+        row = self.grant()
+        with patch.object(workflow.audit, "record_event",
+                          side_effect=TransactionManagementError("injected")):
+            with self.assertRaises(TransactionManagementError):
+                revoke_qualification(
+                    request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+                )
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.active_marker), ("ACTIVE", 1))
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED", result="SUCCESS").exists())
+        failure = AuditLog.objects.get(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="FAILED",
+        )
+        self.assertEqual((failure.reason_code, failure.actor_id, failure.actor_role,
+                          failure.scope, failure.lab_id, failure.target_id),
+                         ("TRANSACTION_MANAGEMENT_ERROR", self.leader_user.pk, "BUSINESS_USER",
+                          "PLATFORM", None, None))
+
+    def test_regrant_ambiguous_commit_keeps_only_success_audit(self):
+        commit = connection.commit
+
+        def lose_ack():
+            commit()
+            raise OperationalError("injected acknowledgement loss")
+
+        with patch.object(connection, "commit", side_effect=lose_ack), \
+             self.assertLogs("common.transactions", "ERROR"), \
+             self.assertRaises(CommitOutcomeUnknown):
+            regrant_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk,
+                beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+                expires_at=self.now + timedelta(days=30), **self.training,
+            )
+        self.assertEqual(Qualification.objects.get().status, "ACTIVE")
+        logs = list(AuditLog.objects.filter(request_id=self.request_ctx.request_id))
+        self.assertEqual(len(logs), 1)
+        self.assertEqual((logs[0].action, logs[0].result), ("QUALIFICATION_GRANTED", "SUCCESS"))
+
+    def test_revoke_post_commit_error_does_not_record_failure(self):
+        row = self.grant()
+        write = workflow.audit.record_event
+
+        def callback():
+            raise RuntimeError("injected post-commit failure")
+
+        def record(**kwargs):
+            transaction.on_commit(callback)
+            return write(**kwargs)
+
+        with patch.object(workflow.audit, "record_event", side_effect=record), \
+             self.assertRaises(PostCommitError):
+            revoke_qualification(
+                request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+            )
+        row.refresh_from_db()
+        self.assertEqual(row.status, "REVOKED")
+        self.assertTrue(AuditLog.objects.filter(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="SUCCESS",
+        ).exists())
+        self.assertFalse(AuditLog.objects.filter(
+            request_id=self.request_ctx.request_id, action="QUALIFICATION_REVOKED", result="FAILED",
+        ).exists())
+
+    def test_independent_denial_audit_failure_keeps_original_refusal(self):
+        expires = self.now - timedelta(minutes=1)
+        row = self.grant(expires_at=expires)
+        with patch.object(workflow.audit, "record_denial", side_effect=RuntimeError("denial audit down")):
+            with self.assertRaises(StateConflict):
+                revoke_qualification(
+                    request_ctx=self.request_ctx, lab_id=self.lab.pk, qualification_id=row.pk,
+                )
+        row.refresh_from_db()
+        self.assertEqual((row.status, row.invalidated_reason), ("EXPIRED", "EXPIRED"))
+        self.assertTrue(AuditLog.objects.filter(action="QUALIFICATION_EXPIRED", target_id=row.pk).exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_REVOKED").exists())
