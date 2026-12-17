@@ -1,16 +1,36 @@
 # 项目进度与任务跟踪
 
-更新于 2026-12-16。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+更新于 2026-12-17。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
-## 2026-12-17 M3 失权联动 AUDIT 公共契约（B，定向 TESTED，待 PR）
+## 2026-12-17 M3.A01 解散故障关闭与集中验收（TESTED）
 
-- 基于 `origin/main=13c7ada` 创建 `feature/m3-loss-audit-contracts`，集中补 M3 失权联动审计，不混合故障审计 #61。
-- `RESERVATION_CANCELLED` 新增 `ACCOUNT_DISABLED → PLATFORM_ADMIN`、`QUALIFICATION_REVOKED → LEADER`、`QUALIFICATION_EXPIRED → SYSTEM`、`POLICY_CHANGED → LEADER`、`QUALIFICATION_LOST → LEADER` 及故障确认 `FAULT_CONFIRMED → LEADER`；自然到期继续走 `RESERVATION_EXPIRED`，不误记为主动撤销。
-- `USAGE_ANOMALY_MARKED` 在原有 `EQUIPMENT_FAULT` 基础上支持 `ACCOUNT_DISABLED`（PLATFORM_ADMIN）、`POLICY_CHANGED`（LEADER）、`QUALIFICATION_LOST`（LEADER/SYSTEM）；严格限制 `USAGE_RECORD` 真实 ID、`before_data=None`、仅 `{"anomaly_type":类型}` 及空原因码。
-- 独立 MySQL 8.0.46/InnoDB 运行新增 `audit.test_loss_audit_contract_mysql` 4/4 通过（0.333 秒）；与既有 `audit.test_c08_mysql`、`audit.test_a01_final_contracts_mysql` 同批 18 项中既有 14 项通过（失败项为新增测试自身 SYSTEM context actor_id 构造错误，已修正并复跑新增 4/4）。另在 #57 `eefd916` 临时验证分支应用本提交后运行 `workflows.test_usage_overdue_mysql workflows.test_qualification_expiry_mysql` **13/13 通过，1.601 秒**，证明与 C 已实现失权使用异常及资格到期工作流兼容；未运行全量/P09。
-- 依赖记录：#57 `eefd916` 已实现 `list_unstarted_reservation_details`、`list_actual_usage_details`、带 `affected_user_id` 的 `cancel_unstarted_reservations`、`mark_usage_anomalies_with_events`；其预约取消角色表已含 `ACCOUNT_DISABLED/QUALIFICATION_REVOKED/QUALIFICATION_EXPIRED/POLICY_CHANGED`，但尚未含 `QUALIFICATION_LOST`，已请 C 补齐重授缩短独立原因。A 需同步扩展 NOTICE 对失权使用异常及被动取消原因的对象/接收人绑定。
+- 21 个未提交文件在工作树外逐一通过 SHA-256 校验，9ade2cc 快进至 5fb1765。合并工程记录并保留主线通知跳转及实验室首页入口。UC-04～07、BR-ORG-16，沿用治理权限、锁序、独立到期与真实占用门禁。
+- #56 已接入。解散归档后对所有设备调用 C 的正式关闭服务，按设备核对实际关闭结果。FAULT 负责故障和标记一致性检查及唯一的 FAULT_CLOSED 成功审计。A01 不直接写故障记录。页面已说明关闭和保留历史的效果。已补充多设备、已停约设备、标记异常、后续通知失败及页面触发故障审计失败时预约和时段回滚等测试。
+- 离线 `python manage.py test org.test_governance_pages notice.tests notice.test_page_urls org.test_page_urls org.test_join_pages workflows.test_governance org.test_governance org.test_permissions workflows.test_org_context accounts.test_authentication.SessionPolicyTests org.test_page_forms -v 1 --noinput` 通过 115/115（0.862 秒）。`python manage.py check` 和 `git diff --check` 通过。未改模型及迁移。
+- 此前收集 344 项不同用例。A 随后执行下方真实 MySQL 集中验收命令，344/344 通过，227.083 秒，0 跳过。M3.A01 更新为 TESTED，待 PR 人工评审。
+
+```powershell
+python manage.py test org workflows.test_governance workflows.test_org_context notice.tests notice.test_governance_notifications_mysql notice.test_notifications_mysql notice.test_notification_pages_mysql notice.test_m3_notifications_mysql notice.test_qualification_notifications_mysql notice.test_equipment_notifications_mysql notice.test_c_notification_links_mysql fault.test_dissolution_mysql audit.test_a01_final_contracts_mysql -v 2 --noinput
+```
+
+## 2026-12-16 M3.A01 治理页面与正式联动（IN_PROGRESS）
+
+- 原 11 个未提交文件已在工作树外逐文件校验 SHA-256，5235ad8 快进至 9ade2cc。保留第一阶段及下方历史记录。UC-04～07、BR-ORG-05～12/14/18、BR-AUTH-06/07/09～12，沿用原治理锁序、Session 重验、独立到期与历史隔离。
+- 已接入 #52 的三类预约取消审计原因、加入申请失效审计及设备停止开放服务，复用 #55 任免和解散通知。加入申请失效仅通知真实申请人。平台管理、当地成员、本人历史页面通过既有受保护页面及治理协调层办理任免、退出、移除与明确确认的解散。存在实际占用、开放故障或故障标记时拒绝解散。待 C 的故障关闭及配套审计合入后联验，未引入未合并接口。
+- 离线执行 `python manage.py test org.test_governance_pages notice.tests notice.test_page_urls org.test_page_urls org.test_join_pages workflows.test_governance org.test_governance org.test_permissions workflows.test_org_context accounts.test_authentication.SessionPolicyTests -v 1 --noinput`，100/100 通过（0.604 秒），Django check 通过。补充真实会话页面访问、审计和通知失败回滚、故障门禁等 MySQL 用例，未执行 MySQL，待依赖齐备后集中验收。
+
+## 2026-12-16 M3.A01 治理协调及解散内部服务（IN_PROGRESS）
+
+- 基于 5235ad8，关联 UC-04～07、BR-ORG-07～12/14/16/18、BR-AUTH-06/07/09～12、SEC-REQ-04～07/10/15/17/20/21/24。复用原治理服务，统一 User 锁规划、Session 重验、决定时间及用户保存点。接入 #46～#48、LEAVE、RES、USAGE、AUDIT 和已有 NOTICE。按真实变化 ID 处理独立到期及被动失权。免职成功审计先于 EQUIP 失权，解散先归档并结束本次成员关系，再撤权，最后写解散审计。
+- 仅内部实现，未开放 HTTP。治理通知未合入，任免及解散不可提交。涉及未执行预约取消时缺少三项 AUDIT 原因，真实取消及其他业务写入随外层回滚。解散待接入 FAULT 关闭、设备停止开放及待审加入申请失效契约。不得把局部归档当成完整解散。
+- 离线执行 `python manage.py test workflows.test_governance org.test_governance org.test_permissions workflows.test_org_context accounts.test_authentication.SessionPolicyTests -v 1 --noinput`，35/35 通过（0.072 秒），含 5 项新增协调规则测试。python manage.py check、git diff --check 通过。org.test_governance_mysql 共收集 22 项（新增 9 项），含锁序、撤权、独立到期、Session 截止时间、事务回滚及解散范围。未执行 MySQL，待集中验收。第一阶段历史证据独立保留。
+
+## 2026-12-16 M3.A01 同步主线（IN_PROGRESS）
+
+- 7 个文件已外部备份并逐件核对 SHA-256，另保留含未跟踪文件的 stash。治理分支由 fc05de5 快进到 5235ad8，恢复 4 个原始治理代码及测试文件，合并双方工程记录。沿用第一阶段 TESTED 历史证据，未新增业务功能。
+- 离线执行 python manage.py test org.test_governance org.test_permissions workflows.test_org_context accounts.test_authentication.SessionPolicyTests -v 1 --noinput，30/30 通过（0.053 秒）。python manage.py check、git diff --check 通过。离线比对迁移状态未发现 ORG 模型差异。org.test_governance_mysql 仅收集 13 项，未运行 MySQL。后续待接入 #46～#48、预约取消审计、治理通知及解散联动。
 
 ## 2026-12-16 M3.B03 资格自然到期公共能力（B，首批 TESTED，待评审）
 
@@ -63,17 +83,20 @@
 - `before_data/after_data` 只允许 `source`、`status`、`revision_no` 三个键；标题、正文、修改原因、事件键及其他自由文本/扩展字段均拒绝。版本必须为非布尔正整数，并校验初始版本、编辑递增和撤回版本不变。系统公告手动编辑/撤回被拒绝。ORG 既有审计动作未修改。
 - 初版 10/10（0.288 秒）证据保留为历史记录；P2 整改后使用一次性独立 MySQL 8.0.46/InnoDB 仅运行 `audit.test_announcement_contract` 与 `audit.test_announcement_contract_mysql`：**16/16 通过（离线 7 + MySQL 9），0.693 秒，0 失败/错误/跳过**，测试库和临时实例已清理。覆盖六种手动角色/范围组合真实落库、错误组合、系统公告手动编辑/撤回拒绝、合法同语义重放返回原审计 ID 且不新增记录、跨实验室重放拒绝、快照及其他审计语义冲突拒绝且不新增成功审计、冲突后外层业务事务回滚、非法载荷与审计写入失败回滚。未重复 QUAL 5 项、A 公告业务测试、M2 全量或 P09。Django check 与 `git diff --check` 通过。
 
-## 2026-12-16 M3.C03 有界到期调度（C，LEAVE 首批 TESTED）
-
-- 基于 `main` `95433cce5f4a66c6eb365546342c7514014a2301`，交付一次性 `python manage.py process_due_events`。命令固定发现时间，按主键游标分批及实验室分组，调用真实 LEAVE 到期 workflow 进行锁后复验、状态变化、成功审计和必要通知。未知提交结果或提交后异常传递给调用方。
-- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 common.test_due_events_mysql`，**4/4 通过，0.196 秒，0 失败、0 错误、0 跳过**。覆盖多实验室的实际状态及事件归因、分页边界和重复运行、锁后重新取时，以及异常传播。Django check 和空库迁移 **30/30** 通过，临时实例及测试库已清理。
-- LEAVE 首批需由部署方触发命令。后续整合及实际定向证据见本页末尾 M3.C01/C03 记录。
-
 ## 2026-12-16 M3.C02 故障恢复记录与范围查询（C，首批 TESTED）
 
 - 基于 `main` `5235ad8`，关联 UC-19、BR-FAULT-19～23/26/27、BR-NOTICE-28/29 和 SEC-REQ-23。`FaultBookingRecovery` 按故障一对一保存真实恢复主键、操作者、开放时间和 `with_repair`。`fault.selectors.get_booking_recovery_in_lab` 同时核验实验室、故障和恢复记录，供 A03 使用实际 `recovery_id` 绑定公告。[接口及事件契约](interfaces.md#c02-故障恢复记录与-a03-系统公告)
 - macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 上执行 `python manage.py test --noinput --verbosity 2 fault equipment.test_fault_intake_mysql notice.test_c_notifications_mysql`，**39/39** 通过，耗时 3.290 秒，0 失败、0 错误、0 跳过。新增测试验证双连接一对一约束、必填字段及外键保护、已归档历史查询与跨实验室绑定反例。Django check、迁移一致性和空库迁移 **30/30** 通过，测试库及临时实例已清理。
 - 真实修复、开放预约、三类系统公告及成功审计的同事务联验归 C02 下一批，M3.C02 保持 IN_PROGRESS。
+
+## 2026-12-16 M3.C02 解散故障关闭（C，A01 前置 TESTED）
+
+- 基于 `main` `95433cc`，关联 BR-ORG-16、BR-FAULT-15/16 和 SEC-REQ-10。`fault.services.close_fault_for_lab_dissolution(*, equipment_id, ctx)` 返回实际 `LAB_CLOSED` 故障 ID 或 `None`。校验本次归档、实际管理员、设备范围、使用门禁和开放标记。保留故障历史及实际占用。
+- 独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 fault.test_dissolution_mysql`，**7/7 通过，0.310 秒，0 失败、0 错误、0 跳过**。覆盖两类开放状态、重复、越界、实际占用、标记异常和外层回滚。Django check、迁移一致性和空库迁移 30/30 通过，临时库和实例已清理。
+- C 已在 PR #52 确认 `FAULT_CLOSED` 状态快照、`LAB_DISSOLVED` 原因码和写入方。#56 采用 B 的 `cbe59f0` 注册及测试。C 仅在实际关闭时写入成功审计，故障关闭、开放标记删除和审计共用保存点。A01 完整解散流程待联验。[B 的审计注册与测试](https://github.com/AliceChennnn/lab-safety-management/commit/cbe59f0465503c4cb3854bde325f994fb8a347d4)
+- C 的历史验收使用审计注册候选 `4f996f8`。初版在独立 MySQL 运行 `python manage.py test --noinput --verbosity 2 audit.test_fault_closure_contract_mysql fault.test_dissolution_mysql`，**11/11 通过，0.363 秒**。同步主线 `52414ea` 后在 #56 `0927bd9` 追加 `workflows.test_fault_mysql`，**18/18 通过，0.706 秒**，覆盖审计、解散关闭和 C08 首报。两次均零失败、零错误、零跳过。
+- B 在 `cbe59f0` 上运行 `python manage.py test audit.test_fault_closed_contract audit.test_fault_closed_mysql`，**6/6 通过（3 项离线、3 项 MySQL），0.202 秒，零失败、零错误、零跳过**。
+- 接入 B 的确切注册后，C 在 macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 2 fault.test_dissolution_mysql`，**8/8 通过，0.290 秒，零失败、零错误、零跳过**。第二项故障关闭审计触发实库约束时，实验室归档、设备停约、两项故障和开放标记、成功审计整批回滚。Django check、迁移一致性和首次空库迁移 32/32 通过，测试库和临时实例已清理。
 
 ## 2026-12-16 M3.B02 PR #48 P2 审批成员关系区间整改（B，待 C 复审）
 
@@ -167,6 +190,24 @@ A 随后在本地执行 NOTICE 联合回归，63/63 通过（16 项普通测试�
 - 与 PR #30/#31 在 `docs/PLAN.md`、`docs/PROGRESS.md` 上预计文本冲突，按先合者为准的顺序处理。
 - 本批未新增迁移，未改配置、未改页面。
 
+## 2026-12-14 M3.A01 整改前记录 · 第一阶段（A，IN_PROGRESS）
+
+- 独立分支 `feature/org-governance`，基于 `origin/main fc05de5`。关联 UC-04/05/07、BR-ORG-05～12/14/18、BR-AUTH-06/07/09～12、SEC-REQ-04～07/10/15/17/20/21/24。未完成整体安全验收。
+- `org/governance.py` 使用调用方公共事务与保存点，按序锁账号、Session、实验室与成员关系，锁后重验。ADMIN 仅对有效 BUSINESS 成员变更角色，复用正式及有效负责人计数，正常免职后无有效负责人则回滚。交接复用先任命再免职，允许在紧急禁用后从已有有效成员中任命。普通成员本人退出或被当地负责人移除前按具体 membership_id 查询实际占用。保留原记录，终止原因暂用 LEFT、REMOVED。
+- `org/governance_queries.py` 提供 ADMIN 可任免目标、负责人当地有效成员名单、本人当前关系和已结束关系摘要。历史暂仅返回关系 ID、实验室 ID、加入及结束时间，不读取当前实验室信息。负责人直接退出、禁用目标的免职或移除暂不开放，交接是否需单事务、历史字段及终止原因码待确认。
+- 内部转换未开放 HTTP。完整 workflow 仍需 B 的待审策略及资格失效、ORG 审计，C 的未执行预约取消和独立到期，A02 未完成请假终止、待办处理及 NOTICE 通知。解散后续另需故障关闭及设备状态协调。跨步骤由协调层预锁相关账号全集并保证联动原子性。
+- 共享虚拟环境离线执行 `python manage.py test org.test_governance org.tests org.test_permissions org.test_approvals org.test_lab_creation_services org.test_lab_join_services org.test_page_forms org.test_page_urls org.test_join_pages workflows.test_org workflows.test_org_context -v 1`，112/112 通过（0.479 秒，含 org/test_governance.py 新增 6 项），System Check 通过。`org/test_governance_mysql.py` 新增 12 项。A 在 F:\Projects\lab-safety-governance（feature/org-governance）完成合并定向验收。原计划命令为 `python manage.py test org workflows.test_org workflows.test_org_context workflows.test_org_mysql workflows.test_org_context_mysql -v 2`，整改前真实 MySQL 258/258 通过（133.773 秒，失败、错误、跳过均为 0），测试数据库正常销毁。第一阶段核心服务 TESTED，M3.A01 整体 IN_PROGRESS。未执行全项目回归或正式迁移。
+
+## 2026-12-14 M3.A01 集中整改（IN_PROGRESS）
+
+- 上节为整改前 TESTED 证据，历史暂行口径以本节及 interfaces.md 为准。O01～O10 已落实，免职与移除允许禁用 BUSINESS 目标，免职后仍须保留有效负责人。操作者仍重验账号和 Session。历史新增保留的实验室名称和结束原因，禁用目标恢复后原关系不复活。O11/O12 留解散流程。
+- 共享虚拟环境、离线占位配置执行 `python manage.py test org.test_governance org.test_permissions -v 1`，14/14，补充名单回归后单跑 org.test_governance 7/7（最终 7 项治理、8 项公共权限），Django System Check 通过。整改后 13 项 MySQL 服务测试已导入发现，未运行。A 独占测试库时执行 `python manage.py test org.test_governance_mysql org.test_permissions_mysql -v 2`。未执行全量、开发库迁移或外部业务接入。
+
+
+- A 已执行上述整改后真实 MySQL 定向验收，26/27，7.892 秒，1 ERROR。测试库创建、迁移及销毁正常。该次验收未全部通过，M3.A01 整体 IN_PROGRESS。原始错误保留。失败用例 `org.test_governance_mysql.GovernanceMySQLTests.test_wrong_actor_scope_disabled_and_invalid_admin_membership` 在恢复账号后构造新 Session 时仍读取旧实例版本 1，数据库版本已为 10，触发 AuthRequired。仅在原 Session 拒绝断言后、新 Session 创建前刷新 self.member，保留全部断言和生产校验。
+- 修复后运行 `python manage.py test org.test_governance accounts.test_authentication.SessionPolicyTests -v 1`，11/11 通过，0.020 秒，系统检查通过。
+- A 随后执行真实 MySQL 单项复验 `python manage.py test org.test_governance_mysql.GovernanceMySQLTests.test_wrong_actor_scope_disabled_and_invalid_admin_membership -v 2`，1/1 通过，0.336 秒，零失败、零错误、零跳过，测试数据库正常销毁。第一阶段核心服务 TESTED，M3.A01 整体保持 IN_PROGRESS。
+
 ## 2026-12-14 M3.A02 整改前记录 · 第一阶段（A，IN_PROGRESS）
 
 - 基于 `origin/main fc05de5`，分支 `feature/leave-services`。UC-22/23，BR-LEAVE-01～15、24～29、35～39，SEC-REQ-03～05/07/08/10/11/15/17/20/21/24 为关联范围，未完成整体安全验收。M2.P09 状态不变。
@@ -195,7 +236,7 @@ A 随后在本地执行 NOTICE 联合回归，63/63 通过（16 项普通测试�
 | --- | --- | --- | --- |
 | M1 | 第1–4天 | 需求、设计、接口、骨架及公共基础能力 | 骨架 PR #5、公共 MySQL 测试基础 PR #6 已 MERGED；正式需求设计及接口整体评审仍待办，不将工程完成等同于全部门槛完成。 |
 | M2 | 第5–10天 | 注册登录、创建/加入实验室、分类与设备、资格、预约、开始/结束及安全通知审计闭环 | IN_PROGRESS；ORG/NOTICE/LEAVE 基础已合并，ORG 内部服务在独立分支验收，真实 workflow 与全组集成未完成。 |
-| M3 | 第11–16天 | 完成10个 MVP 模块及复杂安全联动；原计划第16天功能冻结 | A03 公告内部服务 IN_PROGRESS；其他本地增量待同步，尚无全组退出验收。 |
+| M3 | 第11–16天 | 完成10个 MVP 模块及复杂安全联动；原计划第16天功能冻结 | M3.A01 TESTED（集中 MySQL 344/344）；A03 公告内部服务 IN_PROGRESS；其他本地增量待同步，尚无全组退出验收。 |
 | M4 | 第17–21天 | 全量回归、安全测试、跨平台、部署及最终交付 | TODO；正式课程材料与汇报由成员独立完成。 |
 
 沿用章程相对排期；正式截止日期及日历安排待全组确认。进入条件、交付物和退出门槛见 [PLAN 第 2 节](PLAN.md#2-里程碑与验收门槛)。
@@ -1701,21 +1742,3 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 
 - 统一接口总表、A03 调用表和 C02 接入说明。系统公告唯一正式入口为 `workflows.announcements.publish_system_announcement`，业务协调方不得直调 NOTICE 底层同名函数跳过审计。
 - C 侧独立 MySQL 复跑 40/40 通过。本次仅修正文档，未重复运行测试。
-
-### M3.C01/C03 统一到期调度与使用超时（IN_PROGRESS）
-
-- 以合入 #36 的 `52414ea` 为基线整合 #57 与 #58。单次调度对 LEAVE、RES、USAGE 分别限页并按实验室分批，各批重新取锁后时间。超时协调由调度和前台工作流复用，发生时间为预约实际截止，较早的授权终止、实际占用、预约时段均保留。必要审计及通知失败时回滚当前批。
-- GIT 基线对应真实 MySQL 8.0.46 / Python 3.13.12。`python manage.py test common.test_due_events_mysql workflows.test_usage_overdue_mysql workflows.test_usage_c13_mysql --noinput -v 2` 通过 15/15（0 跳过，2.213 秒），包含双连接重试去重和通知插入失败回滚。数据库系统检查通过，模型无迁移差异，空库 32 条迁移、32 张 InnoDB 表，临时测试库已清理。本轮未执行历史全量或 M4。
-- QUAL 调度等待 #59 确认依赖预约取消和实际使用失权的成功审计、必要通知与相应业务联动。现有自然到期资格仍按真实截止判定授权有效性，统一调度未写入资格状态。
-
-- B01/B02/B03 联动接口增量提供按实验室分页的原预约区间及实际使用范围查询，以及绑定真实已禁用账号的预约取消。独立 MySQL 定向 **4/4 通过，0.190 秒，0 跳过**，覆盖跨实验室和混合预约批次拒绝、实际占用范围、仍在使用的历史成员关系和原超时查询。
-
-- C 的 QUAL 批处理已完成内部编排。预约自身到期优先；剩余实际受影响预约复核完整区间；实际使用失权保留占用及最早授权终止时间。C 专项及直接影响用例 4/4，另验历史异常开始时间等于或晚于资格截止的两个子例 1/1，均为真实 MySQL、0 跳过。本地使用隔离 A/B 候选契约的联验 4/4 通过，试验白名单与调度调用保留在独立补丁。
-
-- 同步 #60 合并提交 `13c7ada`，保留通知和页面授权选择器，以及到期和失权范围查询。补齐资格撤销和设备策略触发的预约取消角色复核。独立 MySQL 相关定向 **7/7 通过，0.439 秒，0 跳过**，包含资格到期原子回滚、当前当地负责人及原通知链接。
-
-### M3.C01 B01/B02/B03 使用异常联动入口（C，定向 TESTED）
-
-- 基于 C 资格到期 `2e3a3e3` 和 #57 范围查询 `9e7e4c7`。在调用方的公共事务及必要锁内重验管理员、真实禁用账号或当地负责人，以及实际使用范围和占用。账号禁用、策略变更、资格丧失复用同一审计与通知实现。成员退出或移除待单独确认关系绑定和操作者。
-- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。本批运行 `workflows.test_usage_overdue_mysql.UsageOverdueMySQLTests` 中新增的 4 项定向测试，**4/4 通过，0.194 秒，零跳过、零失败**。覆盖角色和禁用账号绑定、真实范围与占用、无效审计回执后的原子回滚。
-- 另用未提交的严格审计和通知契约预览运行 `workflows.test_eligibility_contract_preview_mysql.EligibilityProviderPreviewMySQLTests` 的 3 项实际联动用例，**3/3 通过，0.176 秒，零跳过、零失败**。覆盖账号禁用本人通知与重复调用、真实负责人审计和首次终止授权保留、第二条负责人通知触发实库约束后整批回滚。两次 Django check、迁移一致性与 32/32 空库迁移通过，测试库和临时实例已清理。正式 A/B 实现合入后复验。
