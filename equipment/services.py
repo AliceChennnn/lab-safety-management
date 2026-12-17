@@ -392,8 +392,10 @@ def invalidate_creation_requests(*, lab_id: int, requester_user_id: int) -> int:
 
 
 def invalidate_disabled_user_creation_requests(*, ctx: OperationContext, user_id: int) -> list[int]:
-    """Invalidate a disabled BUSINESS user's pending creation requests in the caller's transaction.
+    """Invalidate a disabled BUSINESS user's pending safety-policy requests in the caller's transaction.
 
+    Covers every pending EquipmentPolicyRequest kind, including policy-change requests
+    added later, so a disabled account cannot retain any pending policy authority.
     The caller holds the global lock and the actor/target User locks and has
     revalidated its session. The account must already be disabled in this transaction.
     """
@@ -407,7 +409,6 @@ def invalidate_disabled_user_creation_requests(*, ctx: OperationContext, user_id
             raise AccessDenied()
         requests = list(EquipmentPolicyRequest.objects.select_for_update().filter(
             requested_by_id=user_id, status=EquipmentPolicyRequest.Status.PENDING,
-            request_type__in=(EquipmentPolicyRequest.Kind.CREATE_CATEGORY, EquipmentPolicyRequest.Kind.ADD_EQUIPMENT),
         ).order_by("lab_id", "pk"))
         ids = [row.pk for row in requests]
         if ids:
