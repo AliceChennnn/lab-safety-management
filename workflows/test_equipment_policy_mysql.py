@@ -254,6 +254,37 @@ class EquipmentPolicyWorkflowTests(BusinessMySQLTestCase):
         ).values_list("action", flat=True))
         self.assertEqual(actions, {"EQUIPMENT_POLICY_APPROVED", "EQUIPMENT_POLICY_CHANGED"})
 
+    def test_stale_policy_approval_by_leader_invalidates_request_and_writes_leader_audit(self):
+        reviewer = User.objects.create_user(username="policy-stale-reviewer")
+        LabMembership.objects.create(user=reviewer, lab=self.lab, role="LEADER")
+        submitted = workflow.submit_policy_change(
+            request_ctx=self.req_ctx, lab_id=self.lab.pk,
+            kind="CHANGE_CATEGORY_APPROVAL_MODE", target_id=self.category.pk,
+            value="MANUAL", reason="manual review",
+        )
+        request = submitted.request
+        EquipmentCategory.objects.filter(pk=self.category.pk).update(policy_version=2)
+        reviewer_ctx = self.login(reviewer)
+        result = workflow.approve_policy_change(
+            request_ctx=reviewer_ctx, lab_id=self.lab.pk, request_id=request.pk,
+        )
+        request.refresh_from_db()
+        self.assertFalse(result.changed)
+        self.assertEqual(request.status, "INVALIDATED")
+        log = AuditLog.objects.get(
+            request_id=reviewer_ctx.request_id, action="EQUIPMENT_POLICY_INVALIDATED",
+            target_type="EQUIPMENT_POLICY_REQUEST", target_id=request.pk,
+        )
+        self.assertEqual(
+            (log.actor_id, log.actor_role, log.scope, log.lab_id, log.result, log.reason_code,
+             log.before_data, log.after_data),
+            (reviewer.pk, "LEADER", "LAB", self.lab.pk, "SUCCESS", "",
+             {"status": "PENDING"}, {"status": "INVALIDATED"}),
+        )
+        self.assertFalse(AuditLog.objects.filter(
+            request_id=reviewer_ctx.request_id, action="EQUIPMENT_POLICY_CHANGED",
+        ).exists())
+
     def test_pagination_later_page_expiry_and_more_than_100_policy_cancellations(self):
         now = timezone.now()
         equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="E", asset_code="PAGE")
