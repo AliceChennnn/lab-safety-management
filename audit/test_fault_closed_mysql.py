@@ -96,6 +96,52 @@ class FaultClosedAuditMySQLTests(BusinessMySQLTestCase):
                 )
         self.assertFalse(AuditLog.objects.exists())
 
+    def test_fault_lifecycle_and_reopen_actions_persist_exact_leader_snapshots(self):
+        leader_ctx = replace(
+            self.admin_ctx, actor_id=self.leader.pk, actor_role=ActorRole.LEADER,
+        )
+        with business_transaction():
+            confirmed = record_event(
+                ctx=leader_ctx, action=Action.FAULT_CONFIRMED, target_type="FAULT_REPORT",
+                target_id=51, result=Result.SUCCESS, reason_code=None,
+                before_data={"status": "REPORTED"}, after_data={"status": "CONFIRMED"},
+            )
+            dismissed = record_event(
+                ctx=leader_ctx, action=Action.FAULT_DISMISSED, target_type="FAULT_REPORT",
+                target_id=52, result=Result.SUCCESS, reason_code="",
+                before_data={"status": "REPORTED"}, after_data={"status": "DISMISSED"},
+            )
+            resolved = record_event(
+                ctx=leader_ctx, action=Action.FAULT_RESOLVED, target_type="FAULT_REPORT",
+                target_id=53, result=Result.SUCCESS, reason_code=None,
+                before_data={"status": "CONFIRMED"}, after_data={"status": "RESOLVED"},
+            )
+            scrapped = record_event(
+                ctx=leader_ctx, action=Action.FAULT_SCRAPPED, target_type="FAULT_REPORT",
+                target_id=54, result=Result.SUCCESS, reason_code=None,
+                before_data={"status": "CONFIRMED"}, after_data={"status": "SCRAPPED"},
+            )
+            reopened = record_event(
+                ctx=leader_ctx, action=Action.EQUIPMENT_BOOKING_REOPENED, target_type="EQUIPMENT",
+                target_id=61, result=Result.SUCCESS, reason_code=None,
+                before_data={"booking_open": False}, after_data={"booking_open": True},
+            )
+        self.assertEqual(
+            (confirmed.actor_id, confirmed.actor_role, confirmed.target_type, confirmed.target_id,
+             confirmed.before_data, confirmed.after_data),
+            (self.leader.pk, "LEADER", "FAULT_REPORT", 51,
+             {"status": "REPORTED"}, {"status": "CONFIRMED"}),
+        )
+        self.assertEqual((dismissed.target_id, dismissed.before_data, dismissed.after_data),
+                         (52, {"status": "REPORTED"}, {"status": "DISMISSED"}))
+        self.assertEqual((resolved.target_id, resolved.before_data, resolved.after_data),
+                         (53, {"status": "CONFIRMED"}, {"status": "RESOLVED"}))
+        self.assertEqual((scrapped.target_id, scrapped.before_data, scrapped.after_data),
+                         (54, {"status": "CONFIRMED"}, {"status": "SCRAPPED"}))
+        self.assertEqual((reopened.target_type, reopened.target_id, reopened.before_data, reopened.after_data),
+                         ("EQUIPMENT", 61, {"booking_open": False}, {"booking_open": True}))
+        self.assertTrue(AuditLog.objects.filter(action=Action.FAULT_CONFIRMED).exists())
+
     def test_audit_participates_in_caller_savepoint_rollback(self):
         with business_transaction():
             record_event(**self.payload())

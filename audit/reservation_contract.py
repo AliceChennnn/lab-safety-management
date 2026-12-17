@@ -37,6 +37,12 @@ _CANCEL_REASON_ROLES = {
     "MEMBER_EXIT": frozenset({ActorRole.MEMBER}),
     "MEMBER_REMOVED": frozenset({ActorRole.LEADER}),
     "LAB_DISSOLVED": frozenset({ActorRole.PLATFORM_ADMIN}),
+    "FAULT_CONFIRMED": frozenset({ActorRole.LEADER}),
+"ACCOUNT_DISABLED": frozenset({ActorRole.PLATFORM_ADMIN}),
+    "QUALIFICATION_REVOKED": frozenset({ActorRole.LEADER}),
+    "QUALIFICATION_EXPIRED": frozenset({ActorRole.SYSTEM}),
+    "QUALIFICATION_LOST": frozenset({ActorRole.LEADER}),
+    "POLICY_CHANGED": frozenset({ActorRole.LEADER}),
     "OWNER_CANCELLED": frozenset({ActorRole.MEMBER, ActorRole.LEADER}),
     "LEADER_CANCELLED": frozenset({ActorRole.LEADER}),
 }
