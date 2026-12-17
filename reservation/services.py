@@ -4,14 +4,16 @@ from django.db import IntegrityError
 from django.utils.timezone import is_aware
 
 from accounts.models import User
+from audit.models import AuditLog, Result
 from common.context import OperationContext
 from common.enums import ActorRole, Scope
 from common.exceptions import (
     AccessDenied, InvalidInput, ResourceConflict, ResourceNotFound, ServiceUnavailable, StateConflict,
 )
 from common.transactions import business_savepoint
-from equipment.models import EquipmentCategory
+from equipment.models import Equipment, EquipmentCategory
 from equipment.selectors import get_equipment_in_lab, get_equipment_policy, require_booking_open
+from fault.models import ActiveFault, FaultReport
 from fault.selectors import get_open_fault
 from leave.selectors import has_approved_leave_conflict
 from org.models import Lab, LabMembership
@@ -21,6 +23,7 @@ from org.permissions import (
 )
 from org.selectors import get_effective_leader_user_ids
 from qualification.selectors import require_qualification_for_interval
+from usage.models import ActiveUsage, UsageRecord
 
 from .models import Reservation, ReservationSlot
 from .selectors import _UNSTARTED_STATUSES, _reservations_in_lab, has_reservation_conflict
@@ -31,6 +34,7 @@ from .validation import (
 
 
 _CANCELLATION_ROLES = {
+    "EQUIPMENT_ARCHIVED": (ActorRole.LEADER,),
     "QUALIFICATION_EXPIRED": (ActorRole.SYSTEM,),
     "QUALIFICATION_LOST": (ActorRole.LEADER,),
     "QUALIFICATION_REVOKED": (ActorRole.LEADER,),
@@ -196,6 +200,39 @@ def _disabled_owner_membership(ctx, user_id: int, ids: set[int]) -> int:
     return membership_id
 
 
+def _require_ordinary_archive(ctx: OperationContext, ids: set[int]) -> int:
+    bindings = dict(_reservations_in_lab(ctx.lab_id).filter(pk__in=ids).values_list("pk", "equipment_id"))
+    if set(bindings) != ids:
+        raise ResourceNotFound()
+    device_ids = set(bindings.values())
+    if len(device_ids) != 1:
+        raise StateConflict("归档取消只能处理同一台设备的预约。")
+    equipment_id = device_ids.pop()
+    equipment = Equipment.objects.select_for_update(of=("self",)).filter(
+        pk=equipment_id, lab_id=ctx.lab_id, category__lab_id=ctx.lab_id,
+    ).first()
+    if equipment is None:
+        raise ResourceNotFound()
+
+    if (equipment.status != Equipment.Status.ARCHIVED or equipment.booking_open
+            or not AuditLog.objects.filter(
+                action="EQUIPMENT_ARCHIVED", result=Result.SUCCESS, target_type="EQUIPMENT", target_id=equipment_id,
+                scope=Scope.LAB, lab_id=ctx.lab_id, actor_role=ActorRole.LEADER, actor_id=ctx.actor_id,
+                request_id=ctx.request_id, occurred_at=ctx.now, reason_code="",
+                before_data={"status": Equipment.Status.AVAILABLE},
+                after_data={"status": Equipment.Status.ARCHIVED, "booking_open": False},
+            ).exists()):
+        raise StateConflict("缺少本次普通设备归档的成功记录。")
+    if (ActiveUsage.objects.filter(equipment_id=equipment_id).exists()
+            or UsageRecord.objects.filter(reservation__equipment_id=equipment_id, ended_at__isnull=True).exists()
+            or Reservation.objects.filter(equipment_id=equipment_id, status=Reservation.Status.IN_USE).exists()):
+        raise StateConflict("存在未结束实际使用。")
+    if (ActiveFault.objects.filter(equipment_id=equipment_id).exists()
+            or FaultReport.objects.filter(equipment_id=equipment_id, status__in=FaultReport.OPEN_STATUSES).exists()):
+        raise StateConflict("存在未关闭故障。")
+    return equipment_id
+
+
 def cancel_unstarted_reservations(
     *, reservation_ids, reason_code: str, ctx: OperationContext, affected_user_id: int | None = None,
 ) -> list[int]:
@@ -208,6 +245,7 @@ def cancel_unstarted_reservations(
             raise AccessDenied()
         ids = _reservation_id_set(reservation_ids)
         disabled_membership = None
+        archived_equipment_id = None
         if reason_code == "ACCOUNT_DISABLED":
             disabled_membership = _disabled_owner_membership(ctx, affected_user_id, ids)
         elif affected_user_id is not None:
@@ -217,9 +255,15 @@ def cancel_unstarted_reservations(
             local_ids = _reservations_in_lab(ctx.lab_id).filter(pk__in=ids).values_list("pk", flat=True)
             if set(local_ids) != ids:
                 raise ResourceNotFound()
+        if reason_code == "EQUIPMENT_ARCHIVED":
+            _require_current_actor(ctx)
+            if not ids:
+                return []
+            archived_equipment_id = _require_ordinary_archive(ctx, ids)
         rows = _lock_reservations(ctx.lab_id, ids)
-        if len(rows) != len(ids) or (disabled_membership is not None
-                                    and any(row.membership_id != disabled_membership for row in rows)):
+        if (len(rows) != len(ids)
+                or (disabled_membership is not None and any(row.membership_id != disabled_membership for row in rows))
+                or (archived_equipment_id is not None and any(row.equipment_id != archived_equipment_id for row in rows))):
             raise ResourceNotFound()
         if reason_code in ("OWNER_CANCELLED", "LEADER_CANCELLED"):
             actor = _require_current_actor(ctx)

@@ -10,6 +10,7 @@ from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
 from common.transactions import business_savepoint, business_transaction
 from equipment.models import Equipment, EquipmentCategory
+from fault.models import ActiveFault, FaultReport
 from notice.models import Notification
 from org.models import Lab, LabMembership
 from tests.mysql import BusinessMySQLTestCase
@@ -285,6 +286,122 @@ class ReservationLifecycleMySQLTests(BusinessMySQLTestCase):
         self.assertTrue(ActiveUsage.objects.filter(pk=marker.pk).exists())
         for out_of_scope in (foreign_member, foreign_equipment, foreign_category):
             self.assert_status(out_of_scope, status.PENDING)
+
+    def archive_audit(self, ctx, **overrides):
+        return AuditLog.objects.create(**({
+            "action": "EQUIPMENT_ARCHIVED", "result": "SUCCESS", "target_type": "EQUIPMENT",
+            "target_id": self.equipment.pk, "scope": ctx.scope, "lab_id": ctx.lab_id, "actor_role": ctx.actor_role,
+            "actor_id": ctx.actor_id, "occurred_at": ctx.now, "request_id": ctx.request_id,
+            "before_data": {"status": "AVAILABLE"}, "after_data": {"status": "ARCHIVED", "booking_open": False},
+        } | overrides))
+
+    def test_archive_cancellation_binds_current_leader_one_device_and_same_request(self):
+        approved = self.reserve(Reservation.Status.APPROVED)
+        self.add_slot(approved)
+        pending = self.reserve(Reservation.Status.PENDING)
+        other = self.reserve(Reservation.Status.PENDING, equipment=self.second_equipment)
+        foreign = self.reserve(Reservation.Status.PENDING, equipment=self.other_equipment)
+        ctx = self.human(self.start - timedelta(minutes=5))
+        fields = {"reason_code": "EQUIPMENT_ARCHIVED", "ctx": ctx}
+
+        with business_transaction():
+            self.archive_audit(ctx, occurred_at=ctx.now - timedelta(microseconds=1))
+            self.archive_audit(ctx, request_id="old-archive")
+            self.archive_audit(ctx, action="EQUIPMENT_POLICY_CHANGED")
+            self.archive_audit(ctx, before_data={"status": "FAULTED"})
+            self.archive_audit(ctx, actor_id=self.owner.pk)
+            with self.assertRaises(StateConflict):
+                cancel_unstarted_reservations(reservation_ids=[approved.pk], **fields)
+            Equipment.objects.filter(pk__in=[self.equipment.pk, self.second_equipment.pk]).update(
+                status=Equipment.Status.ARCHIVED, booking_open=False,
+            )
+            with self.assertRaises(StateConflict):
+                cancel_unstarted_reservations(reservation_ids=[approved.pk], **fields)
+            self.archive_audit(ctx)
+            reservation_table = connection.ops.quote_name(Reservation._meta.db_table)
+
+            def no_reservation_lock(execute, sql, params, many, context):
+                self.assertFalse(f"FROM {reservation_table} " in sql and "FOR UPDATE" in sql)
+                return execute(sql, params, many, context)
+
+            with connection.execute_wrapper(no_reservation_lock):
+                with self.assertRaises(ResourceNotFound):
+                    cancel_unstarted_reservations(reservation_ids=[approved.pk, foreign.pk], **fields)
+                with self.assertRaises(StateConflict):
+                    cancel_unstarted_reservations(reservation_ids=[approved.pk, other.pk], **fields)
+                claimant = self.human(ctx.now, membership=self.membership, role=ActorRole.LEADER)
+                with self.assertRaises(AccessDenied):
+                    cancel_unstarted_reservations(reservation_ids=[approved.pk], **(fields | {"ctx": claimant}))
+            with self.assertRaises(InvalidInput):
+                cancel_unstarted_reservations(reservation_ids=[approved.pk], affected_user_id=self.owner.pk, **fields)
+            self.assert_status(approved, Reservation.Status.APPROVED)
+            self.assertTrue(approved.slots.exists())
+            ids = [pending.pk, approved.pk, approved.pk]
+            self.assertEqual(cancel_unstarted_reservations(reservation_ids=ids, **fields), [approved.pk, pending.pk])
+            self.assertEqual(cancel_unstarted_reservations(reservation_ids=ids, **fields), [])
+
+        for row in (approved, pending):
+            self.assert_status(row, Reservation.Status.CANCELLED)
+            self.assertEqual((row.cancel_reason, row.cancelled_by_id, row.cancelled_at),
+                             ("EQUIPMENT_ARCHIVED", self.leader.pk, ctx.now))
+        self.assert_status(other, Reservation.Status.PENDING)
+        self.assert_status(foreign, Reservation.Status.PENDING)
+        self.assertFalse(approved.slots.exists())
+
+    def test_archive_cancellation_refuses_live_use_and_open_fault_even_without_markers(self):
+        booking = self.reserve(Reservation.Status.APPROVED)
+        self.add_slot(booking)
+        running = self.reserve(Reservation.Status.IN_USE, start_at=self.start - SLOT_DURATION)
+        usage = UsageRecord.objects.create(reservation=running, started_at=running.start_at, start_condition="NORMAL")
+        marker = ActiveUsage.objects.create(usage=usage, equipment=self.equipment)
+        ctx = self.human(self.start - timedelta(minutes=5))
+        fields = {"reservation_ids": [booking.pk], "reason_code": "EQUIPMENT_ARCHIVED", "ctx": ctx}
+
+        with business_transaction():
+            Equipment.objects.filter(pk=self.equipment.pk).update(status=Equipment.Status.ARCHIVED, booking_open=False)
+            self.archive_audit(ctx)
+            with self.assertRaisesRegex(StateConflict, "未结束实际使用"):
+                cancel_unstarted_reservations(**fields)
+            self.assertTrue(ActiveUsage.objects.filter(pk=marker.pk).exists())
+            marker.delete()
+            Reservation.objects.filter(pk=running.pk).update(status=Reservation.Status.COMPLETED)
+            with self.assertRaisesRegex(StateConflict, "未结束实际使用"):
+                cancel_unstarted_reservations(**fields)
+            UsageRecord.objects.filter(pk=usage.pk).update(ended_at=ctx.now)
+            fault = FaultReport.objects.create(
+                equipment=self.equipment, reporter=self.membership, occurrence_stage="OTHER", description="Test fault",
+            )
+            with self.assertRaisesRegex(StateConflict, "未关闭故障"):
+                cancel_unstarted_reservations(**fields)
+            active_fault = ActiveFault.objects.create(equipment=self.equipment, fault=fault)
+            FaultReport.objects.filter(pk=fault.pk).update(status=FaultReport.Status.DISMISSED)
+            with self.assertRaisesRegex(StateConflict, "未关闭故障"):
+                cancel_unstarted_reservations(**fields)
+            self.assertTrue(ActiveFault.objects.filter(pk=active_fault.pk).exists())
+
+        self.assert_status(booking, Reservation.Status.APPROVED)
+        self.assertTrue(booking.slots.exists())
+
+    def test_archive_cancellation_keeps_original_appointment_expiry_priority(self):
+        booking = self.reserve(Reservation.Status.APPROVED)
+        future = self.reserve(Reservation.Status.PENDING, start_at=self.start + SLOT_DURATION)
+        self.add_slot(booking)
+        now = self.start + START_GRACE_PERIOD
+        ctx = self.human(now)
+        fields = {"reservation_ids": [booking.pk, future.pk], "reason_code": "EQUIPMENT_ARCHIVED", "ctx": ctx}
+        with business_transaction():
+            Equipment.objects.filter(pk=self.equipment.pk).update(status=Equipment.Status.ARCHIVED, booking_open=False)
+            self.archive_audit(ctx)
+            with self.assertRaisesRegex(StateConflict, "已到期"):
+                cancel_unstarted_reservations(**fields)
+            self.assertTrue(booking.slots.exists())
+            self.assert_status(future, Reservation.Status.PENDING)
+            self.assertEqual(expire_reservations(now=now, reservation_ids=[booking.pk], ctx=self.system(now)), [booking.pk])
+            self.assertEqual(cancel_unstarted_reservations(**fields), [future.pk])
+        self.assert_status(booking, Reservation.Status.EXPIRED)
+        self.assertEqual((booking.cancel_reason, booking.cancelled_at, booking.cancelled_by_id), ("", None, None))
+        self.assertFalse(booking.slots.exists())
+        self.assert_status(future, Reservation.Status.CANCELLED)
 
     def test_cancel_rejects_missing_and_cross_lab_ids_without_partial_changes(self):
         status = Reservation.Status
