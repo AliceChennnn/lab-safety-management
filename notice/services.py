@@ -12,6 +12,7 @@ from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound
 from common.transactions import business_savepoint
 from equipment.models import EquipmentPolicyRequest
+from fault import selectors as fault_selectors
 from fault.models import FaultReport
 from leave.models import LeaveRequest
 from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership
@@ -51,6 +52,7 @@ _QUAL_REQUEST_STATES = {
 
 _LEAVE_CANCELLATION = "因请假已批准，你的一项重叠预约已取消。"
 _RESERVATION_EVENTS = {
+    "RESERVATION_CANCELLED_BY_FAULT": (Reservation.Status.CANCELLED, "cancelled_by_fault"),
     "MANUAL_RESERVATION_SUBMITTED": (Reservation.Status.PENDING, "submitted"),
     "MANUAL_RESERVATION_APPROVED": (Reservation.Status.APPROVED, "approved"),
     "MANUAL_RESERVATION_REJECTED": (Reservation.Status.REJECTED, "rejected"),
@@ -58,7 +60,21 @@ _RESERVATION_EVENTS = {
     "RESERVATION_EXPIRED": (Reservation.Status.EXPIRED, "expired"),
 }
 _ANOMALY_EVENTS = {"USAGE_ANOMALY_USER", "USAGE_ANOMALY_LEADER"}
+_LOSS_ROLES = {
+    "ACCOUNT_DISABLED": (ActorRole.PLATFORM_ADMIN,),
+    "QUALIFICATION_LOST": (ActorRole.LEADER, ActorRole.SYSTEM),
+    "POLICY_CHANGED": (ActorRole.LEADER,),
+}
+_CANCEL_RULES = {
+    "ACCOUNT_DISABLED": (ActorRole.PLATFORM_ADMIN, "因账号已禁用，你的一项预约已取消。"),
+    "QUALIFICATION_LOST": (ActorRole.LEADER, "因资格不再覆盖预约时段，你的一项预约已取消。"),
+    "QUALIFICATION_REVOKED": (ActorRole.LEADER, "因资格已撤销，你的一项预约已取消。"),
+    "QUALIFICATION_EXPIRED": (ActorRole.SYSTEM, "因资格已到期，你的一项预约已取消。"),
+    "POLICY_CHANGED": (ActorRole.LEADER, "因设备安全策略变化，你的一项预约已取消。"),
+    "FAULT_CONFIRMED": (ActorRole.LEADER, EVENTS["RESERVATION_CANCELLED_BY_FAULT"].content),
+}
 _ANOMALY_TYPES = {
+    **{kind.lower(): kind for kind in _LOSS_ROLES},
     "equipment_fault": UsageAnomaly.Type.EQUIPMENT_FAULT,
     "overdue": UsageAnomaly.Type.OVERDUE,
 }
@@ -155,6 +171,9 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         _, purpose = _RESERVATION_EVENTS[event_type]
         if event_key != f"reservation:{target_id}:1:{purpose}":
             raise NotificationContractError("Reservation key does not match event and target.")
+    elif event_type == "FAULT_DISMISSED":
+        if event_key != f"fault_report:{target_id}:1:dismissed":
+            raise NotificationContractError("Invalid dismissal event key.")
     elif event_type == "FAULT_SUSPECTED":
         if event_key != f"fault_report:{target_id}:1:reported":
             raise NotificationContractError("Fault report key does not match target.")
@@ -302,11 +321,8 @@ def _membership_invalidation_reason(member, ctx):
     raise NotificationContractError("Invalid membership termination actor or reason.")
 
 
-def _qualification_subject(fields, ctx):
+def _qualification_subject(fields, ctx, event_key):
     action = fields["event_type"]
-    # Same-event receipts have already been resolved before new recipient validation.
-    if action == "QUALIFICATION_REVOKED":
-        raise NotificationContractError("New revocation notices require the pending audit contract.")
     state = _QUAL_TERMINAL_STATES[action]
     lookup = dict(pk=fields["target_id"], category__lab_id=ctx.lab_id, status=state)
     after = {"status": state}
@@ -319,7 +335,14 @@ def _qualification_subject(fields, ctx):
             raise NotificationContractError("Invalid qualification request binding.")
         member = request.beneficiary_membership
         before = {"status": "PENDING"}
-        after["invalidated_reason"] = _membership_invalidation_reason(member, ctx)
+        policy = getattr(request, "invalidated_reason", "") == "POLICY_CHANGED"
+        if policy:
+            if request.reviewed_at or request.reviewed_by_id or request.granted_qualification_id:
+                raise NotificationContractError("A reviewed request cannot be invalidated by policy.")
+            category, version = request.category, request.expected_training_version
+            after["invalidated_reason"] = "POLICY_CHANGED"
+        else:
+            after["invalidated_reason"] = _membership_invalidation_reason(member, ctx)
     else:
         grant = Qualification.objects.select_related("membership__lab").filter(
             **lookup, membership__lab_id=ctx.lab_id, active_marker__isnull=True,
@@ -329,7 +352,17 @@ def _qualification_subject(fields, ctx):
         member = grant.membership
         before = {"status": "ACTIVE"}
         due = grant.expires_at is not None and grant.expires_at <= ctx.now
-        if action == "QUALIFICATION_EXPIRED":
+        policy = action == "QUALIFICATION_INVALIDATED" and grant.invalidated_reason == "POLICY_CHANGED"
+        if action == "QUALIFICATION_REVOKED" or policy:
+            reason = "POLICY_CHANGED" if policy else "REVOKED"
+            if due or grant.invalidated_at != ctx.now or grant.invalidated_reason != reason:
+                raise NotificationContractError("Invalid qualification loss fact.")
+            if not policy and (grant.valid_from > ctx.now or member.status != LabMembership.Status.ACTIVE
+                               or member.active_marker != 1):
+                raise NotificationContractError("Revocation requires the original active membership.")
+            category, version = grant.category, grant.training_version
+            after["invalidated_reason"] = reason
+        elif action == "QUALIFICATION_EXPIRED":
             if not due or grant.invalidated_at != grant.expires_at or grant.invalidated_reason != "EXPIRED":
                 raise NotificationContractError("Invalid qualification expiry fact.")
         else:
@@ -337,6 +370,14 @@ def _qualification_subject(fields, ctx):
             if due or grant.invalidated_at != ctx.now or grant.invalidated_reason != reason:
                 raise NotificationContractError("Invalid qualification invalidation fact.")
             after["invalidated_reason"] = reason
+
+    if policy or action == "QUALIFICATION_REVOKED":
+        if ctx.event_key != event_key:
+            raise NotificationContractError("Qualification effect key mismatch.")
+        if policy and category.requires_qualification and category.training_version <= version:
+            raise NotificationContractError("No invalidating category policy change.")
+        _require_effect_audit(ctx, fields, action, (ActorRole.LEADER,), (before,), after)
+        return member.user_id
 
     audits = AuditLog.objects.filter(
         request_id=ctx.request_id, occurred_at=ctx.now, scope=Scope.LAB, lab_id=ctx.lab_id,
@@ -469,6 +510,108 @@ def _validate_account_event(fields, event_key, ctx):
         raise NotificationContractError("Account audit binding mismatch.")
 
 
+def _require_effect_audit(ctx, fields, action, roles, before, after, reason=""):
+    if ctx.actor_role not in roles:
+        raise NotificationContractError("Unexpected effect operator.")
+    if ctx.actor_role is ActorRole.LEADER:
+        try:
+            require_lab_leader(ctx.actor_id, ctx.lab_id)
+        except (AccessDenied, ResourceNotFound):
+            raise NotificationContractError("An effective local leader is required.") from None
+    elif ctx.actor_role is ActorRole.PLATFORM_ADMIN and not User.objects.filter(
+        pk=ctx.actor_id, is_active=True, account_type=User.AccountType.ADMIN,
+    ).exists():
+        raise NotificationContractError("Invalid platform administrator.")
+
+    # Compare stored text exactly even on case-insensitive MySQL collations.
+    rows = list(AuditLog.objects.filter(
+        scope=Scope.LAB, lab_id=ctx.lab_id, action=action, target_type=fields["target_type"],
+        target_id=fields["target_id"], result=Result.SUCCESS, actor_id=ctx.actor_id,
+        request_id=ctx.request_id, occurred_at=ctx.now,
+    )[:2])
+    if len(rows) != 1:
+        raise NotificationContractError("Expected one successful effect audit.")
+    row = rows[0]
+    if (row.scope != Scope.LAB or row.action != action or row.target_type != fields["target_type"]
+            or row.result != Result.SUCCESS or row.actor_role != ctx.actor_role
+            or row.request_id != ctx.request_id or row.reason_code != reason
+            or row.before_data not in before or row.after_data != after):
+        raise NotificationContractError("Effect audit mismatch.")
+
+
+def _validate_dismissal(ids, fields, ctx):
+    pk = fields["target_id"]
+    if not FaultReport.objects.filter(
+        pk=pk, equipment__lab_id=ctx.lab_id, equipment__category__lab_id=ctx.lab_id,
+        reporter__lab_id=ctx.lab_id, status=FaultReport.Status.DISMISSED,
+        closed_by_id=ctx.actor_id, closed_at=ctx.now, active_marker__isnull=True,
+        confirmed_by__isnull=True, confirmed_at__isnull=True,
+    ).exists():
+        raise NotificationContractError("Fault dismissal mismatch.")
+    _require_effect_audit(ctx, fields, "FAULT_DISMISSED", (ActorRole.LEADER,),
+                          ({"status": "REPORTED"},), {"status": "DISMISSED"})
+    if not hasattr(fault_selectors, "get_fault_dismissal_recipient_ids"):
+        raise NotificationContractError("Fault dismissal requires the C02 recipient selector.")
+    allowed = fault_selectors.get_fault_dismissal_recipient_ids(
+        lab_id=ctx.lab_id, fault_id=pk, now=ctx.now,
+    )
+    if not set(ids).issubset(allowed):
+        raise NotificationContractError("Unrelated fault dismissal recipient.")
+
+
+def _cancellation_binding(ids, fields, ctx, event_key):
+    # The shared cancellation key contains no reason. Resolve it from the immutable
+    # cancellation record before accepting an empty batch or comparing receipts.
+    fault = fields["event_type"] == "RESERVATION_CANCELLED_BY_FAULT"
+    row = Reservation.objects.select_related("membership__user").only(
+        "cancel_reason", "cancelled_at", "cancelled_by_id", "membership__user__is_active",
+    ).filter(pk=fields["target_id"]).first()
+    if row is None:
+        if fault or ids:
+            raise NotificationContractError("Missing cancellation target.")
+        return None
+    if fault != (row.cancel_reason == "FAULT_CONFIRMED"):
+        raise NotificationContractError("Wrong cancellation event for fault.")
+    if row.cancel_reason not in _CANCEL_RULES:
+        if row.cancel_reason not in {"", "LEADER_CANCELLED", "LEAVE_APPROVED", "MEMBER_EXIT",
+                                     "MEMBER_REMOVED", "LAB_DISSOLVED", "OWNER_CANCELLED"}:
+            raise NotificationContractError("Unknown cancellation reason.")
+        return None
+    if ctx.event_key != event_key or ids != [row.membership.user_id]:
+        raise NotificationContractError("Cancellation recipient or key mismatch.")
+    fields["content"] = _CANCEL_RULES[row.cancel_reason][1]
+    return row
+
+
+def _validate_cancellation(fields, ctx, row):
+    reason = row.cancel_reason
+    if (row.cancelled_at != ctx.now or row.cancelled_by_id != ctx.actor_id
+            or (reason == "ACCOUNT_DISABLED" and row.membership.user.is_active)):
+        raise NotificationContractError("Cancellation facts do not match.")
+    role, _ = _CANCEL_RULES[reason]
+    _require_effect_audit(ctx, fields, "RESERVATION_CANCELLED", (role,),
+                          ({"status": "PENDING"}, {"status": "APPROVED"}), {"status": "CANCELLED"}, reason)
+
+
+def _validate_loss_anomaly(fields, event_key, ctx):
+    _, pk, _, purpose = event_key.split(":")
+    kind = _ANOMALY_TYPES[purpose]
+    facts = UsageAnomaly.objects.filter(
+        pk=int(pk), usage_id=fields["target_id"], anomaly_type=kind, detected_at=ctx.now,
+        occurred_at__gte=F("usage__started_at"), occurred_at__lte=ctx.now,
+        usage__ended_at__isnull=True, usage__reservation__status=Reservation.Status.IN_USE,
+        usage__activeusage__equipment_id=F("usage__reservation__equipment_id"),
+        usage__authorization_ended_at__lte=ctx.now,
+        usage__reservation__membership__user__account_type=User.AccountType.BUSINESS,
+    ).exclude(usage__authorization_end_reason="")
+    if kind == "ACCOUNT_DISABLED":
+        facts = facts.filter(usage__reservation__membership__user__is_active=False)
+    if not facts.exists():
+        raise NotificationContractError("Usage anomaly does not match actual occupation.")
+    _require_effect_audit(ctx, fields, "USAGE_ANOMALY_MARKED", _LOSS_ROLES[kind],
+                          (None,), {"anomaly_type": kind})
+
+
 def _validate_new_recipients(ids, event, fields, event_key, ctx):
     if fields["event_type"] in _GOVERNANCE:
         return _validate_governance(ids, fields, ctx)
@@ -485,6 +628,8 @@ def _validate_new_recipients(ids, event, fields, event_key, ctx):
         subject_id = _reservation_owner(event_type, event_key, lab_id, fields["target_id"])
         if event.recipient_kind is RecipientKind.LAB_LEADER and subject_id in ids:
             raise NotificationContractError("The owner cannot receive the leader notification.")
+    elif event_type == "FAULT_DISMISSED":
+        _validate_dismissal(ids, fields, ctx)
     elif event_type == "FAULT_SUSPECTED":
         _validate_fault_report(lab_id, fields["target_id"])
     elif event.target_type == "EQUIPMENT_POLICY_REQUEST":
@@ -496,7 +641,7 @@ def _validate_new_recipients(ids, event, fields, event_key, ctx):
         if event.recipient_kind is RecipientKind.LAB_LEADER and subject_id in ids:
             raise NotificationContractError("The applicant cannot receive a review request.")
     elif event_type in _QUAL_TERMINAL_STATES:
-        subject_id = _qualification_subject(fields, ctx)
+        subject_id = _qualification_subject(fields, ctx, event_key)
     elif fields["event_type"] in _QUAL_REQUEST_STATES:
         subject_id = QualificationRequest.objects.filter(
             pk=fields["target_id"], status=_QUAL_REQUEST_STATES[fields["event_type"]],
@@ -507,12 +652,15 @@ def _validate_new_recipients(ids, event, fields, event_key, ctx):
             raise NotificationContractError("Qualification request does not match applicant, scope or state.")
     elif fields["event_type"] == "QUALIFICATION_GRANTED":
         # A later rejoin must not make an earlier membership's grant deliverable.
-        if len(ids) != 1 or not Qualification.objects.filter(
-            pk=fields["target_id"], status=Qualification.Status.ACTIVE,
+        if ctx.event_key != event_key or not Qualification.objects.filter(
+            pk=fields["target_id"], status=Qualification.Status.ACTIVE, active_marker=1,
+            granted_by_id=ctx.actor_id, granted_at=ctx.now, valid_from=ctx.now,
+            training_version=F("category__training_version"),
             membership__lab_id=lab_id, category__lab_id=lab_id,
             membership__user_id=ids[0], membership__status=LabMembership.Status.ACTIVE,
         ).exists():
             raise NotificationContractError("Qualification does not match beneficiary, scope or state.")
+        _require_effect_audit(ctx, fields, event_type, (ActorRole.LEADER,), (None,), {"status": "ACTIVE"})
     else:
         subject_id = _validate_org_target(event, lab_id, fields["target_id"])
     users = User.objects.in_bulk(ids)
@@ -574,10 +722,18 @@ def create_notifications(
     with business_savepoint():
         ids = _recipient_ids(recipient_ids)
         event, fields = _event_fields(event_type, event_key, data, ctx, target_type, target_id)
-        if event_type in _QUAL_TERMINAL_STATES and len(ids) != 1:
+        if (event_type in _QUAL_TERMINAL_STATES or event_type == "QUALIFICATION_GRANTED") and len(ids) != 1:
             raise NotificationContractError("A qualification change requires exactly one subject.")
         if target_type == "USER" and (ids != [target_id] or ctx.event_key != event_key):
             raise NotificationContractError("Account recipient or context key mismatch.")
+        loss = event_type in _ANOMALY_EVENTS and _ANOMALY_TYPES[event_key.split(":")[3]] in _LOSS_ROLES
+        fault_cancel = event_type == "RESERVATION_CANCELLED_BY_FAULT"
+        if loss or fault_cancel or event_type == "FAULT_DISMISSED":
+            if not ids or ctx.event_key != event_key:
+                raise NotificationContractError("Missing recipients or mismatched effect key.")
+        cancellation = None
+        if fault_cancel or event_type == "RESERVATION_CANCELLED":
+            cancellation = _cancellation_binding(ids, fields, ctx, event_key)
         if event_type in _GOVERNANCE:
             _governance_key(event_type, event_key, ctx, target_id)
             if not ids or (event_type != "LAB_DISSOLVED" and len(ids) != 1):
@@ -607,6 +763,10 @@ def create_notifications(
                 if set(ids) != actual:
                     raise NotificationContractError("Dissolution recipient set changed.")
             _validate_new_recipients(pending_ids, event, fields, event_key, ctx)
+            if cancellation is not None:
+                _validate_cancellation(fields, ctx, cancellation)
+            if loss:
+                _validate_loss_anomaly(fields, event_key, ctx)
         for user_id in pending_ids:
             row, created = Notification.objects.get_or_create(
                 recipient_id=user_id, event_key=event_key,

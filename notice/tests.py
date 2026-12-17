@@ -192,11 +192,14 @@ class NotificationContractTests(SimpleTestCase):
                     now=self.ctx.now, scope=Scope.PLATFORM, event_key="platform_event"
                 )
                 terminal_keys = {
+                    "QUALIFICATION_GRANTED": "qualification:3:1:granted",
                     "QUALIFICATION_REQUEST_INVALIDATED": "qualification_request:3:2:invalidated",
                     "QUALIFICATION_INVALIDATED": "qualification:3:2:invalidated",
                     "QUALIFICATION_EXPIRED": "qualification:3:2:expired",
                     "QUALIFICATION_REVOKED": "qualification:3:2:revoked",
                 }
+                if event_type in {"FAULT_DISMISSED", "RESERVATION_CANCELLED_BY_FAULT", "RESERVATION_CANCELLED"}:
+                    continue  # Cancellation uses the persisted reason. See test_m3_effects_mysql.
                 if event_type in terminal_keys:
                     if event_type.endswith("INVALIDATED"):
                         ctx = replace(ctx, actor_role=ActorRole.MEMBER, actor_id=1)
@@ -210,7 +213,6 @@ class NotificationContractTests(SimpleTestCase):
                         "MANUAL_RESERVATION_SUBMITTED": "reservation:3:1:submitted",
                         "MANUAL_RESERVATION_APPROVED": "reservation:3:1:approved",
                         "MANUAL_RESERVATION_REJECTED": "reservation:3:1:rejected",
-                        "RESERVATION_CANCELLED": "reservation:3:1:cancelled",
                         "FAULT_SUSPECTED": "fault_report:3:1:reported",
                         "USAGE_ANOMALY_USER": "usage_anomaly:7:1:overdue",
                         "USAGE_ANOMALY_LEADER": "usage_anomaly:7:1:overdue",
@@ -221,9 +223,26 @@ class NotificationContractTests(SimpleTestCase):
                         "QUALIFICATION_SUBMITTED": "qualification_request:3:1:submitted",
                         "QUALIFICATION_APPROVED": "qualification_request:3:2:approved",
                         "QUALIFICATION_REJECTED": "qualification_request:3:2:rejected",
-                        "QUALIFICATION_GRANTED": "qualification:3:1:granted",
                     }.get(event_type, self.params["event_key"]),
                 ), [])
+
+    def test_m3_effects_require_recipients_and_matching_keys(self):
+        cases = [
+            ("FAULT_DISMISSED", "FAULT_REPORT", "fault_report:3:1:dismissed"),
+            ("RESERVATION_CANCELLED_BY_FAULT", "RESERVATION", "reservation:3:1:cancelled_by_fault"),
+        ]
+        for purpose in ("account_disabled", "qualification_lost", "policy_changed"):
+            for audience in ("USER", "LEADER"):
+                cases.append((f"USAGE_ANOMALY_{audience}", "USAGE_RECORD", f"usage_anomaly:7:1:{purpose}"))
+        for event, target, key in cases:
+            for ids, actual, context_key in (
+                ([], key, key), ([5], key, "other"), ([5], key.replace(":1:", ":2:"), key),
+            ):
+                with self.subTest(event=event, key=actual, ids=ids), self.assertRaises(NotificationContractError):
+                    self.call_without_database(
+                        event_type=event, target_type=target, event_key=actual, recipient_ids=ids,
+                        ctx=replace(self.ctx, event_key=context_key),
+                    )
 
     def test_account_binding_rejected_before_lookup(self):
         key = "user:3:7:disabled"

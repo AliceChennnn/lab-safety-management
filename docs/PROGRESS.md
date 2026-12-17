@@ -4,6 +4,28 @@
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
+## 2026-12-17 M3.A03 直接通知增量与最终自查（A，临时组合 TESTED）
+
+- 对照 #51、B02 `df051f1` 和 B03 `04fe171`，补齐策略导致的资格及申请失效、主动撤销、新资格授予和重授绑定，见接口 §6。既有策略申请结果通知继续使用 EQUIPMENT_POLICY 系列。未改 A01 或 B/C 工作树。
+- 独立 MySQL 8.0.46 临时组合只新增执行 7 项，7/7 通过，8.896 秒，零跳过，测试库正常销毁。组合本分支、B02 相对主线的 Python 增量及 B03 资格模块和重授工作流增量。4 项新增 NOTICE 专项，另 3 项临时成功场景直接调用 B 工作流，验证培训策略变化同时通知失效资格与待审申请、撤销并取消预约、重授通知新资格。未重复下方 70/70 及 2/2。
+- 正式主线验收待执行。旧证据中的 #61 为 `f85ebbf`，最新为 `dc493b8`。B02 提供申请失效原因字段和策略失效审计。#57 缺重授缩短取消原因，且其异常入口只对账号禁用接受 affected_user_id，B03 的 QUALIFICATION_LOST 仍传入该参数。B03 旧回滚测试假定首次撤销通知必定失败，需改用显式故障注入。以上待 B/C 对齐。正式集成后复验命令如下，须核对零跳过。
+
+```powershell
+python -B manage.py test notice.tests notice.test_page_urls workflows.test_notice notice.test_m3_effects_mysql notice.test_c_notifications_mysql notice.test_notifications_mysql fault.test_dismissal_recipients_mysql workflows.test_qualification_expiry_mysql workflows.test_usage_overdue_mysql audit.test_loss_audit_contract_mysql audit.test_fault_closed_mysql notice.test_c_notification_links_mysql notice.test_qualification_notifications_mysql notice.test_qualification_notification_links_mysql notice.test_equipment_notifications_mysql workflows.test_qualification_mysql workflows.test_equipment_policy_mysql workflows.test_qualification_regrant_mysql -v 2 --noinput
+```
+
+## 2026-12-17 M3.A03 故障与失权通知绑定（A，首批临时组合 TESTED）
+
+- `feature/m3-notice-events` 基于 `origin/main@c0c0b2b`。关联 UC-02/11/13/15/18/19/21、BR-AUTH-09、BR-QUAL-11/12/15、BR-EQUIP-17、BR-FAULT-18/25、BR-USAGE-18/23、BR-NOTICE-24/26/27、SEC-REQ-04/05/06/07/15/21/24。范围与调用约束见接口 §6。
+- 首轮 NOTICE MySQL 回归 33/33、新增专项 7/7。自查后将失权取消原因识别移到空批次返回前，补充重复审计、未知原因、错误关闭人及 #59 查询缺失反例，保留旧取消空批次。最终 `python -B manage.py test notice.tests notice.test_page_urls workflows.test_notice` 47/47，`python -B manage.py check` 通过。
+- 隔离 MySQL 8.0.46/InnoDB，临时源码目录组合本分支与 #57 `eefd916`、#59 `d2e08cc`、#61 `f85ebbf`、#62 `b7a7b9d`。两份 audit/services.py 增量按共同基线的变更段组合，未改其他工作树。直接通知补齐前的原组合测试 70/70，42.994 秒，0 跳过，测试库正常销毁。NOTICE 专项以真实 AuditLog 表构造正反例。另用临时用例调用 #57 资格到期引起预约取消及使用异常、账号禁用引起使用异常的成功路径，2/2，1.033 秒，未入库。
+
+```powershell
+python -B manage.py test notice.test_m3_effects_mysql notice.test_c_notifications_mysql notice.test_notifications_mysql fault.test_dismissal_recipients_mysql workflows.test_qualification_expiry_mysql workflows.test_usage_overdue_mysql audit.test_loss_audit_contract_mysql audit.test_fault_closed_mysql notice.test_c_notification_links_mysql -v 2 --noinput
+```
+
+- 上述命令适用于四项依赖齐备的集成基线。当前主线缺 #59 查询时，误报首次投递拒绝，依赖真实查询的专项会跳过，不计为集中验收通过。#57 尚缺预约取消原因 QUALIFICATION_LOST，待 C 补齐。未覆盖全部 B01/B02/B03/C02 页面及端到端触发流程，未跑全量，待人工评审及合入后复验。
+
 ## 2026-12-17 M3.A01 解散故障关闭与集中验收（TESTED）
 
 - 21 个未提交文件在工作树外逐一通过 SHA-256 校验，9ade2cc 快进至 5fb1765。合并工程记录并保留主线通知跳转及实验室首页入口。UC-04～07、BR-ORG-16，沿用治理权限、锁序、独立到期与真实占用门禁。
