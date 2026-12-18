@@ -3,7 +3,8 @@
 ## 2026-12-18 M3.B03 PR #69 重授评审整改（待复核）
 
 - 按完整预约原区间重验永久、延长及缩短资格重授，失去覆盖的未执行预约按 QUALIFICATION_LOST 取消，继续先处理自然到期。表单签名绑定打开时的当前有效资格与培训版本，workflow 锁内复核，旧表单冲突拒绝；保留历史记录重新发起重授。
-- 独立 MySQL 8.0.46/InnoDB：`workflows.test_qualification_regrant_mysql qualification.test_regrant_pages_mysql qualification.test_regrant_mysql`，32/32 通过，29.176 秒，0 失败、错误、跳过；一次性测试库和实例已清理。未运行全量、P09；#67/#68 合入后的正式共同基线仍待同步。
+- 独立 MySQL 8.0.46/InnoDB：`workflows.test_qualification_regrant_mysql qualification.test_regrant_pages_mysql qualification.test_regrant_mysql`，32/32 通过，29.176 秒，0 失败、错误、跳过；一次性测试库和实例已清理。未运行全量、P09。
+- 已合并 `origin/main` `aa11463`（含 #67 B01），解决 `docs/PROGRESS.md` 冲突并保留 B01/B03 两侧审计与文档契约；合并后真实 MySQL 定向 `workflows.test_qualification_regrant_mysql qualification.test_regrant_pages_mysql qualification.test_regrant_mysql qualification.test_revocation_mysql workflows.test_qualification_expiry_mysql workflows.test_reservation_expiry_mysql workflows.test_account_disable_mysql accounts.test_account_pages_mysql` **80/80 通过（77.646 秒，0 失败，0 跳过）**。#68 合流后再完成最终共同基线复核。
 
 更新于 2026-12-17。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
@@ -1831,6 +1832,15 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。本批运行 `workflows.test_usage_overdue_mysql.UsageOverdueMySQLTests` 中新增的 4 项定向测试，**4/4 通过，0.194 秒，零跳过、零失败**。覆盖角色和禁用账号绑定、真实范围与占用、无效审计回执后的原子回滚。
 - 另用未提交的严格审计和通知契约预览运行 `workflows.test_eligibility_contract_preview_mysql.EligibilityProviderPreviewMySQLTests` 的 3 项实际联动用例，**3/3 通过，0.176 秒，零跳过、零失败**。覆盖账号禁用本人通知与重复调用、真实负责人审计和首次终止授权保留、第二条负责人通知触发实库约束后整批回滚。两次 Django check、迁移一致性与 32/32 空库迁移通过，测试库和临时实例已清理。正式 A/B 实现合入后复验。
 
+### M3.B01 完整账号禁用恢复业务（本地分支完成，正式公共依赖待合入）
+
+- `feature/account-disable-restore` 已同步 `origin/main` `13c7ada`、#62 审计契约与 #57 联动接口；保留 `f15ce0d` 的账号、会话、请假、设备申请及通知基础。
+- workflow 按真实账号枚举所有实验室与成员关系并锁用户（操作者、目标、有效负责人）、实验室、成员关系、未执行预约、实际使用及占用；锁后重验 Session 与实际管理员权限；在用户保存点前以 SYSTEM/LAB 独立处理自然到期预约并写审计通知；账号保存点内更新账号/会话版本、写账号审计通知、失效设备申请与待审请假、按实验室及原成员关系分组调用 #57 `cancel_unstarted_reservations(reason_code="ACCOUNT_DISABLED", affected_user_id=...)` 写 `RESERVATION_CANCELLED` 审计通知、调用 #57 `mark_usage_anomalies_with_events(anomaly_type=ACCOUNT_DISABLED)` 标记使用异常并保留 `ActiveUsage` 与 `IN_USE` 预约；恢复只切回账号启用，不清会话版本、不复活旧预约/待办/终止授权。
+- 正式平台账号管理页面已恢复并接入实际 workflow；模板文案同步完整禁用后果。未修改 C 的预约/使用/机构生产代码。
+- 本分支真实 MySQL 8.0.46/InnoDB 运行 `workflows.test_account_disable_mysql accounts.test_account_pages_mysql`，**20/20 通过，37.824 秒，0 跳过**。覆盖跨实验室取消仅影响目标账号、同成员关系批量、自然到期先于拒绝保存点、保留其他成员预约、恢复不复活旧会话、账号/请假/预约/使用通知失败整批回滚、权限/自禁用/最后管理员/并发会话、正式页面权限。
+- 使用异常成功直通仅发生在临时集成分支 `temp/b01-notice-integration`（本地提交 `1e122d6`，未推送、不并入生产分支）：仅在临时分支扩展 NOTICE 异常白名单后，`test_disable_marks_active_usage_anomaly_and_keeps_occupation` 与迟到通知失败回滚用例 2/2 通过。当前共同 main 的 NOTICE 仍拒绝新失权异常键，故正式 B01 PR 待 A 正式 NOTICE 契约合入后复验；`#57` 尚未合入 main，也未将临时契约作为正式生产实现。
+- #61/#62 正式 PR 当前无评审意见；#56 已由 B APPROVE；#57 取消原因列表仍缺 `QUALIFICATION_LOST`，已在 #59 请求 C 增补。
+
 - 2026-12-17，#57 同步 `c0c0b2b`，补齐 `QUALIFICATION_LOST → LEADER/LAB`。资格重授调用维持既有签名，按真实当前当地负责人、预约成员关系、设备及类别共同核验范围，拒绝混入越界 ID 的整批请求。独立 MySQL 8.0.46/InnoDB 相关 **3/3 通过，0.144 秒，0 跳过**，覆盖跨范围、幂等、占用保留及既有账号禁用和策略原因。Django check、迁移一致性、空库迁移 32/32 通过，测试库和实例已清理。
 
 - 2026-12-17，#57 同步含 #61、#62 的 `dfb303f`，实现 `EQUIPMENT_ARCHIVED → LEADER/LAB` 且维持取消签名。RES 将显式 ID 绑定同一台已归档设备，重验当地负责人、同事务的设备归档审计、实际使用及开放故障门禁。自然到期仍优先。独立 MySQL 8.0.46/InnoDB 运行 `reservation.test_reservation_lifecycle_mysql.ReservationLifecycleMySQLTests` 中新增三项归档专项，**3/3 通过，0.150 秒，0 跳过**。系统检查、迁移一致性及空库迁移 32/32 通过。验证使用真实库中的设备和审计夹具。B02 workflow 与正式 NOTICE 留共同基线增量联验。
@@ -1841,3 +1851,7 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - 2026-12-17，B03 同步正式 main `9fe69b1`（含 #57/#59/#61/#62/#65/#66/#64 正式公共契约），移除成功路径临时 NOTICE 替身与缩短旧阻塞断言，正式成功与失败注入均使用 #64 通知实现。运行真实 MySQL 8.0/InnoDB 专项 `workflows.test_qualification_regrant_mysql qualification.test_regrant_pages_mysql qualification.test_regrant_mysql`，**21/21 通过，17.672 秒，0 失败，0 跳过**。覆盖主动撤销及正式通知、重授、旧资格 `SUPERSEDED`、永久/临时转换、延长保留合法预约、缩短仅取消失去完整区间覆盖预约、`QUALIFICATION_REVOKED`/`QUALIFICATION_LOST`、实际使用异常及占用保留、预约自然到期优先、用户操作拒绝后独立到期事实保留、正式通知失败整体回滚（撤销失败与缩短/预约取消通知故障注入）、负责人列表/详情/重授/撤销页面成功路径及权限、CSRF、跨实验室和降职负责人拒绝。
 
 - 2026-12-17，B03 PR #69 正式评审整改（基线 `b8fe206`，分支 `feature/qualification-regrant`）：修复 P2-01 资格自身自然到期事务边界与 P2-02 重要拒绝/确定回滚独立审计。`workflows.qualification_regrant` 撤销与重授合并为单一外层公共事务：先规划并一次性获取必要 User 锁（当前有效负责人、操作者、目标账号），再锁定 Session、实验室、成员关系与实际目标，锁后统一采样 `now` 并重验 Session、启用 BUSINESS 实际负责人、目标归属及锁计划；在用户可拒绝保存点之前按 `now` 完整分页调用新增 `workflows.qualification_expiry.expire_qualifications_with_events` 及既有 `expire_reservations_with_events`，以 SYSTEM/LAB 物化自然到期资格、预约及正式审计/通知；用户操作被预期业务拒绝时保留独立到期事实，已到期资格进入重授保留 `EXPIRED` 历史而非 `SUPERSEDED`，预约自然到期优先、实际占用及使用异常联动不变。补齐撤销/重授委托后重要拒绝、确认回滚独立审计：复用 `record_denial`、`DeniedAuditContext` PLATFORM 无目标边界；`QUALIFICATION_REVOKED` 成功契约不变并开放受限拒绝/失败元数据校验，`QUALIFICATION_GRANTED` 使用既有拒绝契约；`CommitOutcomeUnknown`、已提交结果及 `PostCommitError` 不补写失败/拒绝，独立审计失败不改变真实业务结果或原始异常。真实 MySQL 8.0/InnoDB 定向：`workflows.test_qualification_regrant_mysql` **19/19 通过（41.777 秒，0 失败，0 跳过）**；直接受影响专项 `qualification.test_regrant_pages_mysql qualification.test_revocation_mysql qualification.test_revocation_review_mysql workflows.test_qualification_expiry_mysql workflows.test_reservation_expiry_mysql audit.test_loss_audit_contract_mysql` **37/37 通过（34.153 秒，0 失败，0 跳过）**，新增拒绝契约测试后复验 `qualification.test_revocation_mysql` **13/13 通过（5.973 秒）**。保留此前正式基线 21/21（17.672 秒）历史证据；Django `check`、`makemigrations --check --dry-run`（No changes detected）及 `git diff --check` 通过。
+
+- 2026-12-17，B01 同步正式 main `9fe69b1`（含 #57/#59/#61/#62/#65/#66/#64 正式公共契约），解决文档冲突并保留最新公共接口。于同步后的正式基线运行真实 MySQL 8.0/InnoDB 专项 `workflows.test_account_disable_mysql accounts.test_account_pages_mysql`，**20/20 通过，58.175 秒，0 失败，0 跳过**。覆盖账号禁用及恢复、全部待审设备策略申请失效、跨实验室未开始预约取消、`ACCOUNT_DISABLED` 正式审计及通知、实际使用异常和实际占用保留、旧 Session 失效、恢复不复活历史申请/预约、正式通知失败整体回滚、平台账号管理页面与权限校验。
+
+- 2026-12-17，B01 按 #67 P2-01 评审整改 `workflows/accounts.py` 公共锁序：禁用前先只读规划并一次按 User 主键升序锁定操作者、目标账号及目标所属启用实验室的全部有效负责人；随后依序锁 Session、Lab、Membership、预约和使用占用，全部锁齐后再采时并重验 Session、平台管理员权限、目标账号及业务事实。锁后发现实验室或有效负责人集合超出计划时以 `StateConflict` 拒绝并回滚，不逆序补取 User 锁；自然到期仍以锁后时间在用户保存点前按 SYSTEM/LAB 独立物化。定向真实 MySQL 运行 `workflows.test_account_disable_mysql`，**20/20 通过，39.695 秒，0 失败，0 跳过**，包含新增锁计划顺序、范围漂移拒绝及锁后取时驱动自然到期测试；此前 `20/20` 正式专项证据保留。

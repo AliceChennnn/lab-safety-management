@@ -4,6 +4,7 @@
     {% if platform %}
     <li><a class="nav-link" href="{% url 'org:governance_labs' %}">实验室治理</a></li>
     <li><a class="nav-link" href="{% url 'org:creation_review_list' %}"{% if request.resolver_match.view_name == 'org:creation_review_list' %} aria-current="page"{% endif %}>实验室创建审批{% include "components/pending_badge.html" %}</a></li>
+    <li><a class="nav-link" href="{% url 'accounts:platform_accounts' %}"{% if request.resolver_match.view_name == 'accounts:platform_accounts' %} aria-current="page"{% endif %}>账号管理</a></li>
     <li><a class="nav-link" href="{% url 'audit:platform_list' %}"{% if request.resolver_match.view_name == 'audit:platform_list' %} aria-current="page"{% endif %}>审计查询</a></li>
     {% else %}
     <li><a class="nav-link" href="{% url 'org:membership_history' %}">我的历史成员关系</a></li>
