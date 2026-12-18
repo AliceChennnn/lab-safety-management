@@ -1,5 +1,6 @@
 """System reservation expiry and delivery of its required events."""
 from dataclasses import replace
+from datetime import datetime
 
 from django.utils import timezone
 
@@ -92,9 +93,11 @@ def expire_reservations_with_events(*, ctx: OperationContext, reservation_ids) -
         return changed
 
 
-def process_due_reservations(*, lab_id: int, reservation_ids) -> list[int]:
+def process_due_reservations(*, lab_id: int, reservation_ids, now=None) -> list[int]:
     """Process one system batch. Sample the decision time only after obtaining its locks."""
     _validate_id(lab_id)
+    if now is not None and (not isinstance(now, datetime) or not timezone.is_aware(now)):
+        raise InvalidInput()
     ids = _expiry_ids(reservation_ids)
     if not ids:
         return []
@@ -114,5 +117,6 @@ def process_due_reservations(*, lab_id: int, reservation_ids) -> list[int]:
         list(ReservationSlot.objects.select_for_update(of=("self",)).filter(
             reservation_id__in=locked_ids,
         ).order_by("pk").values_list("pk", flat=True))
-        ctx = system_context(now=timezone.now(), scope=Scope.LAB, lab_id=lab_id, event_key="reservation_due")
+        ctx = system_context(now=timezone.now() if now is None else now, scope=Scope.LAB, lab_id=lab_id,
+                             event_key="reservation_due")
         return expire_reservations_with_events(ctx=ctx, reservation_ids=locked_ids)

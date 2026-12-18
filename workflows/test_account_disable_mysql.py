@@ -108,6 +108,70 @@ class AccountDisableWorkflowMySQLTests(BusinessMySQLTestCase):
         restore_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=self.member.pk)
         self.assertEqual(EquipmentPolicyRequest.objects.filter(pk__in=[row.pk for row in rows], status="INVALIDATED").count(), 2)
 
+    def test_disabled_leader_invalidates_all_pending_extended_policy_request_kinds(self):
+        from equipment import policy as equipment_policy
+
+        target = self.user("b01-five-kinds-leader")
+        second = self.user("b01-five-kinds-second")
+        lab = Lab.objects.create(name="B02 five kinds lab", created_by=second)
+        LabMembership.objects.create(user=target, lab=lab, role="LEADER")
+        LabMembership.objects.create(user=second, lab=lab, role="LEADER")
+        category = EquipmentCategory.objects.create(
+            lab=lab, name="Cat A", requires_qualification=True, approval_mode="AUTO",
+            training_requirement="Old", policy_version=2, training_version=3,
+        )
+        other_category = EquipmentCategory.objects.create(lab=lab, name="Cat B", policy_version=1)
+        equipment = Equipment.objects.create(
+            lab=lab, category=category, asset_code="B02-KINDS-1", name="Eq", model="M1",
+        )
+        ctx = OperationContext(target.pk, ActorRole.LEADER, Scope.LAB, lab.pk,
+                               timezone.now(), "five-kinds", "submit", None)
+        specimens = [
+            (EquipmentPolicyRequest.Kind.CHANGE_APPROVAL_MODE, category.pk, "MANUAL"),
+            (EquipmentPolicyRequest.Kind.CHANGE_QUALIFICATION, category.pk, False),
+            (EquipmentPolicyRequest.Kind.CHANGE_TRAINING, category.pk, "New"),
+            (EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_CATEGORY, equipment.pk, other_category.pk),
+            (EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_MODEL, equipment.pk, "M2"),
+        ]
+        with business_transaction():
+            requests = [
+                equipment_policy.submit_policy_change(
+                    ctx=ctx, kind=kind, target_id=target_id, value=value, reason="safety change",
+                ).request
+                for kind, target_id, value in specimens
+            ]
+        self.assertEqual(
+            sorted(row.request_type for row in requests),
+            sorted(kind for kind, _, _ in specimens),
+        )
+        self.assertTrue(all(row.status == "PENDING" for row in requests))
+        disable_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=target.pk)
+        for row in requests:
+            row.refresh_from_db()
+            self.assertEqual(row.status, "INVALIDATED")
+            self.assertTrue(AuditLog.objects.filter(
+                action=Action.EQUIPMENT_POLICY_INVALIDATED, target_id=row.pk, actor_id=self.admin.pk,
+                actor_role="PLATFORM_ADMIN", scope="LAB", lab_id=lab.pk, result=Result.SUCCESS,
+                before_data={"status": "PENDING"}, after_data={"status": "INVALIDATED"},
+            ).exists())
+            self.assertTrue(Notification.objects.filter(
+                event_type="EQUIPMENT_POLICY_INVALIDATED", recipient_id=target.pk, target_id=row.pk,
+                lab_id=lab.pk, event_key=f"equipment_policy_request:{row.pk}:2:invalidated",
+            ).exists())
+        self.assertEqual(
+            EquipmentPolicyRequest.objects.filter(
+                requested_by=target, status="INVALIDATED",
+            ).count(),
+            len(specimens),
+        )
+        restore_account(request_ctx=self.context(self.admin, self.admin_key), target_user_id=target.pk)
+        self.assertEqual(
+            EquipmentPolicyRequest.objects.filter(
+                requested_by=target, status="INVALIDATED",
+            ).count(),
+            len(specimens),
+        )
+
     def test_policy_hook_rejects_forged_facts_and_returns_exact_ids_once(self):
         lab = Lab.objects.create(name="Hook lab", created_by=self.member)
         row = self.policy_request(lab, self.member)

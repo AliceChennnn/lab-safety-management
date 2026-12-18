@@ -6,9 +6,13 @@ from common.page_responses import ObjectAccessDenied, business_read_page, protec
 from org.permissions import require_lab_leader, require_lab_member
 from org.selectors import get_lab_overview
 from workflows import equipment as workflow
+from workflows import equipment_policy as policy_workflow
 
 from . import selectors
-from .forms import CategoryCreateForm, CategoryEditForm, EquipmentCreateForm, EquipmentEditForm, RejectionForm, StrictForm
+from .forms import (
+    ArchiveEquipmentForm, CategoryCreateForm, CategoryEditForm, EquipmentCreateForm,
+    EquipmentEditForm, PolicyChangeForm, RejectionForm, StrictForm,
+)
 from .models import EquipmentPolicyRequest
 
 
@@ -142,11 +146,72 @@ _review_post = protected_page(methods=("POST",), post_scope=_leader_scope,
                               result_label="查询申请状态")
 
 
+def _policy_value(kind, raw):
+    if kind == "CHANGE_CATEGORY_QUALIFICATION":
+        if raw not in ("true", "false"):
+            raise InvalidInput()
+        return raw == "true"
+    if kind == "CHANGE_EQUIPMENT_CATEGORY":
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            raise InvalidInput() from None
+        if value < 1:
+            raise InvalidInput()
+        return value
+    if kind == "CHANGE_CATEGORY_APPROVAL_MODE" and raw not in ("AUTO", "MANUAL"):
+        raise InvalidInput()
+    return raw
+
+
+def _policy_redirect(result, lab_id):
+    if result.request is not None:
+        return redirect("equipment:request_detail", lab_id=lab_id, request_id=result.request.pk)
+    if result.target_type == EquipmentPolicyRequest.Target.CATEGORY:
+        return redirect("equipment:category_detail", lab_id=lab_id, category_id=result.target_id)
+    return redirect("equipment:equipment_detail", lab_id=lab_id, equipment_id=result.target_id)
+
+
+@protected_page("equipment/policy_form.html", methods=("GET", "HEAD", "POST"), post_scope=_leader_scope,
+                result_list="equipment:request_list", result_params=("lab_id",), result_label="查询策略申请")
+def policy_create(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
+    if request.method != "POST":
+        return {**_leader_scope(user_id=user_id, lab_id=lab_id), "form": PolicyChangeForm(), "title": "提交安全策略变更"}
+    form = PolicyChangeForm(request.POST)
+    if not form.is_valid():
+        return _form_result(request, scope, form, "提交安全策略变更")
+    data = form.cleaned_data
+    try:
+        value = _policy_value(data["kind"], data["value"])
+    except InvalidInput:
+        form.add_error("value", "目标值格式不符合该策略类型。")
+        return _form_result(request, scope, form, "提交安全策略变更")
+    result = policy_workflow.submit_policy_change(
+        request_ctx=request_ctx, lab_id=lab_id, kind=data["kind"],
+        target_id=data["target_id"], value=value, reason=data["reason"],
+    )
+    return _policy_redirect(result, lab_id)
+
+
+@protected_page(methods=("POST",), post_scope=_leader_scope,
+                result_list="equipment:equipment_detail", result_params=("lab_id", "equipment_id"),
+                result_label="查询设备")
+def equipment_archive(request, *, request_ctx, lab_id, equipment_id, scope):
+    if not ArchiveEquipmentForm(request.POST).is_valid():
+        raise InvalidInput()
+    policy_workflow.archive_equipment(request_ctx=request_ctx, lab_id=lab_id, equipment_id=equipment_id)
+    return redirect("equipment:equipment_detail", lab_id=lab_id, equipment_id=equipment_id)
+
+
 @_review_post
 def request_approve(request, *, request_ctx, lab_id, request_id, scope):
     if not StrictForm(request.POST).is_valid():
         raise InvalidInput()
-    workflow.approve_creation_request(request_ctx=request_ctx, lab_id=lab_id, request_id=request_id)
+    kind = scope["item"]["request_type"]
+    if kind in (EquipmentPolicyRequest.Kind.CREATE_CATEGORY, EquipmentPolicyRequest.Kind.ADD_EQUIPMENT):
+        workflow.approve_creation_request(request_ctx=request_ctx, lab_id=lab_id, request_id=request_id)
+    else:
+        policy_workflow.approve_policy_change(request_ctx=request_ctx, lab_id=lab_id, request_id=request_id)
     return redirect("equipment:request_detail", lab_id=lab_id, request_id=request_id)
 
 
@@ -157,5 +222,9 @@ def request_reject(request, *, request_ctx, lab_id, request_id, scope):
         if scope["item"]["status"] != EquipmentPolicyRequest.Status.PENDING:
             raise StateConflict("申请状态已变更，请查询当前结果。")
         return render(request, "equipment/request_detail.html", {**scope, "form": form, "actor_id": request_ctx.actor_id}, status=400)
-    workflow.reject_creation_request(request_ctx=request_ctx, lab_id=lab_id, request_id=request_id, **form.cleaned_data)
+    kind = scope["item"]["request_type"]
+    if kind in (EquipmentPolicyRequest.Kind.CREATE_CATEGORY, EquipmentPolicyRequest.Kind.ADD_EQUIPMENT):
+        workflow.reject_creation_request(request_ctx=request_ctx, lab_id=lab_id, request_id=request_id, **form.cleaned_data)
+    else:
+        policy_workflow.reject_policy_change(request_ctx=request_ctx, lab_id=lab_id, request_id=request_id, **form.cleaned_data)
     return redirect("equipment:request_detail", lab_id=lab_id, request_id=request_id)

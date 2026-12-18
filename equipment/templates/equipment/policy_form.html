@@ -1,0 +1,8 @@
+{% extends "workspace.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}<h1>{{ title }}</h1>
+<p>安全策略变更须由负责人提交；多负责人实验室由其他有效负责人审批，唯一负责人可直接生效并记录审计。</p>
+<form method="post" class="card">{% csrf_token %}{% include "components/form_fields.html" %}
+<div class="form-actions"><button class="button" type="submit">提交策略变更</button>
+<a class="button button--secondary" href="{% url 'equipment:request_list' lab.id %}">返回策略申请列表</a></div></form>
+{% endblock %}

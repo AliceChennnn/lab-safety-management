@@ -117,7 +117,8 @@ def get_policy_request_in_lab(*, lab_id, request_id):
     row = EquipmentPolicyRequest.objects.filter(pk=request_id, lab_id=lab_id).values(
         "id", "request_type", "status", "created_at", "requested_by_id", "requested_by__username",
         "reason", "target_type", "target_id", "proposed_changes", "expected_category_version",
-        "reviewed_at", "review_reason",
+        "expected_policy_version", "expected_training_version", "expected_target_category_version",
+        "reviewed_at", "review_reason", "reviewed_by__username",
     ).first()
     if row is None:
         raise ResourceNotFound()

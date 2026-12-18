@@ -25,6 +25,9 @@ class EquipmentCategory(models.Model):
     )
     policy_version = models.PositiveBigIntegerField(default=1)
     training_version = models.PositiveBigIntegerField(default=1)
+    last_policy_change_reason = models.TextField(
+        max_length=500, blank=True, default="", validators=[MaxLengthValidator(500)],
+    )
 
     class Meta:
         constraints = [
@@ -54,6 +57,9 @@ class Equipment(models.Model):
     )
     booking_open = models.BooleanField(default=True)
     policy_version = models.PositiveBigIntegerField(default=1)
+    last_policy_change_reason = models.TextField(
+        max_length=500, blank=True, default="", validators=[MaxLengthValidator(500)],
+    )
 
     class Meta:
         constraints = [
@@ -87,6 +93,11 @@ class EquipmentPolicyRequest(models.Model):
     class Kind(models.TextChoices):
         CREATE_CATEGORY = "CREATE_NO_QUALIFICATION_CATEGORY", "Create exempt category"
         ADD_EQUIPMENT = "ADD_EQUIPMENT_TO_EXEMPT_CATEGORY", "Add equipment to exempt category"
+        CHANGE_APPROVAL_MODE = "CHANGE_CATEGORY_APPROVAL_MODE", "Change category approval mode"
+        CHANGE_QUALIFICATION = "CHANGE_CATEGORY_QUALIFICATION", "Change category qualification requirement"
+        CHANGE_TRAINING = "CHANGE_CATEGORY_TRAINING", "Change category training requirement"
+        CHANGE_EQUIPMENT_CATEGORY = "CHANGE_EQUIPMENT_CATEGORY", "Change equipment category"
+        CHANGE_EQUIPMENT_MODEL = "CHANGE_EQUIPMENT_MODEL", "Change equipment model"
 
     class Target(models.TextChoices):
         CATEGORY = "CATEGORY", "Category"
@@ -108,6 +119,7 @@ class EquipmentPolicyRequest(models.Model):
     expected_policy_version = models.PositiveBigIntegerField(null=True, blank=True)
     expected_category_version = models.PositiveBigIntegerField(null=True, blank=True)
     expected_target_category_version = models.PositiveBigIntegerField(null=True, blank=True)
+    expected_training_version = models.PositiveBigIntegerField(null=True, blank=True)
     proposed_changes = models.JSONField()
     reason = models.TextField(max_length=500, validators=[MaxLengthValidator(500)])
     status = models.CharField(max_length=16, choices=Status, default=Status.PENDING, db_collation=_EXACT_COLLATION)
@@ -122,26 +134,42 @@ class EquipmentPolicyRequest(models.Model):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                name="equip_creation_type_version",
-                condition=models.Q(expected_policy_version__isnull=True, expected_target_category_version__isnull=True)
-                & (
-                    models.Q(request_type="CREATE_NO_QUALIFICATION_CATEGORY", target_type="CATEGORY",
-                             expected_category_version__isnull=True)
-                    | models.Q(request_type="ADD_EQUIPMENT_TO_EXEMPT_CATEGORY", target_type="EQUIPMENT",
-                               expected_category_version__isnull=False)
+                name="equip_policy_type_version",
+                condition=(
+                    models.Q(
+                        expected_policy_version__isnull=True,
+                        expected_target_category_version__isnull=True,
+                        expected_training_version__isnull=True,
+                    )
+                    & (
+                        models.Q(request_type="CREATE_NO_QUALIFICATION_CATEGORY", target_type="CATEGORY",
+                                 expected_category_version__isnull=True)
+                        | models.Q(request_type="ADD_EQUIPMENT_TO_EXEMPT_CATEGORY", target_type="EQUIPMENT",
+                                   expected_category_version__isnull=False)
+                    )
+                ) | (
+                    models.Q(
+                        request_type__in=(
+                            "CHANGE_CATEGORY_APPROVAL_MODE", "CHANGE_CATEGORY_QUALIFICATION",
+                            "CHANGE_CATEGORY_TRAINING", "CHANGE_EQUIPMENT_CATEGORY",
+                            "CHANGE_EQUIPMENT_MODEL",
+                        ),
+                        target_id__isnull=False, expected_policy_version__isnull=False,
+                        expected_category_version__isnull=True,
+                    )
                 ),
             ),
             models.CheckConstraint(
-                name="equip_creation_review_state",
+                name="equip_policy_review_state",
                 condition=(
-                    models.Q(status__in=["PENDING", "INVALIDATED"], target_id__isnull=True,
-                             reviewed_by__isnull=True, reviewed_at__isnull=True, review_reason="")
+                    models.Q(status__in=["PENDING", "INVALIDATED"], reviewed_by__isnull=True,
+                             reviewed_at__isnull=True, review_reason="")
                     | (
                         models.Q(reviewed_by__isnull=False, reviewed_at__isnull=False)
                         & ~models.Q(reviewed_by=models.F("requested_by"))
                         & (
-                            models.Q(status="APPROVED", target_id__isnull=False)
-                            | (models.Q(status="REJECTED", target_id__isnull=True) & ~models.Q(review_reason=""))
+                            models.Q(status="APPROVED", target_id__isnull=False, review_reason="")
+                            | (models.Q(status="REJECTED", review_reason__gt=""))
                         )
                     )
                 ),
