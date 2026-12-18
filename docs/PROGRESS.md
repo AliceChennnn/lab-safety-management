@@ -1690,6 +1690,12 @@ P3 文档整改与本地环境准备：按 PR #43 评审拆分 EQUIP/QUAL NOTICE
 - 修改：`audit/selectors.py`、`audit/views.py`、`audit/templates/audit/list.html`、`common/page_responses.py`、`audit/test_query_pages_mysql.py`，同步 `docs/interfaces.md`、`docs/PLAN.md` 与本文件。
 - 一次性独立 MySQL 8.0.46/InnoDB 仅运行 `audit.test_query_pages_mysql`：**9/9 通过，26.495 秒，0 失败/错误/跳过**；含真实第二数据库连接的延迟提交事务、同时间戳 25 条分页、游标篡改/跨范围拒绝、拒绝审计单次落库、非法数字 400 与字段投影。Django check、`git diff --check` 通过；未重复历史 64 项审计全量、公告业务、QUAL 全量、M2 全量或 P09。
 
+### 2026-12-18 M3.B04 最终归档（MERGED）
+
+- PR [#44](https://github.com/AliceChennnn/lab-safety-management/pull/44) 已合入 main，合并提交为 `95433cc`；平台管理员全局查询、当地负责人本实验室查询、普通成员拒绝、字段最小投影、`AUDIT_QUERIED` 不递归访问留痕、签名游标分页及跨实验室 404 拒绝审计均已完成。
+- 保留最终评审 P2-01/P2-02/P3-01 整改与定向 MySQL 证据：`audit.test_query_pages_mysql` **9/9 通过，26.495 秒，0 失败/错误/跳过**；接口与安全边界见 `docs/interfaces.md`「审计查询与访问留痕（M3.B04）」。
+- 边界保持不变：本应用不提供日志修改/删除/导出；90 天保留与归档清理留待 M4，本轮未实现；完整人工浏览器走查/截图按既定口径延至最终演示，不以自动化或轻量浏览替代。
+
 ### 2026-12-16 M3.A03 QUAL 被动变化通知（A）
 
 - 分支 `feature/qualification-lifecycle-notice`，基于 `73ec421`。UC-12/21、BR-QUAL-14、BR-NOTICE-11/21/22/24、SEC-REQ-15/21/24。通知子能力 REVIEWED，四类绑定见 interfaces §6。未改账号通知、迁移或触发流程。
