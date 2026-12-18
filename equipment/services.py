@@ -1,4 +1,5 @@
 from common.context import OperationContext
+from accounts.models import User
 from common.enums import ActorRole, Scope
 from common.exceptions import AccessDenied, InvalidInput, ResourceNotFound, StateConflict
 from common.transactions import business_savepoint
@@ -388,6 +389,31 @@ def invalidate_creation_requests(*, lab_id: int, requester_user_id: int) -> int:
                 lab_id=lab_id, requested_by_id=requester_user_id, status=EquipmentPolicyRequest.Status.PENDING,
             ).update(status=EquipmentPolicyRequest.Status.INVALIDATED)
         return 0
+
+
+def invalidate_disabled_user_creation_requests(*, ctx: OperationContext, user_id: int) -> list[int]:
+    """Invalidate a disabled BUSINESS user's pending safety-policy requests in the caller's transaction.
+
+    Covers every pending EquipmentPolicyRequest kind, including policy-change requests
+    added later, so a disabled account cannot retain any pending policy authority.
+    The caller holds the global lock and the actor/target User locks and has
+    revalidated its session. The account must already be disabled in this transaction.
+    """
+    with business_savepoint():
+        if not isinstance(ctx, OperationContext) or type(user_id) is not int or not 0 < user_id < 2**63:
+            raise InvalidInput()
+        if (ctx.scope is not Scope.PLATFORM or ctx.lab_id is not None
+                or ctx.actor_role is not ActorRole.PLATFORM_ADMIN
+                or not User.objects.filter(pk=ctx.actor_id, account_type=User.AccountType.ADMIN, is_active=True).exists()
+                or not User.objects.filter(pk=user_id, account_type=User.AccountType.BUSINESS, is_active=False).exists()):
+            raise AccessDenied()
+        requests = list(EquipmentPolicyRequest.objects.select_for_update().filter(
+            requested_by_id=user_id, status=EquipmentPolicyRequest.Status.PENDING,
+        ).order_by("lab_id", "pk"))
+        ids = [row.pk for row in requests]
+        if ids:
+            EquipmentPolicyRequest.objects.filter(pk__in=ids).update(status=EquipmentPolicyRequest.Status.INVALIDATED)
+        return ids
 
 
 def _invalidate(request):
