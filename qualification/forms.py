@@ -47,6 +47,7 @@ class QualificationRejectForm(StrictForm):
 
 
 class QualificationRegrantForm(StrictForm):
+    expected_state = forms.CharField(widget=forms.HiddenInput)
     trainer = RequiredText(label="培训人员／确认人", max_length=100, strip=False)
     training_date = forms.DateField(
         label="培训完成日期", input_formats=_DATE_FORMATS,

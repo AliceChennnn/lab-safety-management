@@ -285,7 +285,8 @@ def revoke_qualification(*, request_ctx, lab_id, qualification_id):
 
 
 def regrant_qualification(*, request_ctx, lab_id, beneficiary_membership_id, category_id,
-                          trainer, training_date, training_evidence, expires_at=None):
+                          trainer, training_date, training_evidence, expected_current_id,
+                          expected_training_version, expires_at=None):
     """Formally re-grant preserving history and re-evaluating reservations/usage."""
     if not isinstance(request_ctx, RequestContext):
         raise InvalidInput()
@@ -328,6 +329,11 @@ def regrant_qualification(*, request_ctx, lab_id, beneficiary_membership_id, cat
             )
             try:
                 with business_savepoint():
+                    current_id = Qualification.objects.select_for_update(of=("self",)).filter(
+                        membership_id=membership_id, category_id=category_id, status="ACTIVE", active_marker=1,
+                    ).values_list("pk", flat=True).first()
+                    if current_id != expected_current_id or category.training_version != expected_training_version:
+                        raise StateConflict("资格或培训版本已变化，请刷新后确认。")
                     refresh_locked_session(request_ctx, now=now)
                     result = services.regrant_qualification(
                         ctx=ctx, beneficiary_membership_id=membership_id, category_id=category_id,
@@ -339,33 +345,32 @@ def regrant_qualification(*, request_ctx, lab_id, beneficiary_membership_id, cat
                         raise StateConflict("重授未产生新的有效资格。")
                     _notify(ctx, audit.Action.QUALIFICATION_GRANTED, "QUALIFICATION", row.pk, owner_id,
                             f"qualification:{row.pk}:1:granted", None, {"status": "ACTIVE"})
-                    if row.expires_at is not None:
-                        rows = _all_pages(lambda **kw: list_unstarted_reservation_details(
-                            lab_id=lab_id, membership_id=membership_id, category_id=category_id, **kw))
-                        expired_rows = [item for item in rows if item["end_at"] > row.expires_at]
-                        ids = []
-                        for item in expired_rows:
-                            try:
-                                require_qualification_for_interval(
-                                    membership_id=membership_id, equipment_id=item["equipment_id"],
-                                    start_at=item["start_at"], end_at=item["end_at"], now=ctx.now,
-                                )
-                            except (ResourceNotFound, StateConflict):
-                                ids.append(item["id"])
-                        for offset in range(0, len(ids), 100):
-                            chunk = ids[offset:offset + 100]
-                            cancelled = cancel_unstarted_reservations(
-                                reservation_ids=chunk, reason_code="QUALIFICATION_LOST", ctx=ctx,
+                    rows = _all_pages(lambda **kw: list_unstarted_reservation_details(
+                        lab_id=lab_id, membership_id=membership_id, category_id=category_id, **kw))
+                    expired_rows = rows
+                    ids = []
+                    for item in expired_rows:
+                        try:
+                            require_qualification_for_interval(
+                                membership_id=membership_id, equipment_id=item["equipment_id"],
+                                start_at=item["start_at"], end_at=item["end_at"], now=ctx.now,
                             )
-                            if cancelled != chunk:
-                                raise ServiceUnavailable()
-                        for item in expired_rows:
-                            if item["id"] in ids:
-                                _notify(ctx, audit.Action.RESERVATION_CANCELLED, "RESERVATION", item["id"],
-                                        owner_id, f"reservation:{item['id']}:1:cancelled",
-                                        {"status": item["status"]}, {"status": "CANCELLED"},
-                                        reason_code="QUALIFICATION_LOST")
-                        _mark_usage(ctx, membership_id, category_id, owner_id)
+                        except (ResourceNotFound, StateConflict):
+                            ids.append(item["id"])
+                    for offset in range(0, len(ids), 100):
+                        chunk = ids[offset:offset + 100]
+                        cancelled = cancel_unstarted_reservations(
+                            reservation_ids=chunk, reason_code="QUALIFICATION_LOST", ctx=ctx,
+                        )
+                        if cancelled != chunk:
+                            raise ServiceUnavailable()
+                    for item in expired_rows:
+                        if item["id"] in ids:
+                            _notify(ctx, audit.Action.RESERVATION_CANCELLED, "RESERVATION", item["id"],
+                                    owner_id, f"reservation:{item['id']}:1:cancelled",
+                                    {"status": item["status"]}, {"status": "CANCELLED"},
+                                    reason_code="QUALIFICATION_LOST")
+                    _mark_usage(ctx, membership_id, category_id, owner_id)
                     refresh_locked_session(request_ctx, now=now)
                     return result
             except ExpectedBusinessError as error:

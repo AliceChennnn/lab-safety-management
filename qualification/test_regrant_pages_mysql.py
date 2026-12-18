@@ -10,6 +10,8 @@ from accounts.models import User
 from equipment.models import EquipmentCategory
 from org.models import Lab, LabMembership
 from notice.services import NotificationContractError
+from notice.models import Notification
+from audit.models import AuditLog
 from qualification.models import Qualification
 from tests.mysql import BusinessMySQLTestCase
 
@@ -55,13 +57,52 @@ class QualificationRegrantPagesMySQLTests(BusinessMySQLTestCase):
         return client.post(url, data)
 
     def form_data(self, **overrides):
+        url = self.root + f"{self.qualification.pk}/regrant/"
+        response = self.leader_client.get(url)
+        token = response.context["form"]["expected_state"].value()
         return {
             "trainer": "新培训人",
             "training_date": timezone.localdate(self.now).isoformat(),
             "training_evidence": "新培训证据",
             "expires_at": "",
+            "expected_state": token,
             **overrides,
         }
+
+    def test_stale_form_does_not_replace_new_qualification(self):
+        url = self.root + f"{self.qualification.pk}/regrant/"
+        old = self.form_data()
+        self.assertEqual(self.post(self.leader_client, url, **old).status_code, 302)
+        current = Qualification.objects.get(membership=self.member_membership, category=self.category, status="ACTIVE")
+        audit_count = AuditLog.objects.filter(action="QUALIFICATION_GRANTED", result="SUCCESS").count()
+        notice_count = Notification.objects.count()
+        self.assertEqual(self.post(self.leader_client, url, **old).status_code, 409)
+        current.refresh_from_db()
+        self.assertEqual(current.status, "ACTIVE")
+        self.assertEqual(Qualification.objects.filter(membership=self.member_membership, category=self.category).count(), 2)
+        self.assertEqual(AuditLog.objects.filter(action="QUALIFICATION_GRANTED", result="SUCCESS").count(), audit_count)
+        self.assertEqual(Notification.objects.count(), notice_count)
+
+    def test_historical_record_can_regrant_and_empty_snapshot_detects_new_grant(self):
+        url = self.root + f"{self.qualification.pk}/regrant/"
+        self.qualification.status, self.qualification.active_marker = "REVOKED", None
+        self.qualification.save(update_fields=["status", "active_marker"])
+        empty_snapshot = self.form_data()
+        self.assertEqual(self.post(self.leader_client, url, **empty_snapshot).status_code, 302)
+        current = Qualification.objects.get(membership=self.member_membership, category=self.category, status="ACTIVE")
+        self.assertEqual(self.post(self.leader_client, url, **empty_snapshot).status_code, 409)
+        current.refresh_from_db()
+        self.assertEqual(current.status, "ACTIVE")
+        fresh = self.form_data()
+        self.assertEqual(self.post(self.leader_client, url, **fresh).status_code, 302)
+
+    def test_stale_training_version_is_rejected(self):
+        url = self.root + f"{self.qualification.pk}/regrant/"
+        old = self.form_data()
+        EquipmentCategory.objects.filter(pk=self.category.pk).update(training_version=3)
+        self.assertEqual(self.post(self.leader_client, url, **old).status_code, 409)
+        self.qualification.refresh_from_db()
+        self.assertEqual(self.qualification.status, "ACTIVE")
 
     def test_leader_list_detail_and_regrant_page_preserve_history(self):
         listing = self.leader_client.get(self.root)
@@ -106,9 +147,10 @@ class QualificationRegrantPagesMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(missing_csrf.status_code, 403)
         self.assertEqual(self.leader_client.post(revoke_url, {}).status_code, 403)
         self.assertEqual(Qualification.objects.count(), 1)
+        old_form = self.form_data()
         LabMembership.objects.filter(user=self.leader, lab=self.lab).update(role="MEMBER")
         self.assertEqual(self.leader_client.get(regrant_url).status_code, 403)
-        self.assertEqual(self.post(self.leader_client, regrant_url, **self.form_data()).status_code, 403)
+        self.assertEqual(self.post(self.leader_client, regrant_url, **old_form).status_code, 403)
         self.assertEqual(self.post(self.leader_client, revoke_url).status_code, 403)
         self.assertEqual(Qualification.objects.count(), 1)
 

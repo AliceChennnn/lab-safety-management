@@ -375,6 +375,8 @@ PR #51 范围锁整改：实际当地负责人校验后先无锁预检资格及�
 
 ### QUAL 自然到期公共接口（M3.B03，B，待评审）
 
+- #69 重授整改：所有受影响未执行预约在独立自然到期处理后按完整原预约区间重验，不按新截止时间预筛；不再覆盖者以 QUALIFICATION_LOST 取消并按实际 ID 写审计通知。重授表单携带签名的原成员关系、类别、打开时当前有效资格 ID（允许为空）和培训版本；workflow 在必要锁内重新比较，变化时返回 STATE_CONFLICT、提示刷新，不替换新资格。历史详情 ID 不是当前资格 ID，允许从历史详情重新发起合法重授。
+
 本批基于 `main` `be04823` 的 `feature/qualification-expiry`，仅交付 C03 统一调度可消费的候选查询与批量物化公共能力；不实现 C03 定时任务、不写审计或通知、不联动 RES/USAGE。自然到期事实仍须由协调层放在可拒绝业务保存点之前处理。
 
 - `qualification.selectors.list_due_qualification_ids(*, now, lab_id=None, after_id=0, limit=100) -> list[int]`：只读查询，不物化。`now` 须为带时区 datetime；`lab_id` 可选且须为正整数；`after_id` 为 `0 <= id < 2**63`；`limit` 须为正整数。仅返回 `status=ACTIVE`、`expires_at` 非空且 `expires_at <= now`、`pk > after_id` 的资格，按主键升序最多 `limit` 条。不按实验室归档状态、成员关系状态或账号启用状态过滤，确保归档实验室、历史成员关系及禁用账号下已发生的真实到期不被遗漏。永久资格（`expires_at IS NULL`）、未到期资格和其他终态记录不返回。非法参数抛 `InvalidInput`。

@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from django.contrib.sessions.models import Session
 from django.db import connection, transaction
+from django.db.models import Q
 from django.db.transaction import TransactionManagementError
 from django.db.utils import OperationalError
 from django.utils import timezone
@@ -23,10 +24,47 @@ from reservation.models import Reservation, ReservationSlot
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
 from workflows import qualification_regrant as workflow
-from workflows.qualification_regrant import regrant_qualification, revoke_qualification
+from workflows.qualification_regrant import regrant_qualification as _regrant_qualification, revoke_qualification
+
+
+def regrant_qualification(**kwargs):
+    now = timezone.now()
+    current = Qualification.objects.filter(
+        membership_id=kwargs["beneficiary_membership_id"], category_id=kwargs["category_id"],
+        status="ACTIVE", active_marker=1, valid_from__lte=now,
+    ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now)).values_list("pk", flat=True).first()
+    version = EquipmentCategory.objects.filter(pk=kwargs["category_id"]).values_list("training_version", flat=True).first()
+    return _regrant_qualification(expected_current_id=current, expected_training_version=version, **kwargs)
 
 
 class QualificationRegrantWorkflowTests(BusinessMySQLTestCase):
+    def test_regrant_inside_start_window_cancels_uncovered_booking(self):
+        for expires in (None, self.now + timedelta(days=90)):
+            with self.subTest(expires=expires):
+                self.grant(expires_at=self.now + timedelta(days=30))
+                start = self.now - timedelta(minutes=5)
+                booking = Reservation.objects.create(
+                    membership=self.member, equipment=self.equipment, start_at=start,
+                    end_at=start + timedelta(hours=1), effective_end_at=start + timedelta(hours=1),
+                    status="APPROVED", approval_method="AUTO", lab_name_snapshot=self.lab.name,
+                    equipment_name_snapshot="E",
+                )
+                for offset in (0, 30):
+                    ReservationSlot.objects.create(reservation=booking, equipment=self.equipment,
+                                                   slot_start=start + timedelta(minutes=offset))
+                regrant_qualification(request_ctx=self.request_ctx, lab_id=self.lab.pk,
+                                      beneficiary_membership_id=self.member.pk, category_id=self.category.pk,
+                                      expires_at=expires, **self.training)
+                booking.refresh_from_db()
+                self.assertEqual((booking.status, booking.cancel_reason), ("CANCELLED", "QUALIFICATION_LOST"))
+                self.assertFalse(ReservationSlot.objects.filter(reservation=booking).exists())
+                self.assertTrue(AuditLog.objects.filter(action="RESERVATION_CANCELLED", target_id=booking.pk,
+                                                        reason_code="QUALIFICATION_LOST").exists())
+                self.assertTrue(Notification.objects.filter(recipient=self.member_user,
+                                                            event_key=f"reservation:{booking.pk}:1:cancelled").exists())
+                Qualification.objects.filter(membership=self.member, category=self.category, status="ACTIVE").update(
+                    status="SUPERSEDED", active_marker=None,
+                )
     def setUp(self):
         super().setUp()
         self.now = timezone.now()
