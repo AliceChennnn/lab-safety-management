@@ -56,6 +56,7 @@ class PolicyPagesMySQLTests(BusinessMySQLTestCase):
         detail = self.reviewer_client.get(response.url)
         self.assertContains(detail, "设备安全策略申请")
         self.assertContains(detail, "CHANGE_CATEGORY_APPROVAL_MODE")
+        self.assertContains(detail, "原策略版本：1")
         self.assertNotContains(self.leader_client.get(response.url), ">批准<")
         approved = self.post(self.reviewer_client, response.url + "approve/")
         self.assertEqual(approved.status_code, 302)
@@ -63,6 +64,10 @@ class PolicyPagesMySQLTests(BusinessMySQLTestCase):
         request.refresh_from_db()
         self.assertEqual((self.category.approval_mode, self.category.policy_version,
                           request.status, request.reviewed_by_id), ("MANUAL", 2, "APPROVED", self.reviewer.pk))
+        approved_detail = self.leader_client.get(response.url)
+        self.assertContains(approved_detail, "原策略版本：1")
+        self.assertContains(approved_detail, "审批人：policy-page-reviewer")
+        self.assertEqual(self.member_client.get(response.url).status_code, 403)
         listed = self.reviewer_client.get(self.root + "requests/")
         self.assertContains(listed, f"申请 #{request.pk}")
         self.assertContains(listed, "APPROVED")
