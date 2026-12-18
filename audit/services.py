@@ -39,6 +39,8 @@ class Action(StrEnum):
     LOGOUT = "AUTH_LOGOUT"
     CHANGE_PASSWORD = "AUTH_CHANGE_PASSWORD"
     PROTECTED_ACCESS = "AUTH_PROTECTED_ACCESS"
+    ACCOUNT_DISABLED = "ACCOUNT_DISABLED"
+    ACCOUNT_RESTORED = "ACCOUNT_RESTORED"
     AUDIT_QUERIED = "AUDIT_QUERIED"
     LAB_CREATION_SUBMITTED = "LAB_CREATION_SUBMITTED"
     LAB_CREATION_APPROVED = "LAB_CREATION_APPROVED"
@@ -166,6 +168,10 @@ _REASONS = {
     (Action.PROTECTED_ACCESS, Result.DENIED): {"AUTH_REQUIRED", "PERMISSION_DENIED"},
 }
 _QUERY_ACTIONS = {Action.AUDIT_QUERIED}
+_ACCOUNT_TRANSITIONS = {
+    Action.ACCOUNT_DISABLED: ("ACTIVE", "DISABLED"),
+    Action.ACCOUNT_RESTORED: ("DISABLED", "ACTIVE"),
+}
 
 
 def _valid_id(value) -> bool:
@@ -203,6 +209,7 @@ def _validate_org_payload(rule, before_data, after_data):
 def _validate_auth_fields(ctx, action, result, reason_code, target_id):
     if ctx.scope is not Scope.PLATFORM:
         raise ValueError("This action requires platform scope.")
+    account_transition = _ACCOUNT_TRANSITIONS.get(action)
     if result == Result.SUCCESS:
         if not isinstance(ctx, OperationContext) or reason_code or action is Action.PROTECTED_ACCESS:
             raise ValueError("Invalid context or reason for successful audit event.")
@@ -211,15 +218,29 @@ def _validate_auth_fields(ctx, action, result, reason_code, target_id):
             roles = (ActorRole.BUSINESS_USER,)
         elif action is Action.CREATE_ADMIN:
             roles = (ActorRole.SYSTEM,)
+        elif account_transition is not None:
+            roles = (ActorRole.PLATFORM_ADMIN,)
         if ctx.actor_role not in roles:
             raise ValueError("Invalid actor role for successful audit event.")
-        if action is not Action.CREATE_ADMIN and target_id != ctx.actor_id:
+        if (action is not Action.CREATE_ADMIN and account_transition is None
+                and target_id != ctx.actor_id):
             raise ValueError("Target must be the authenticated account.")
     else:
+        if account_transition is not None:
+            allowed = _BUSINESS_DENIAL_REASONS if result == Result.DENIED else _BUSINESS_FAILURE_REASONS
+            if reason_code not in allowed:
+                raise ValueError("Reason is not allowed for this account management event.")
+            return
         if reason_code not in _REASONS.get((action, result), ()) and not (
             result == Result.FAILED and reason_code == "SERVICE_UNAVAILABLE"
         ):
             raise ValueError("Reason is not allowed for this audit action and result.")
+
+
+def _validate_account_payload(action, before_data, after_data):
+    old_status, new_status = _ACCOUNT_TRANSITIONS[action]
+    if before_data != {"status": old_status} or after_data != {"status": new_status}:
+        raise ValueError("Invalid account status transition snapshot.")
 
 
 def _validate_query_fields(ctx, action, result, reason_code):
@@ -463,6 +484,13 @@ def record_event(*, ctx, action, target_type, target_id, result, reason_code=Non
                     ):
                         raise ValueError("Conflicting system announcement audit record.")
                     return existing_rows[0]
+            return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
+    if action in _ACCOUNT_TRANSITIONS:
+        if result != Result.SUCCESS:
+            raise ValueError("Unsuccessful account events must use record_denial.")
+        fields = _fields(ctx, action, result, reason_code, target_type, target_id)
+        _validate_account_payload(action, before_data, after_data)
+        with business_savepoint():
             return AuditLog.objects.create(**fields, before_data=before_data, after_data=after_data)
     org_rule = _ORG_ACTIONS.get(action)
     if org_rule is not None:
