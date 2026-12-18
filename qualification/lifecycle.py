@@ -19,6 +19,12 @@ class MembershipQualificationChanges:
     request_ids: frozenset[int]
 
 
+@dataclass(frozen=True, slots=True)
+class CategoryQualificationChanges:
+    invalidated_ids: frozenset[int]
+    request_ids: frozenset[int]
+
+
 def _materialize_expired_rows(rows: list[Qualification], *, lab_id: int) -> list[int]:
     if any(row.category.lab_id != lab_id for row in rows):
         raise StateConflict("资格类别与成员关系不属于同一实验室。")
@@ -148,3 +154,47 @@ def invalidate_ended_membership_qualifications(*, ctx: OperationContext, members
             row.save(update_fields=("status", "invalidated_reason"))
         return MembershipQualificationChanges(frozenset(expired), frozenset(invalidated),
                                               frozenset(row.pk for row in requests))
+
+
+def invalidate_category_qualifications(*, ctx: OperationContext, category_id: int) -> CategoryQualificationChanges:
+    """Invalidate current grants and pending applications after a category policy change.
+
+    Caller holds the public business transaction, the category lock, Session and
+    target account locks, and has materialized due grants before the user savepoint.
+    Terminal history is never revived or overwritten.
+    """
+    if not isinstance(ctx, OperationContext) or type(category_id) is not int or not 0 < category_id < 2**63:
+        raise InvalidInput()
+    with business_savepoint():
+        if ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.LEADER:
+            raise AccessDenied()
+        require_lab_leader(ctx.actor_id, ctx.lab_id)
+        from equipment.models import EquipmentCategory
+        category = EquipmentCategory.objects.select_for_update().filter(
+            pk=category_id, lab_id=ctx.lab_id,
+        ).first()
+        if category is None:
+            raise StateConflict("设备类别不属于当前实验室。")
+        grants = list(Qualification.objects.select_for_update().filter(
+            category_id=category_id, category__lab_id=ctx.lab_id,
+            status=Qualification.Status.ACTIVE, active_marker=1,
+        ).select_related("category").order_by("pk"))
+        if any(row.expires_at is not None and row.expires_at <= ctx.now for row in grants):
+            raise StateConflict("存在尚未物化的自然到期资格。")
+        requests = list(QualificationRequest.objects.select_for_update().filter(
+            category_id=category_id, category__lab_id=ctx.lab_id,
+            status=QualificationRequest.Status.PENDING,
+        ).order_by("pk"))
+        invalidated = []
+        for row in grants:
+            row.status = Qualification.Status.INVALIDATED
+            row.active_marker = None
+            row.invalidated_at = ctx.now
+            row.invalidated_reason = "POLICY_CHANGED"
+            row.save(update_fields=("status", "active_marker", "invalidated_at", "invalidated_reason"))
+            invalidated.append(row.pk)
+        for row in requests:
+            row.status = QualificationRequest.Status.INVALIDATED
+            row.invalidated_reason = "POLICY_CHANGED"
+            row.save(update_fields=("status", "invalidated_reason"))
+        return CategoryQualificationChanges(frozenset(invalidated), frozenset(row.pk for row in requests))

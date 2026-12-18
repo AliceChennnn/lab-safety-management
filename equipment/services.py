@@ -288,6 +288,24 @@ def archive_scrapped_equipment(*, ctx: OperationContext, equipment_id: int, faul
         return equipment.pk
 
 
+def archive_equipment(*, ctx: OperationContext, equipment_id: int) -> int:
+    """Ordinary equipment archive; never recorded as fault scrapping and never reopens."""
+    with business_savepoint():
+        _leader_context(ctx)
+        equipment = _locked_lab_equipment(ctx, equipment_id)
+        if equipment.status == Equipment.Status.ARCHIVED:
+            raise StateConflict("设备已归档。")
+        if equipment.status in (Equipment.Status.FAULTED, Equipment.Status.SUSPECTED_FAULT):
+            raise StateConflict("故障或疑似故障设备须通过故障流程处理。")
+        _require_no_active_fault(equipment)
+        _require_no_open_fault_reports(equipment)
+        _require_no_active_usage(equipment)
+        equipment.status = Equipment.Status.ARCHIVED
+        equipment.booking_open = False
+        equipment.save(update_fields=("status", "booking_open"))
+        return equipment.pk
+
+
 def _category_fields(data):
     if not isinstance(data, dict) or data.keys() != {
         "name", "requires_qualification", "description", "approval_mode", "training_requirement",

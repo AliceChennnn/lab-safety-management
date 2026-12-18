@@ -59,6 +59,8 @@ class Action(StrEnum):
     EQUIPMENT_POLICY_APPROVED = "EQUIPMENT_POLICY_APPROVED"
     EQUIPMENT_POLICY_REJECTED = "EQUIPMENT_POLICY_REJECTED"
     EQUIPMENT_POLICY_INVALIDATED = "EQUIPMENT_POLICY_INVALIDATED"
+    EQUIPMENT_POLICY_CHANGED = "EQUIPMENT_POLICY_CHANGED"
+    EQUIPMENT_ARCHIVED = "EQUIPMENT_ARCHIVED"
     LAB_LEADER_APPOINTED = "LAB_LEADER_APPOINTED"
     LAB_LEADER_REMOVED = "LAB_LEADER_REMOVED"
     LAB_MEMBER_LEFT = "LAB_MEMBER_LEFT"
@@ -117,6 +119,8 @@ _EQUIP_TARGETS = {
     Action.EQUIPMENT_CREATED: "EQUIPMENT",
     Action.EQUIPMENT_EDITED: "EQUIPMENT",
     Action.EQUIPMENT_BOOKING_CLOSED: "EQUIPMENT",
+    Action.EQUIPMENT_ARCHIVED: "EQUIPMENT",
+    Action.EQUIPMENT_POLICY_CHANGED: "EQUIPMENT_CATEGORY",
     **{action: "EQUIPMENT_POLICY_REQUEST" for action in _POLICY_STATUS},
 }
 
@@ -281,7 +285,7 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
         allowed_target = qualification_target(action)
     elif (action is Action.EQUIPMENT_POLICY_INVALIDATED and result == Result.SUCCESS
           and isinstance(ctx, OperationContext) and ctx.scope is Scope.LAB
-          and ctx.actor_role in (ActorRole.MEMBER, ActorRole.PLATFORM_ADMIN) and reason_code in (None, "")):
+          and ctx.actor_role in (ActorRole.MEMBER, ActorRole.LEADER, ActorRole.PLATFORM_ADMIN) and reason_code in (None, "")):
         allowed_target = "EQUIPMENT_POLICY_REQUEST"
     elif action is Action.LAB_JOIN_INVALIDATED:
         if (result != Result.SUCCESS or not isinstance(ctx, OperationContext)
@@ -354,7 +358,12 @@ def _fields(ctx, action, result, reason_code, target_type, target_id):
         allowed_target = org_rule.target_type
     target_type = target_type or ""
     if target_type or target_id is not None:
-        if action is Action.PROTECTED_ACCESS or target_type != allowed_target or not _valid_id(target_id):
+        if action is Action.PROTECTED_ACCESS or not _valid_id(target_id):
+            raise ValueError("Target is not allowed for this audit action.")
+        if action is Action.EQUIPMENT_POLICY_CHANGED:
+            if target_type not in ("EQUIPMENT_CATEGORY", "EQUIPMENT"):
+                raise ValueError("Target is not allowed for this audit action.")
+        elif target_type != allowed_target:
             raise ValueError("Target is not allowed for this audit action.")
     elif result == Result.SUCCESS and action not in _QUERY_ACTIONS:
         raise ValueError("Success requires a target.")
@@ -548,7 +557,59 @@ def _validate_lab_join_invalidated_payload(before_data, after_data):
         raise ValueError("Invalid lab join invalidation snapshot.")
 
 
+def _validate_policy_change_snapshot(before, after):
+    if type(before) is not dict or type(after) is not dict:
+        raise ValueError("Invalid policy change snapshot.")
+    changed = set(before) - {"policy_version", "training_version"}
+    if len(changed) != 1:
+        raise ValueError("Invalid policy change snapshot.")
+    field = next(iter(changed))
+    if field not in ("approval_mode", "requires_qualification", "training_requirement", "category_id", "model"):
+        raise ValueError("Invalid policy change snapshot.")
+    before_fields = {"policy_version", field}
+    if field == "training_requirement":
+        before_fields.add("training_version")
+    after_fields = before_fields | {"approval_method"}
+    if set(before) != before_fields or set(after) != after_fields:
+        raise ValueError("Invalid policy change snapshot.")
+    if (not _valid_id(before["policy_version"]) or not _valid_id(after["policy_version"])
+            or after["policy_version"] <= before["policy_version"]):
+        raise ValueError("Invalid policy version snapshot.")
+    if field == "training_requirement":
+        if (not _valid_id(before["training_version"]) or not _valid_id(after["training_version"])
+                or after["training_version"] <= before["training_version"]):
+            raise ValueError("Invalid training version snapshot.")
+    if after["approval_method"] not in ("SOLE_LEADER", "MANUAL"):
+        raise ValueError("Invalid policy approval method.")
+    old, new = before[field], after[field]
+    if field == "approval_mode":
+        if old not in ("AUTO", "MANUAL") or new not in ("AUTO", "MANUAL"):
+            raise ValueError("Invalid policy approval mode snapshot.")
+    elif field == "requires_qualification":
+        if type(old) is not bool or type(new) is not bool:
+            raise ValueError("Invalid qualification policy snapshot.")
+    elif field == "category_id":
+        if not _valid_id(old) or not _valid_id(new):
+            raise ValueError("Invalid equipment category snapshot.")
+    elif field == "model":
+        if type(old) is not str or type(new) is not str or len(old) > 100 or len(new) > 100:
+            raise ValueError("Invalid equipment model snapshot.")
+    elif field == "training_requirement":
+        if (type(old) is not str or type(new) is not str or len(old) > 2000 or len(new) > 2000
+                or not new.strip()):
+            raise ValueError("Invalid training requirement snapshot.")
+    if old == new:
+        raise ValueError("Policy change snapshot must record an actual change.")
+
+
 def _validate_equipment_payload(action, before, after):
+    if action is Action.EQUIPMENT_ARCHIVED:
+        if (before != {"status": "AVAILABLE"} or after != {"status": "ARCHIVED", "booking_open": False}):
+            raise ValueError("Invalid ordinary equipment archive snapshot.")
+        return
+    if action is Action.EQUIPMENT_POLICY_CHANGED:
+        _validate_policy_change_snapshot(before, after)
+        return
     if action is Action.EQUIPMENT_BOOKING_CLOSED:
         if (type(before) is not dict or set(before) != {"booking_open"} or before["booking_open"] is not True
                 or type(after) is not dict or set(after) != {"booking_open"} or after["booking_open"] is not False):

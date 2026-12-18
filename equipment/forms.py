@@ -55,3 +55,20 @@ class EquipmentEditForm(StrictForm):
 
 class RejectionForm(StrictForm):
     reason = RequiredText(label="驳回原因", max_length=500, strip=False, widget=forms.Textarea)
+
+
+class PolicyChangeForm(StrictForm):
+    kind = forms.ChoiceField(label="策略变更类型", choices=(
+        ("CHANGE_CATEGORY_APPROVAL_MODE", "预约审批方式变更"),
+        ("CHANGE_CATEGORY_QUALIFICATION", "资格要求启用或取消"),
+        ("CHANGE_CATEGORY_TRAINING", "培训要求变更"),
+        ("CHANGE_EQUIPMENT_CATEGORY", "设备所属类别变更"),
+        ("CHANGE_EQUIPMENT_MODEL", "设备型号变更"),
+    ))
+    target_id = forms.IntegerField(label="目标类别或设备编号", min_value=1)
+    value = RequiredText(label="目标值", max_length=2000, strip=False)
+    reason = RequiredText(label="变更理由", max_length=500, strip=False, widget=forms.Textarea)
+
+
+class ArchiveEquipmentForm(StrictForm):
+    confirm = forms.BooleanField(label="确认永久归档该设备", required=True)

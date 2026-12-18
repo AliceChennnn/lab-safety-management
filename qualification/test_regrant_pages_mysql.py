@@ -114,7 +114,11 @@ class QualificationRegrantPagesMySQLTests(BusinessMySQLTestCase):
         self.assertContains(detail, "永久")
 
         regrant_url = detail_url + "regrant/"
-        self.assertEqual(self.leader_client.get(regrant_url).status_code, 200)
+        regrant_page = self.leader_client.get(regrant_url)
+        self.assertEqual(regrant_page.status_code, 200)
+        self.assertNotContains(regrant_page, "Expected state")
+        self.assertContains(regrant_page, 'type="hidden"')
+        self.assertContains(regrant_page, 'name="expected_state"')
         invalid = self.post(self.leader_client, regrant_url, **self.form_data(trainer="  "))
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(Qualification.objects.count(), 1)
