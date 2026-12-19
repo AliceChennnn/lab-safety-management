@@ -268,6 +268,48 @@ class GovernanceMySQLTests(BusinessMySQLTestCase):
         self.assertTrue(AuditLog.objects.filter(action="RESERVATION_CANCELLED", result="SUCCESS",
                                                 reason_code="MEMBER_EXIT", target_id=booking.pk).exists())
 
+    def test_five_policy_kinds_follow_demotion_reappointment_and_dissolution(self):
+        from workflows.equipment_policy import submit_policy_change
+
+        args = self.governance_args(self.admin_ctx)
+        workflow.appoint_lab_leader(**args)
+        category = EquipmentCategory.objects.create(lab=self.lab, name="Local")
+        other = EquipmentCategory.objects.create(lab=self.lab, name="Other")
+        device = Equipment.objects.create(lab=self.lab, category=category, name="Meter", asset_code="G1")
+        changes = (
+            ("CHANGE_CATEGORY_APPROVAL_MODE", category.pk, "MANUAL"),
+            ("CHANGE_CATEGORY_QUALIFICATION", category.pk, False),
+            ("CHANGE_CATEGORY_TRAINING", category.pk, "New training"),
+            ("CHANGE_EQUIPMENT_CATEGORY", device.pk, other.pk),
+            ("CHANGE_EQUIPMENT_MODEL", device.pk, "M2"),
+        )
+
+        def submit(ctx):
+            return {submit_policy_change(request_ctx=ctx, lab_id=self.lab.pk, kind=kind,
+                                         target_id=target, value=value, reason="governance").request.pk
+                    for kind, target, value in changes}
+
+        def check(ids, owner):
+            self.assertEqual(EquipmentPolicyRequest.objects.filter(pk__in=ids, status="INVALIDATED").count(), 5)
+            event = "EQUIPMENT_POLICY_INVALIDATED"
+            logs = AuditLog.objects.filter(action=event, result="SUCCESS", actor=self.admin, lab=self.lab,
+                                           target_id__in=ids, target_type="EQUIPMENT_POLICY_REQUEST",
+                                           before_data={"status": "PENDING"}, after_data={"status": "INVALIDATED"})
+            notices = Notification.objects.filter(event_type=event, lab=self.lab, target_id__in=ids)
+            self.assertCountEqual(logs.values_list("target_id", flat=True), ids)
+            self.assertCountEqual(notices.values_list("target_id", "recipient_id"), [(pk, owner.pk) for pk in ids])
+
+        mine = submit(self.owner_ctx)
+        theirs = submit(self.leader_ctx)
+        workflow.dismiss_lab_leader(**args)
+        check(mine, self.member)
+        self.assertEqual(EquipmentPolicyRequest.objects.filter(pk__in=theirs, status="PENDING").count(), 5)
+        workflow.appoint_lab_leader(**args)
+        check(mine, self.member)
+        workflow.dissolve_lab(request_ctx=self.admin_ctx, lab_id=self.lab.pk, confirmed=True)
+        check(mine, self.member)
+        check(theirs, self.leader)
+
     def test_workflow_governance_notice_rollback_and_success(self):
         args = self.governance_args(self.admin_ctx)
         delivery = "workflows.governance_events.notice.create_notifications"
