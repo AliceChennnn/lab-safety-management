@@ -26,7 +26,7 @@ from .c_context import lab_operation
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
-class FirstFaultWorkflowMySQLTests(BusinessMySQLTestCase):
+class _FaultFixtures(BusinessMySQLTestCase):
     def setUp(self):
         super().setUp()
         self.actor = User.objects.create_user(username="reporter")
@@ -89,6 +89,8 @@ class FirstFaultWorkflowMySQLTests(BusinessMySQLTestCase):
                 delegated_usage_id=delegated_usage_id,
             )
 
+
+class FirstFaultWorkflowMySQLTests(_FaultFixtures):
     def test_first_report_with_no_effective_leader_keeps_the_safety_writes(self):
         User.objects.filter(pk=self.leader.user_id).update(is_active=False)
         usage = self.make_active_usage(self.member)

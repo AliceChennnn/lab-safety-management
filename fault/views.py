@@ -10,8 +10,10 @@ from org.models import LabMembership
 from org.permissions import require_lab_leader, require_lab_member
 from org.selectors import get_lab_overview
 from workflows import fault as workflow
+from workflows.fault_lifecycle import Decision, handle_fault
 
-from .forms import FaultReportForm
+from .forms import FaultDecisionForm, FaultReportForm
+from .models import FaultReport
 from .selectors import current_fault_detail, get_open_fault, local_fault_reports
 
 
@@ -92,7 +94,58 @@ def lab_history(request, *, user_id, lab_id):
 def detail(request, *, user_id, lab_id, fault_id):
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
     item = current_fault_detail(scope["membership"], fault_id, manage=scope["leader"])
-    return {**scope, "item": item}
+    return _detail_context(scope, item)
+
+
+def _decisions(item):
+    if item.status == FaultReport.Status.REPORTED:
+        return (Decision.CONFIRM, Decision.DISMISS)
+    if item.status == FaultReport.Status.CONFIRMED:
+        return (Decision.REPAIR, Decision.REPAIR_AND_REOPEN, Decision.SCRAP)
+    if (item.status not in (FaultReport.Status.DISMISSED, FaultReport.Status.RESOLVED)
+            or item.equipment.status != Equipment.Status.AVAILABLE
+            or item.equipment.booking_open or hasattr(item, "booking_recovery")):
+        return ()
+    latest = local_fault_reports(item.equipment.lab_id).filter(equipment_id=item.equipment_id).order_by(
+        "-reported_at", "-pk",
+    ).values_list("pk", flat=True).first()
+    return (Decision.REOPEN,) if latest == item.pk else ()
+
+
+def _detail_context(scope, item):
+    data = {**scope, "item": item}
+    if scope["leader"] and (choices := _decisions(item)):
+        data["form"] = FaultDecisionForm(decisions=choices)
+    return data
+
+
+def _leader_scope(*, user_id, lab_id, fault_id):
+    member = require_lab_leader(user_id, lab_id)
+    item = current_fault_detail(member, fault_id, manage=True)
+    return {**_member_scope(user_id=user_id, lab_id=lab_id), "item": item}
+
+
+@protected_page(methods=("POST",), post_scope=_leader_scope, result_list="fault:detail",
+                result_params=("lab_id", "fault_id"), result_label="查询故障处理结果")
+def handle(request, *, request_ctx, lab_id, fault_id, scope):
+    allowed = _decisions(scope["item"])
+    if not allowed or (request.POST.get("decision") in Decision and request.POST["decision"] not in allowed):
+        raise StateConflict("当前故障已处理，请刷新查看最新状态。")
+    form = FaultDecisionForm(request.POST, decisions=allowed)
+    if not form.is_valid():
+        return render(request, "fault/detail.html", {**scope, "form": form}, status=400)
+    decision = form.cleaned_data["decision"]
+    cancelled = handle_fault(request_ctx=request_ctx, lab_id=lab_id, fault_id=fault_id,
+                             decision=decision, note=form.cleaned_data.get("note", ""))
+    messages.success(request, {
+        Decision.CONFIRM: f"已确认故障，取消了 {len(cancelled)} 条未执行预约。",
+        Decision.DISMISS: "已关闭误报，设备仍暂停预约。",
+        Decision.REPAIR: "已记录维修完成，设备仍暂停预约。",
+        Decision.REPAIR_AND_REOPEN: "已记录维修完成并恢复预约。",
+        Decision.REOPEN: "设备已恢复预约。",
+        Decision.SCRAP: "设备已报废归档。",
+    }[decision])
+    return redirect("fault:detail", lab_id=lab_id, fault_id=fault_id)
 
 
 @business_read_page("fault/device_status.html")

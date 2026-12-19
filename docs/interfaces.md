@@ -506,6 +506,13 @@ C02 必须在调用方业务事务内通过 `workflows.announcements.publish_sys
 - `complete_fault_repair(*, ctx, equipment_id, fault_id, closure_note, reopen_booking=False)` 处理仍开放的已确认故障，保存关闭人、关闭时间和维修说明，并调用 #53 将设备改为可用。单独维修返回 `None`，预约保持关闭。需要同时开放时，复用实际开放门禁并返回 `with_repair=True` 的恢复记录。开放失败回滚维修。
 - `reopen_fault_booking(*, ctx, equipment_id, fault_id)` 处理已修复或误报关闭后的独立开放，返回新建的 `with_repair=False` 记录。同一历史已开放且无新变化时返回 `None`。调用方只对本次返回的真实恢复记录发布恢复公告。
 
+#### M3.C02 负责人操作入口
+
+- `POST /labs/<lab_id>/faults/<fault_id>/handle/` 从故障详情进入，传 `decision` 和 1～500 字的 `note`。单独恢复时不传说明。只接受当前当地负责人，设备编号由服务端从本实验室的报告确定。
+- `workflows.fault_lifecycle.handle_fault(*, request_ctx, lab_id, fault_id, decision, note="") -> list[int]` 复用 C 的公共事务，锁定相关用户、Session、实验室、设备、预约、使用、故障及开放标记后重验权限。先处理到期与超时，再在业务保存点中组合受限服务、正式成功审计和通知公告。返回实际取消的预约 ID。结果未知时先查询详情，不自动重试。
+- `confirm` 仅取消尚未执行的有效待审和已批准预约，逐条写 `FAULT_CONFIRMED` 原因和 `RESERVATION_CANCELLED_BY_FAULT` 通知，保留实际占用。`dismiss` 不恢复已终止的使用权，不自动开放，按误报真实接收人集合通知。`scrap` 仅归档符合门禁的已确认故障设备。
+- `repair`、`reopen`、`repair_and_reopen` 分别对应仅维修、仅恢复和同次维修恢复。恢复公告绑定真实恢复记录。确认、分步和合并公告沿用本节稳定键，调用 `workflows.announcements.publish_system_announcement`。负责人操作审计和系统公告审计分别归因。
+
 - 在同一可信事务内可调用 `fault.selectors.get_fault_dismissal_recipient_ids(*, lab_id, fault_id, now) -> tuple[int, ...]`，解析本次误报关闭的接收人。按真实报告人、关联使用人、同一次首报实际新增设备故障异常的使用人、及锁后仍未执行且未过期的同设备预约者去重，按账号主键升序。首次投递从关闭事实和成功审计确认本次操作后调用；历史重放沿用原回执。
 - C 的故障确认和误报只接受开放的 REPORTED；报废只接受经过确认的开放故障及实际安全停止。内部状态变化调用 #53 设备接口，正式 workflow 单独处理实际预约取消、业务成功审计和必要通知。
 
@@ -754,8 +761,8 @@ B 在 `cbe59f0` 注册 `FAULT_CLOSED`。成功审计使用 `PLATFORM_ADMIN / LAB
 
 - `usage.selectors.list_due_usage_ids(*, now, lab_id=None, after_id=0, limit=100)` 只读查询 `reservation.end_at <= now`、仍实际占用且未记录 OVERDUE 的使用。`workflows.usage_overdue.process_due_usages(*, lab_id, usage_ids)` 接收至多 100 个显式 ID，锁后重验使用、预约、实际占用和当地负责人，按实际新产生的异常返回使用记录 ID。
 - 调度与前台使用流程共用超时协调。首次 OVERDUE 的 `occurred_at` 是原预约截止，`detected_at` 是锁后时间。保留更早的终止授权事实。`USAGE_OVERDUE` 的 SYSTEM 审计、本人通知及其他有效当地负责人通知与异常同行提交。保留 `ActiveUsage`、预约时段与使用状态，直到授权的安全停止登记。
-- `python manage.py process_due_events --batch-size 25 --max-batches 10` 使用同一个只读候选时间，独立限制每种业务的页数，分别按实验室调用 LEAVE、RES、USAGE worker。每页至多 100 个对象，最终输出实际变更数。批次提交结果不明或后续处理失败时向调用方传播异常；已独立提交的前批不回退，本次也不自动重试。
-- QUAL 自然到期的查询、物化和本人事件已经具备。C 的内部 `workflows.qualification_expiry.process_due_qualifications(*, lab_id, qualification_ids)` 按真实资格 ID 在 SYSTEM/LAB 事务内复验失效事实、预约完整区间与实际使用，按实际变化组合事务。依赖预约取消与真实使用失权异常的正式审计和通知与资格状态原子提交。统一命令的 QUAL 接入待 #59 的正式白名单和通知绑定联验。
+- `python manage.py process_due_events --batch-size 25 --max-batches 10` 使用同一个只读候选时间，独立限制每种业务的页数，分别按实验室调用 LEAVE、RES、QUAL、USAGE worker。每页至多 100 个对象，最终输出实际变更数。批次提交结果不明或后续处理失败时向调用方传播异常；已独立提交的前批不回退，本次也不自动重试。
+- QUAL 自然到期的查询、物化和本人事件已经具备。C 的内部 `workflows.qualification_expiry.process_due_qualifications(*, lab_id, qualification_ids)` 按真实资格 ID 在 SYSTEM/LAB 事务内复验失效事实、预约完整区间与实际使用，按实际变化组合事务。依赖预约取消与真实使用失权异常的正式审计和通知与资格状态原子提交。每种业务有独立分页预算。资格到期与使用超时同时积压时先处理资格。若下批才发现更早的真实资格截止，仅限新写入的 SYSTEM 资格失效异常将授权终止时间前移至更早事实，保留两种异常记录。不得推迟或恢复授权，不自动释放实际占用。
 
 C 主责的 `workflows/fault.py` 是首次报告事件的唯一协调者。其内部 `report_fault_in_transaction` 与 C 服务 `report_fault` 接受相同的关键字参数，返回相同的 FaultReportResult，要求调用方持有已授权外层事务。普通报告使用自己的外层事务，开始/结束使用入口在原有已授权事务和保存点内复用同一协调逻辑。C 的 `report_fault` 返回 `FaultReportResult(report: FaultReport, created: bool)`，此结果仅供内部使用。created=True 时，协调者调用 B 的 `mark_equipment_suspected_fault`、C 的 `mark_usage_anomaly`（有实际使用时），并调用 A 的 NOTICE 与 B 的 AUDIT 各记录首次报告应有的消息与成功审计。使用异常为独立事件，按自身规则去重、通知及审计。created=False 时保留原报告并提示已有事件，跳过首次报告全部联动。故障确认时才批量取消未执行预约。
 

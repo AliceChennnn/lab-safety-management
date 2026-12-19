@@ -63,7 +63,7 @@ def _record_usage_event(*, ctx, action_name, usage_id, after_data):
         raise ServiceUnavailable()
 
 
-def _record_overdue(*, usage: UsageRecord | None, ctx: OperationContext) -> None:
+def synchronize_overdue_usage(*, usage: UsageRecord | None, ctx: OperationContext) -> None:
     if usage is None or usage.ended_at is not None or ctx.now < usage.reservation.end_at:
         return
     owner_id = usage.reservation.membership.user_id
@@ -98,7 +98,7 @@ def start_usage(
 
         if expired_ids:
             reservation.refresh_from_db(fields=("status", "effective_end_at"))
-        _record_overdue(usage=get_active_usage(reservation.equipment_id), ctx=ctx)
+        synchronize_overdue_usage(usage=get_active_usage(reservation.equipment_id), ctx=ctx)
         with business_savepoint():
             services.require_usage_start_window(reservation=reservation, now=ctx.now)
             require_audit_actions("USAGE_STARTED")
@@ -134,7 +134,7 @@ def finish_usage(
         if delegated:
             attempt.action = audit.Action.USAGE_ENDED_BY_LEADER
         attempt.target_type, attempt.target_id = "USAGE_RECORD", usage.pk
-        _record_overdue(usage=usage, ctx=ctx)
+        synchronize_overdue_usage(usage=usage, ctx=ctx)
 
         with business_savepoint():
             if not confirmed_stopped:
