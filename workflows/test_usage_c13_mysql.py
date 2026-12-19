@@ -26,6 +26,8 @@ from reservation.services import allocate_reservation_slots
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageAnomaly, UsageRecord
 from workflows.usage import finish_usage, start_usage
+from workflows.qualification_regrant import regrant_qualification
+from workflows.qualification_expiry import process_due_qualifications
 
 
 class C13UsageAuditMySQLTests(BusinessMySQLTestCase):
@@ -169,6 +171,9 @@ class C13UsageAuditMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(report_audit.after_data, {"status": "REPORTED", "occurrence_stage": "AFTER"})
 
     def test_system_overdue_is_independent_idempotent_and_keeps_actual_occupation(self):
+        Qualification.objects.filter(membership=self.member, category=self.category).update(
+            expires_at=self.end_at + timedelta(days=1),
+        )
         usage, _ = self.start()
         observed = self.end_at + timedelta(minutes=2)
         owner_login = self.login(self.owner, observed - timedelta(minutes=1))
@@ -242,6 +247,9 @@ class C13UsageAuditMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(self.activity(leader_login), now - timedelta(minutes=2))
 
     def test_failed_second_overdue_notification_rolls_back_first_notice_and_system_audit(self):
+        Qualification.objects.filter(membership=self.member, category=self.category).update(
+            expires_at=self.end_at + timedelta(days=1),
+        )
         usage, _ = self.start()
         now = self.end_at + timedelta(minutes=1)
         owner_login = self.login(self.owner, now - timedelta(minutes=1))
@@ -265,3 +273,103 @@ class C13UsageAuditMySQLTests(BusinessMySQLTestCase):
         self.assertFalse(UsageAnomaly.objects.exists())
         self.assertFalse(Notification.objects.exists())
         self.assertFalse(AuditLog.objects.filter(action="USAGE_OVERDUE").exists())
+
+    def _shorten_during_usage(self):
+        usage, _ = self.start()
+        grant = Qualification.objects.get(membership=self.member, category=self.category, status="ACTIVE")
+        regrant_at = self.start_at + timedelta(minutes=5)
+        cutoff = self.start_at + timedelta(minutes=15)
+        login = self.login(self.leader, regrant_at - timedelta(minutes=1))
+        with patch("django.utils.timezone.now", return_value=regrant_at):
+            result = regrant_qualification(
+                request_ctx=login, lab_id=self.lab.pk, beneficiary_membership_id=self.member.pk,
+                category_id=self.category.pk, trainer="Trainer", training_date=regrant_at.date(),
+                training_evidence="Evidence", expected_current_id=grant.pk,
+                expected_training_version=self.category.training_version, expires_at=cutoff,
+            )
+        usage.refresh_from_db()
+        self.assertIsNone(usage.authorization_ended_at)
+        return usage, result.qualification, cutoff
+
+    def test_finish_before_scheduler_materializes_real_qual_loss_and_keeps_earliest_cutoff(self):
+        usage, grant, cutoff = self._shorten_during_usage()
+        now = self.end_at + timedelta(minutes=1)
+        login = self.login(self.owner, now - timedelta(minutes=1))
+        finished = self.finish(usage, login, now)
+        grant.refresh_from_db()
+        self.reservation.refresh_from_db()
+        self.assertEqual((grant.status, grant.invalidated_at), ("EXPIRED", cutoff))
+        self.assertEqual((finished.ended_at, finished.authorization_ended_at, finished.authorization_end_reason),
+                         (now, cutoff, "QUALIFICATION_LOST"))
+        self.assertEqual(self.reservation.status, "COMPLETED")
+        self.assertFalse(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertEqual(self.reservation.slots.count(), 4)
+        anomaly = UsageAnomaly.objects.get(usage=usage, anomaly_type="QUALIFICATION_LOST")
+        self.assertEqual((anomaly.occurred_at, anomaly.detected_at), (cutoff, now))
+        self.assertTrue(UsageAnomaly.objects.filter(usage=usage, anomaly_type="OVERDUE").exists())
+        self.assertEqual(AuditLog.objects.filter(action="QUALIFICATION_EXPIRED", target_id=grant.pk,
+                                                 actor_role="SYSTEM", result="SUCCESS").count(), 1)
+        self.assertEqual(AuditLog.objects.filter(action="USAGE_ANOMALY_MARKED", target_id=usage.pk,
+                                                 actor_role="SYSTEM", result="SUCCESS").count(), 1)
+        self.assertCountEqual(Notification.objects.filter(
+            event_key=f"usage_anomaly:{anomaly.pk}:1:qualification_lost",
+        ).values_list("recipient_id", flat=True), [self.owner.pk, self.leader.pk])
+        self.assertTrue(Notification.objects.filter(event_key=f"qualification:{grant.pk}:2:expired").exists())
+        counts = AuditLog.objects.count(), Notification.objects.count(), UsageAnomaly.objects.count()
+        self.assertEqual(process_due_qualifications(lab_id=self.lab.pk, qualification_ids=[grant.pk], now=now), [])
+        self.assertEqual(counts, (AuditLog.objects.count(), Notification.objects.count(), UsageAnomaly.objects.count()))
+
+    def test_finish_qualification_notification_failure_preserves_actual_occupation(self):
+        usage, grant, cutoff = self._shorten_during_usage()
+        now = cutoff + timedelta(minutes=1)
+        login = self.login(self.leader, now - timedelta(minutes=1))
+        create = notice.create_notifications
+
+        def fail(**values):
+            if values["event_type"] == "USAGE_ANOMALY_LEADER":
+                raise notice.NotificationContractError("qualification loss notice failed")
+            return create(**values)
+
+        # The leader is the active recipient other than the usage owner.
+        with patch.object(notice, "create_notifications", side_effect=fail), self.assertRaises(
+            notice.NotificationContractError,
+        ):
+            self.finish(usage, login, now, reason="现场已停止")
+        grant.refresh_from_db()
+        usage.refresh_from_db()
+        self.assertEqual(grant.status, "ACTIVE")
+        self.assertIsNone(usage.ended_at)
+        self.assertIsNone(usage.authorization_ended_at)
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertFalse(UsageAnomaly.objects.filter(usage=usage).exists())
+        self.assertFalse(AuditLog.objects.filter(action="QUALIFICATION_EXPIRED", target_id=grant.pk).exists())
+        self.assertFalse(Notification.objects.filter(event_key=f"qualification:{grant.pk}:2:expired").exists())
+
+    def test_refused_finish_materializes_due_qualification_without_releasing_occupation(self):
+        usage, grant, cutoff = self._shorten_during_usage()
+        now = cutoff + timedelta(minutes=1)
+        login = self.login(self.owner, now - timedelta(minutes=1))
+        with self.assertRaises(StateConflict):
+            self.finish(usage, login, now, confirmed_stopped=False)
+        grant.refresh_from_db()
+        usage.refresh_from_db()
+        self.assertEqual(grant.status, "EXPIRED")
+        self.assertEqual(usage.authorization_ended_at, cutoff)
+        self.assertIsNone(usage.ended_at)
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertTrue(UsageAnomaly.objects.filter(usage=usage, anomaly_type="QUALIFICATION_LOST").exists())
+
+    def test_delegate_finishes_after_qualification_cutoff_before_overdue(self):
+        usage, grant, cutoff = self._shorten_during_usage()
+        now = cutoff + timedelta(minutes=1)
+        login = self.login(self.leader, now - timedelta(minutes=1))
+        result = self.finish(usage, login, now, reason="现场已停止")
+        grant.refresh_from_db()
+        self.assertEqual((result.ended_at, result.ended_by_id, result.authorization_ended_at),
+                         (now, self.leader.pk, cutoff))
+        self.assertEqual(result.authorization_end_reason, "QUALIFICATION_LOST")
+        self.assertEqual(grant.status, "EXPIRED")
+        self.assertFalse(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertFalse(UsageAnomaly.objects.filter(usage=usage, anomaly_type="OVERDUE").exists())
+        self.assertEqual(AuditLog.objects.filter(action="USAGE_ENDED_BY_LEADER", result="SUCCESS",
+                                                 target_id=usage.pk, actor_id=self.leader.pk).count(), 1)

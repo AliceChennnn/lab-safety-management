@@ -510,6 +510,7 @@ C02 必须在调用方业务事务内通过 `workflows.announcements.publish_sys
 
 - `POST /labs/<lab_id>/faults/<fault_id>/handle/` 从故障详情进入，传 `decision` 和 1～500 字的 `note`。单独恢复时不传说明。只接受当前当地负责人，设备编号由服务端从本实验室的报告确定。
 - `workflows.fault_lifecycle.handle_fault(*, request_ctx, lab_id, fault_id, decision, note="") -> list[int]` 复用 C 的公共事务，锁定相关用户、Session、实验室、设备、预约、使用、故障及开放标记后重验权限。先处理到期与超时，再在业务保存点中组合受限服务、正式成功审计和通知公告。返回实际取消的预约 ID。结果未知时先查询详情，不自动重试。
+- 负责人操作的独立审计复用 `AuditAttempt` 及 `record_denial`。确认、误报、维修（含组合恢复）、报废、单独恢复分别映射 `FAULT_CONFIRMED`、`FAULT_DISMISSED`、`FAULT_RESOLVED`、`FAULT_SCRAPPED`、`EQUIPMENT_BOOKING_REOPENED`。已验证业务账号的重要拒绝及确定回滚的失败使用 PLATFORM / BUSINESS_USER，实验室和目标均为空，无业务快照。拒绝原因限 RESOURCE_NOT_FOUND、INVALID_INPUT、STATE_CONFLICT；失败原因限 SERVICE_UNAVAILABLE、TRANSACTION_MANAGEMENT_ERROR。未认证及越权仍使用 PROTECTED_ACCESS，未知提交和提交后异常不补写失败事件。FAULT_CLOSED 保持原受限成功契约。
 - `confirm` 仅取消尚未执行的有效待审和已批准预约，逐条写 `FAULT_CONFIRMED` 原因和 `RESERVATION_CANCELLED_BY_FAULT` 通知，保留实际占用。`dismiss` 不恢复已终止的使用权，不自动开放，按误报真实接收人集合通知。`scrap` 仅归档符合门禁的已确认故障设备。
 - `repair`、`reopen`、`repair_and_reopen` 分别对应仅维修、仅恢复和同次维修恢复。恢复公告绑定真实恢复记录。确认、分步和合并公告沿用本节稳定键，调用 `workflows.announcements.publish_system_announcement`。负责人操作审计和系统公告审计分别归因。
 
@@ -758,6 +759,8 @@ B 在 `cbe59f0` 注册 `FAULT_CLOSED`。成功审计使用 `PLATFORM_ADMIN / LAB
 - 仅在新增异常时写 `USAGE_ANOMALY_MARKED`，记录真实操作者、`USAGE_RECORD` 及实际使用 ID、`SUCCESS`、空原因码、`before_data=None` 与只含 `anomaly_type` 的 `after_data`。本人用 `USAGE_ANOMALY_USER`，其他有效当地负责人用 `USAGE_ANOMALY_LEADER`，同一事件键 `usage_anomaly:{anomaly_id}:1:{anomaly_type 小写}`。异常、首次终止授权、成功审计与必要通知共用保存点，成功回执未获确认即回滚。B 的审计白名单及 A 的通知校验待正式接入，本批先验证 C 端。
 
 ### USAGE 超时与 C03 单次调度
+
+- 本人或负责人结束登记先锁定原预约成员关系及设备类别相关的 ACTIVE 临时资格和可能受影响的预约、时段、使用记录，并在锁齐后以同一决策时间重验 Session、当前角色、目标。若相关资格已到期，以 SYSTEM/LAB 复用 `expire_qualifications_with_events`，先物化资格到期及使用失权，再补记超时，最后进入实际安全停止的业务保存点。已确认未提交的必要审计或通知失败回滚整笔事务；普通业务拒绝保留独立到期事实。已结束记录不补造实际占用或异常。
 
 - `usage.selectors.list_due_usage_ids(*, now, lab_id=None, after_id=0, limit=100)` 只读查询 `reservation.end_at <= now`、仍实际占用且未记录 OVERDUE 的使用。`workflows.usage_overdue.process_due_usages(*, lab_id, usage_ids)` 接收至多 100 个显式 ID，锁后重验使用、预约、实际占用和当地负责人，按实际新产生的异常返回使用记录 ID。
 - 调度与前台使用流程共用超时协调。首次 OVERDUE 的 `occurred_at` 是原预约截止，`detected_at` 是锁后时间。保留更早的终止授权事实。`USAGE_OVERDUE` 的 SYSTEM 审计、本人通知及其他有效当地负责人通知与异常同行提交。保留 `ActiveUsage`、预约时段与使用状态，直到授权的安全停止登记。

@@ -17,7 +17,7 @@ from reservation.services import cancel_unstarted_reservations
 from usage.selectors import get_active_usage
 
 from .announcements import publish_system_announcement
-from .c_context import LockPlan, expire_in_scope, lab_operation, require_planned_users, valid_id
+from .c_context import AuditAttempt, LockPlan, expire_in_scope, lab_operation, require_planned_users, valid_id
 from .fault import notify_fault_recipients, plan_fault_report
 from .usage import synchronize_overdue_usage
 
@@ -47,10 +47,13 @@ def _plan(lab_id, fault_id, decision):
 
 
 def _record(ctx, action, target_type, pk, before, after, reason=""):
-    log = audit.record_event(
-        ctx=ctx, action=action, target_type=target_type, target_id=pk, result=Result.SUCCESS,
-        before_data=before, after_data=after, reason_code=reason,
-    )
+    try:
+        log = audit.record_event(
+            ctx=ctx, action=action, target_type=target_type, target_id=pk, result=Result.SUCCESS,
+            before_data=before, after_data=after, reason_code=reason,
+        )
+    except ValueError as error:
+        raise ServiceUnavailable() from error
     if log is None:
         raise ServiceUnavailable()
 
@@ -146,8 +149,17 @@ def handle_fault(*, request_ctx, lab_id, fault_id, decision, note="") -> list[in
         raise InvalidInput() from None
     if decision == Decision.REOPEN and note:
         raise InvalidInput()
+    actions = {
+        Decision.CONFIRM: Action.FAULT_CONFIRMED,
+        Decision.DISMISS: Action.FAULT_DISMISSED,
+        Decision.REPAIR: Action.FAULT_RESOLVED,
+        Decision.REPAIR_AND_REOPEN: Action.FAULT_RESOLVED,
+        Decision.REOPEN: Action.EQUIPMENT_BOOKING_REOPENED,
+        Decision.SCRAP: Action.FAULT_SCRAPPED,
+    }
     with lab_operation(request_ctx=request_ctx, lab_id=lab_id,
-                       plan=lambda _: _plan(lab_id, fault_id, decision)) as ctx:
+                       plan=lambda _: _plan(lab_id, fault_id, decision),
+                       attempt=AuditAttempt(actions[decision])) as ctx:
         require_lab_leader(ctx.actor_id, lab_id)
         fault = selectors.local_fault_reports(lab_id).filter(pk=fault_id).first()
         if fault is None:

@@ -129,8 +129,11 @@ def _leader_scope(*, user_id, lab_id, fault_id):
                 result_params=("lab_id", "fault_id"), result_label="查询故障处理结果")
 def handle(request, *, request_ctx, lab_id, fault_id, scope):
     allowed = _decisions(scope["item"])
-    if not allowed or (request.POST.get("decision") in Decision and request.POST["decision"] not in allowed):
-        raise StateConflict("当前故障已处理，请刷新查看最新状态。")
+    submitted = request.POST.get("decision")
+    if submitted in Decision and submitted not in allowed:
+        # A stale form is still an authorized attempt. The locked workflow
+        # verifies the transition and records an independent business refusal.
+        allowed = (Decision(submitted),)
     form = FaultDecisionForm(request.POST, decisions=allowed)
     if not form.is_valid():
         return render(request, "fault/detail.html", {**scope, "form": form}, status=400)

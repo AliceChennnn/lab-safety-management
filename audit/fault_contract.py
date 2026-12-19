@@ -1,5 +1,5 @@
 """Audit contract for fault lifecycle actions owned by C's fault workflows."""
-from common.context import OperationContext
+from common.context import DeniedAuditContext, OperationContext
 from common.enums import ActorRole, Scope
 from .models import Result
 
@@ -29,6 +29,16 @@ def _valid_id(value) -> bool:
 def validate_fault_fields(ctx, action, result, reason_code, target_id):
     if action not in FAULT_ACTIONS:
         raise ValueError("Unsupported fault audit action.")
+    if result != Result.SUCCESS:
+        reasons = ({"RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT"} if result == Result.DENIED
+                   else {"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"})
+        if (action == "FAULT_CLOSED" or result not in (Result.DENIED, Result.FAILED)
+                or not isinstance(ctx, DeniedAuditContext) or ctx.scope is not Scope.PLATFORM
+                or ctx.lab_id is not None or not _valid_id(ctx.actor_id)
+                or ctx.actor_role is not ActorRole.BUSINESS_USER or target_id is not None
+                or reason_code not in reasons):
+            raise ValueError("Invalid independent fault refusal metadata.")
+        return
     if (not isinstance(ctx, OperationContext)
             or ctx.scope is not Scope.LAB
             or not _valid_id(ctx.actor_id)

@@ -1,5 +1,23 @@
 # 项目进度与任务跟踪
 
+## 2026-12-19 PR #72 评审整改（TESTED，待增量复核）
+
+- 同步 `main@d4b9512`（#71）。唯一冲突为 PROGRESS，完整保留 A01 最终 12/12 证据、C 线原 201/201 和 1405/1405 历史记录。
+- A 的 P2：故障操作传入对应 AuditAttempt，成功仍使用真实目标和 LEADER/LAB。已认证的重要拒绝与确定回滚的写入失败走独立 PLATFORM/BUSINESS_USER 审计，无对象、实验室和快照。FAULT_CLOSED 的成功专用契约不变；越权由 PROTECTED_ACCESS 记录。验证未知提交、提交后异常无多余失败审计。
+- B 的 P2：结束使用在锁前规划原成员关系、设备类别、临时资格及相关业务行，锁后采样同一决策时间。正式结束前以 SYSTEM 调用既有 QUAL 到期和异常联动，再处理超时。使用仍占用时落库真实资格失权事实，正常结束释放实际占用。已提交的停止后再运行调度无重复；普通拒绝保留独立自然到期，必要通知失败则共同回滚。验证真实使用中重授缩短资格、后续本人或代结束、先结束后调度、实际占用、首次授权截止及通知和审计。
+- P3：澄清 BR-USAGE-23 以最早真实终止事实为准，迟发现的更早自然资格截止可以前移，但不得恢复或推迟授权。
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。首轮 49 项中 48 通过、1 项断言失败（将 JSON 字段 SQL NULL 查询改为 `isnull`），修正后最终定向 **142/142 通过，16.284 秒，0 失败、0 错误、0 跳过**。Django check、迁移一致性、空库 35/35、差异检查通过，开发库未使用。本轮定向结果不替代原全量记录。
+
+```sh
+python manage.py test --noinput --verbosity 1 \
+  audit.test_fault_closed_contract audit.test_fault_closed_mysql workflows.test_fault_lifecycle_mysql \
+  fault.test_pages_mysql workflows.test_usage_c13_mysql workflows.test_qualification_expiry_mysql \
+  workflows.test_c_independent_audit_contract_mysql workflows.test_c_operation_audit_mysql \
+  workflows.test_usage_overdue_mysql usage.test_usage_mysql usage.test_usage_lifecycle_mysql \
+  workflows.test_c13_session_qualification_mysql workflows.test_qualification_regrant_mysql \
+  common.test_due_events_mysql org.test_governance_mysql tests.test_m2_integration_mysql
+```
+
 ## 2026-12-19 C 线 M3 共同基线联验（TESTED，待评审）
 
 基于 `main@e32df7c12141d8c7027177f8738ed6eddb35c020`，分支 `feature/c-m3-integration`。下列结果对应包含 C01～C03 改动的分支候选，提交前已核对代码和测试文件摘要。M3 整体验收仍待非作者复核、合入及共同版本确认，未启动 M4。
@@ -33,6 +51,15 @@ python manage.py test --noinput --verbosity 1
 M2 集成候选 [f7768cf](https://github.com/AliceChennnn/lab-safety-management/commit/f7768cf2222842f7616896faa9b10793ec48b387) 的 macOS 实测为 **1166/1166**，104.210 秒，0 跳过，空库迁移 32/32。A 于 2026-12-19 同步 Windows 同一提交 **1166/1166**、0 跳过，按 A 提供的结果归档，未在本机复跑 Windows，未收到耗时及原始日志。
 
 A 在 [PR #60](https://github.com/AliceChennnn/lab-safety-management/pull/60) 正式批准 `1df5761`，与 `f7768cf` 间仅 PLAN 和 PROGRESS 变化，合入提交为 `13c7ada`。此处记录代码评审，EQUIP、QUAL 的完整人工走查与截图留最终演示。这两组 1166 项结果仅适用于 M2。
+
+## 2026-12-19 M3.A01 最终增量联验（#63 已合入）
+
+- 基线 e32df7c。保留 A01 344/344 和 B01/B02 51/51 历史证据。本次只执行 11 项既有用例和 1 项新增治理联验。真实 MySQL/InnoDB 12/12 通过，10.329 秒，0 失败、0 错误、0 跳过。Django 系统检查正常，测试库正常创建、销毁。
+- 覆盖退出、移除、免职和解散的资格及策略失效、申请失效原因、范围隔离、终态保护、重新加入、必要审计或通知失败回滚。新增用例由两名负责人分别通过正式 B02 workflow 提交五类申请，核对免职仅失效当事人的申请、重新任命不恢复、解散处理其余申请，以及实际失效 ID 对应的成功审计和通知接收人。未发现 A01 兼容缺陷，未修改生产代码。
+
+```powershell
+python -B manage.py test equipment.test_policy_foundation_mysql.PolicyFoundationTests.test_new_policy_kinds_invalidated_when_requester_ends_membership equipment.test_authority_invalidation_mysql.EquipmentAuthorityInvalidationTests.test_exit_limits_requests_and_is_idempotent_after_rejoin equipment.test_authority_invalidation_mysql.EquipmentAuthorityInvalidationTests.test_removal_checks_facts_role_scope_and_rollback equipment.test_authority_invalidation_mysql.EquipmentAuthorityInvalidationTests.test_demotion_requires_matching_real_audit_and_never_restores equipment.test_authority_invalidation_mysql.EquipmentAuthorityInvalidationTests.test_dissolution_invalidates_every_lab_pending_request_and_never_revives qualification.test_policy_contract_mysql.QualificationPolicyContractTests.test_membership_invalidation_persists_request_reason_without_changing_semantics qualification.test_membership_lifecycle_mysql.MembershipLifecycleTests.test_removal_checks_actual_leader_and_termination_fact qualification.test_membership_lifecycle_mysql.MembershipLifecycleTests.test_lab_dissolution_covers_both_roles_due_and_other_lab org.test_governance_mysql.GovernanceMySQLTests.test_workflow_exit_invalidates_only_this_membership_and_uses_one_time org.test_governance_mysql.GovernanceMySQLTests.test_workflow_governance_notice_rollback_and_success org.test_governance_mysql.GovernanceMySQLTests.test_workflow_dissolution_notification_failure_rolls_back_revocations org.test_governance_mysql.GovernanceMySQLTests.test_five_policy_kinds_follow_demotion_reappointment_and_dissolution --noinput -v 1
+```
 
 ## 2026-12-18 M3.B03 PR #69 最终收尾（P3 整改与最新 main 同步）
 

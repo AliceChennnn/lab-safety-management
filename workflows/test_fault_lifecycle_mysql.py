@@ -5,11 +5,14 @@ from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.db import connections
+from django.db import connections, transaction, OperationalError
 from django.utils import timezone
 
 from audit.models import AuditLog
-from common.exceptions import AccessDenied, AuthRequired, ResourceNotFound, ServiceUnavailable, StateConflict
+from common.exceptions import (
+    AccessDenied, AuthRequired, CommitOutcomeUnknown, PostCommitError, ResourceNotFound, ServiceUnavailable,
+    StateConflict,
+)
 from fault.models import ActiveFault, FaultBookingRecovery
 from notice.models import Announcement, Notification
 from notice.services import NotificationContractError
@@ -200,7 +203,11 @@ class FaultDecisionTests(_FaultFixtures):
         self.assertEqual((report.status, self.equipment.status, future.status),
                          ("REPORTED", "SUSPECTED_FAULT", "APPROVED"))
         self.assertTrue(future.slots.exists())
-        self.assertFalse(AuditLog.objects.filter(action__in=("FAULT_CONFIRMED", "RESERVATION_CANCELLED")).exists())
+        self.assertFalse(AuditLog.objects.filter(action__in=("FAULT_CONFIRMED", "RESERVATION_CANCELLED"),
+                                                result="SUCCESS").exists())
+        self.assertTrue(AuditLog.objects.filter(action="FAULT_CONFIRMED", result="FAILED",
+                                               reason_code="SERVICE_UNAVAILABLE", actor_id=self.leader.user_id,
+                                               scope="PLATFORM", target_id=None).exists())
         self.assert_events(report)
 
     def test_announcement_audit_failure_reverts_repair_and_opening(self):
@@ -215,7 +222,11 @@ class FaultDecisionTests(_FaultFixtures):
                          ("CONFIRMED", "FAULTED", False))
         self.assertTrue(ActiveFault.objects.filter(fault=report).exists())
         self.assertFalse(FaultBookingRecovery.objects.exists())
-        self.assertFalse(AuditLog.objects.filter(action__in=("FAULT_RESOLVED", "EQUIPMENT_BOOKING_REOPENED")).exists())
+        self.assertFalse(AuditLog.objects.filter(action__in=("FAULT_RESOLVED", "EQUIPMENT_BOOKING_REOPENED"),
+                                                result="SUCCESS").exists())
+        self.assertTrue(AuditLog.objects.filter(action="FAULT_RESOLVED", result="FAILED",
+                                               reason_code="SERVICE_UNAVAILABLE", scope="PLATFORM",
+                                               target_id=None).exists())
         self.assert_events(report, "fault_confirmed")
 
     def test_failed_confirmation_announcement_rolls_back_delivered_cancellations(self):
@@ -259,6 +270,11 @@ class FaultDecisionTests(_FaultFixtures):
         with self.assertRaises(ResourceNotFound):
             workflow.handle_fault(request_ctx=self.leader_ctx, lab_id=self.lab.pk, fault_id=report.pk + 1,
                                   decision="confirm", note="absent")
+        self.assertTrue(AuditLog.objects.filter(
+            action="FAULT_CONFIRMED", result="DENIED", reason_code="RESOURCE_NOT_FOUND",
+            actor_id=self.leader.user_id, actor_role="BUSINESS_USER", scope="PLATFORM",
+            lab_id=None, target_id=None, target_type="", before_data__isnull=True, after_data__isnull=True,
+        ).exists())
         row.refresh_from_db()
         self.assertEqual(row.status, "PENDING")
         with self.assertRaises(StateConflict):
@@ -266,3 +282,42 @@ class FaultDecisionTests(_FaultFixtures):
         row.refresh_from_db()
         self.assertEqual(row.status, "EXPIRED")
         self.assertTrue(AuditLog.objects.filter(action="RESERVATION_EXPIRED", target_id=row.pk).exists())
+        self.assertTrue(AuditLog.objects.filter(action="FAULT_RESOLVED", result="DENIED",
+                                               reason_code="STATE_CONFLICT", target_id=None).exists())
+
+    def test_unknown_confirmation_commit_does_not_create_failed_audit(self):
+        report = self.report().report
+        db = connections["default"]
+        commit = db.commit
+
+        def lost_receipt():
+            commit()
+            raise OperationalError("lost acknowledgement")
+
+        with patch.object(db, "commit", side_effect=lost_receipt), self.assertRaises(CommitOutcomeUnknown):
+            self.decide(report, "confirm")
+        report.refresh_from_db()
+        self.assertEqual(report.status, "CONFIRMED")
+        self.assertEqual(AuditLog.objects.filter(action="FAULT_CONFIRMED", result="SUCCESS").count(), 1)
+        self.assertFalse(AuditLog.objects.filter(action="FAULT_CONFIRMED", result="FAILED").exists())
+        self.assert_events(report, "fault_confirmed")
+
+    def test_postcommit_confirmation_error_does_not_create_failed_audit(self):
+        report = self.report().report
+        publish = workflow.publish_system_announcement
+
+        def publish_then_callback(**kwargs):
+            result = publish(**kwargs)
+            def fail():
+                raise RuntimeError("callback failure")
+            transaction.on_commit(fail)
+            return result
+
+        with patch.object(workflow, "publish_system_announcement", side_effect=publish_then_callback), \
+                self.assertRaises(PostCommitError):
+            self.decide(report, "confirm")
+        report.refresh_from_db()
+        self.assertEqual(report.status, "CONFIRMED")
+        self.assertEqual(AuditLog.objects.filter(action="FAULT_CONFIRMED", result="SUCCESS").count(), 1)
+        self.assertFalse(AuditLog.objects.filter(action="FAULT_CONFIRMED", result="FAILED").exists())
+        self.assert_events(report, "fault_confirmed")
