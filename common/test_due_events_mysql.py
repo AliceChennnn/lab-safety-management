@@ -163,7 +163,10 @@ class DueLeaveCommandMySQLTests(BusinessMySQLTestCase):
         first_leave, second_leave = self.leave(self.first), self.leave(self.second)
         first_res, first_use = self.appointment_and_usage(self.first)
         second_res, second_use = self.appointment_and_usage(self.second)
-        one_each = ["LEAVE updated 1 request(s).", "RES updated 1 reservation(s).", "USAGE recorded 1 overdue event(s)."]
+        one_each = [
+            "LEAVE updated 1 request(s).", "RES updated 1 reservation(s).",
+            "USAGE recorded 1 overdue event(s).", "QUAL expired 0 qualification(s).",
+        ]
 
         for leave, booking, usage, pending in (
             (first_leave, first_res, first_use, (second_leave, second_res, second_use)),
@@ -188,6 +191,7 @@ class DueLeaveCommandMySQLTests(BusinessMySQLTestCase):
 
         self.assertEqual(self.command_lines(batch_size=1, max_batches=1), [
             "LEAVE updated 0 request(s).", "RES updated 0 reservation(s).", "USAGE recorded 0 overdue event(s).",
+            "QUAL expired 0 qualification(s).",
         ])
         self.assertCountEqual(AuditLog.objects.values_list("action", flat=True),
                               ["LEAVE_EXPIRED", "RESERVATION_EXPIRED", "USAGE_OVERDUE"] * 2)

@@ -75,7 +75,13 @@ def record_usage_anomaly_state(
             anomaly_type=anomaly_type,
             defaults={"occurred_at": occurred_at, "detected_at": detected_at},
         )
-        if usage.authorization_ended_at is None:
+        # A bounded QUAL batch may reach this record after USAGE has already
+        # recorded a later cutoff. Only an earlier verified expiry can move it back.
+        earlier_expiry = (
+            created and ctx.actor_role is ActorRole.SYSTEM and anomaly_type == UsageAnomaly.Type.QUALIFICATION_LOST
+            and usage.authorization_ended_at is not None and anomaly.occurred_at < usage.authorization_ended_at
+        )
+        if usage.authorization_ended_at is None or earlier_expiry:
             # The scheduled cutoff is effective even when a later event is detected first.
             if cutoff <= anomaly.occurred_at:
                 usage.authorization_ended_at = cutoff

@@ -8,7 +8,31 @@
     <dt>发生阶段</dt><dd>{{ item.get_occurrence_stage_display }}</dd>
     <dt>状态</dt><dd>{{ item.get_status_display }}</dd>
     <dt>故障现象</dt><dd>{{ item.description|linebreaksbr }}</dd>
+    {% if leader %}
+    <dt>资产编号</dt><dd>{{ item.equipment.asset_code }}</dd>
+    <dt>当前预约</dt><dd>{% if item.equipment.booking_open %}已开放{% else %}已关闭{% endif %}</dd>
+    {% if item.confirmed_at %}<dt>确认记录</dt><dd>{{ item.confirmed_at|date:"Y-m-d H:i" }} · {{ item.confirmation_note|linebreaksbr }}</dd>{% endif %}
+    {% if item.closed_at %}<dt>关闭记录</dt><dd>{{ item.closed_at|date:"Y-m-d H:i" }} · {{ item.closure_note|linebreaksbr }}</dd>{% endif %}
+    {% if item.booking_recovery %}<dt>恢复预约</dt><dd>{{ item.booking_recovery.reopened_at|date:"Y-m-d H:i" }}</dd>{% endif %}
+    {% endif %}
 </dl>
+{% if leader and form %}
+<section class="card">
+    <h2>负责人处理</h2>
+    {% if item.status == "REPORTED" %}
+    <p>请先核实现场情况。确认故障会取消这台设备所有待审及已批准的未执行预约。关闭误报会保留仍有效的预约，需另行恢复开放。</p>
+    {% elif item.status == "CONFIRMED" %}
+    <p>请记录维修或报废结论。报废将永久归档设备。恢复预约或报废前，须确认设备安全停止并完成使用登记。</p>
+    {% else %}
+    <p>请确认设备已可安全使用且上次使用已经结束。恢复开放不会恢复已取消或过期的预约。</p>
+    {% endif %}
+    <form method="post" action="{% url 'fault:handle' lab.id item.pk %}">
+        {% csrf_token %}{% include "components/form_fields.html" %}
+        <button class="button" type="submit">提交处理结果</button>
+    </form>
+</section>
+{% endif %}
+{% if leader %}<p><a href="{% url 'fault:lab_history' lab.id %}">返回实验室故障历史</a></p>{% endif %}
 <p><a href="{% url 'fault:device_status' lab.id item.equipment_id %}">查询设备故障状态</a></p>
 <p><a href="{% url 'fault:my_reports' lab.id %}">返回我的故障报告</a></p>
 {% endblock %}

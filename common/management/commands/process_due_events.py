@@ -3,11 +3,14 @@ from django.utils.timezone import now
 
 from leave.models import LeaveRequest
 from leave.selectors import list_due_leave_ids
+from qualification.models import Qualification
+from qualification.selectors import list_due_qualification_ids
 from reservation.models import Reservation
 from reservation.selectors import list_due_reservation_ids
 from usage.models import UsageRecord
 from usage.selectors import list_due_usage_ids
 from workflows.leave import process_due_leaves
+from workflows.qualification_expiry import process_due_qualifications
 from workflows.reservation_expiry import process_due_reservations
 from workflows.usage_overdue import process_due_usages
 
@@ -41,7 +44,7 @@ def _process_pages(*, candidate_time, batch_size, max_batches, candidates, model
 
 
 class Command(BaseCommand):
-    help = "Process bounded, one-shot batches of due leaves, reservations, and usage overdue events."
+    help = "Process bounded batches of due leaves, reservations, usage and qualifications."
     requires_migrations_checks = True
 
     def add_arguments(self, parser):
@@ -74,6 +77,11 @@ class Command(BaseCommand):
             **settings, candidates=list_due_reservation_ids, model=Reservation, lab_field="membership__lab_id",
             worker=lambda lab, ids: process_due_reservations(lab_id=lab, reservation_ids=ids),
         )
+        # Qualification loss can predate an overdue usage discovered in the same pass.
+        qualifications = _process_pages(
+            **settings, candidates=list_due_qualification_ids, model=Qualification, lab_field="membership__lab_id",
+            worker=lambda lab, ids: process_due_qualifications(lab_id=lab, qualification_ids=ids),
+        )
         usages = _process_pages(
             **settings, candidates=list_due_usage_ids, model=UsageRecord, lab_field="reservation__membership__lab_id",
             worker=lambda lab, ids: process_due_usages(lab_id=lab, usage_ids=ids),
@@ -81,3 +89,4 @@ class Command(BaseCommand):
         self.stdout.write(f"LEAVE updated {leaves} request(s).")
         self.stdout.write(f"RES updated {reservations} reservation(s).")
         self.stdout.write(f"USAGE recorded {usages} overdue event(s).")
+        self.stdout.write(f"QUAL expired {qualifications} qualification(s).")

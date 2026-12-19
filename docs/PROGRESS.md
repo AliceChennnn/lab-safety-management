@@ -1,5 +1,57 @@
 # 项目进度与任务跟踪
 
+## 2026-12-19 PR #72 评审整改（TESTED，待增量复核）
+
+- 同步 `main@d4b9512`（#71）。唯一冲突为 PROGRESS，完整保留 A01 最终 12/12 证据、C 线原 201/201 和 1405/1405 历史记录。
+- A 的 P2：故障操作传入对应 AuditAttempt，成功仍使用真实目标和 LEADER/LAB。已认证的重要拒绝与确定回滚的写入失败走独立 PLATFORM/BUSINESS_USER 审计，无对象、实验室和快照。FAULT_CLOSED 的成功专用契约不变；越权由 PROTECTED_ACCESS 记录。验证未知提交、提交后异常无多余失败审计。
+- B 的 P2：结束使用在锁前规划原成员关系、设备类别、临时资格及相关业务行，锁后采样同一决策时间。正式结束前以 SYSTEM 调用既有 QUAL 到期和异常联动，再处理超时。使用仍占用时落库真实资格失权事实，正常结束释放实际占用。已提交的停止后再运行调度无重复；普通拒绝保留独立自然到期，必要通知失败则共同回滚。验证真实使用中重授缩短资格、后续本人或代结束、先结束后调度、实际占用、首次授权截止及通知和审计。
+- P3：澄清 BR-USAGE-23 以最早真实终止事实为准，迟发现的更早自然资格截止可以前移，但不得恢复或推迟授权。
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。首轮 49 项中 48 通过、1 项断言失败（将 JSON 字段 SQL NULL 查询改为 `isnull`），修正后最终定向 **142/142 通过，16.284 秒，0 失败、0 错误、0 跳过**。Django check、迁移一致性、空库 35/35、差异检查通过，开发库未使用。本轮定向结果不替代原全量记录。
+
+```sh
+python manage.py test --noinput --verbosity 1 \
+  audit.test_fault_closed_contract audit.test_fault_closed_mysql workflows.test_fault_lifecycle_mysql \
+  fault.test_pages_mysql workflows.test_usage_c13_mysql workflows.test_qualification_expiry_mysql \
+  workflows.test_c_independent_audit_contract_mysql workflows.test_c_operation_audit_mysql \
+  workflows.test_usage_overdue_mysql usage.test_usage_mysql usage.test_usage_lifecycle_mysql \
+  workflows.test_c13_session_qualification_mysql workflows.test_qualification_regrant_mysql \
+  common.test_due_events_mysql org.test_governance_mysql tests.test_m2_integration_mysql
+```
+
+## 2026-12-19 C 线 M3 共同基线联验（TESTED，待评审）
+
+基于 `main@e32df7c12141d8c7027177f8738ed6eddb35c020`，分支 `feature/c-m3-integration`。下列结果对应包含 C01～C03 改动的分支候选，提交前已核对代码和测试文件摘要。M3 整体验收仍待非作者复核、合入及共同版本确认，未启动 M4。
+
+- **C01 / UC-14、17**。覆盖预约自然过期、异常去重、负责人代结束、撤权及实际占用保护。发现延迟调度会让较晚的使用超时先占用终止原因。调整处理顺序，并补测跨页迟到的真实资格到期。只有先发生的事实可将终止时间前移，保留两类事件及实际占用。
+- **C02 / UC-18、19**。从实验室故障历史进入详情，负责人可确认、关闭误报、维修、恢复预约或报废。确认时只取消实际未执行的预约，发出专用通知。误报通知按真实接收人去重。组合维修与开放只发一条公告，分步操作各发一条。覆盖两名负责人用不同 MySQL 连接并发确认与关闭误报、跨实验室、降权、Session 失效、CSRF、占用门禁和重复开放。验证取消通知、公告及审计写入失败时相关业务和已写事件共同回滚。
+- **C03**。统一命令分批处理 LEAVE、RES、QUAL 和 USAGE。复用资格到期服务和 SYSTEM 事件链，验证取消、释放预约时段、标记使用异常、实际占用保留、分实验室分页和重复执行。
+- **跨模块**。A01 复用现有成员退出、移除、负责人变更、解散、资格及设备申请失效和审计通知回滚测试。B01～B03 复用主线禁用、策略调整和重授流程。未改 A/B 业务接口。
+
+环境为 macOS arm64、Python 3.13.12、Django 5.2.20、MySQL 8.0.46/InnoDB。各轮使用独立临时实例，未连接开发库。候选代码及测试摘要为 `5fb32fce43a4927f7fa4a1c452736a5c375ee4a26aee91b2a8c8351e3ca59731`，按相对路径排序，对相对基线新增或修改的非 docs 文件逐一拼接 UTF-8 路径、零字节、文件 SHA-256 原始摘要后计算 SHA-256。
+
+1. 延迟调度与两人并发决定的初次复现中，延迟场景 1 项失败，并发场景通过。修复后下列跨模块定向测试 **201/201 通过**，31.296 秒。该轮在最终页面细化及补充确认公告失败用例前执行。
+2. 最终候选 Django check 通过，无迁移漂移，空库迁移 35 项通过。全量 **1405/1405 通过**，138.871 秒，0 失败、0 错误、0 跳过。测试库已销毁。各轮覆盖有重叠，不累加。
+
+```sh
+python manage.py check --database default
+python manage.py makemigrations --check --dry-run
+python manage.py migrate --noinput
+python manage.py test --noinput --verbosity 1 \
+    common.test_due_events_mysql workflows.test_qualification_expiry_mysql workflows.test_usage_overdue_mysql \
+    workflows.test_reservation_expiry_mysql workflows.test_fault_lifecycle_mysql workflows.test_fault_mysql \
+    fault.test_pages_mysql usage.test_usage_mysql usage.test_usage_lifecycle_mysql \
+    workflows.test_usage_c13_mysql workflows.test_c13_session_qualification_mysql workflows.test_reservation_c13_parallel_mysql \
+    org.test_governance_mysql leave.test_workflows_mysql workflows.test_equipment_policy_mysql \
+    workflows.test_qualification_regrant_mysql workflows.test_account_disable_mysql tests.test_m2_integration_mysql
+python manage.py test --noinput --verbosity 1
+```
+
+### P09 同提交双平台证据补录
+
+M2 集成候选 [f7768cf](https://github.com/AliceChennnn/lab-safety-management/commit/f7768cf2222842f7616896faa9b10793ec48b387) 的 macOS 实测为 **1166/1166**，104.210 秒，0 跳过，空库迁移 32/32。A 于 2026-12-19 同步 Windows 同一提交 **1166/1166**、0 跳过，按 A 提供的结果归档，未在本机复跑 Windows，未收到耗时及原始日志。
+
+A 在 [PR #60](https://github.com/AliceChennnn/lab-safety-management/pull/60) 正式批准 `1df5761`，与 `f7768cf` 间仅 PLAN 和 PROGRESS 变化，合入提交为 `13c7ada`。此处记录代码评审，EQUIP、QUAL 的完整人工走查与截图留最终演示。这两组 1166 项结果仅适用于 M2。
+
 ## 2026-12-19 M3.A01 最终增量联验（#63 已合入）
 
 - 基线 e32df7c。保留 A01 344/344 和 B01/B02 51/51 历史证据。本次只执行 11 项既有用例和 1 项新增治理联验。真实 MySQL/InnoDB 12/12 通过，10.329 秒，0 失败、0 错误、0 跳过。Django 系统检查正常，测试库正常创建、销毁。
@@ -16,7 +68,7 @@ python -B manage.py test equipment.test_policy_foundation_mysql.PolicyFoundation
 - 已合并 `origin/main` `aa11463`（含 #67 B01），解决 `docs/PROGRESS.md` 冲突并保留 B01/B03 两侧审计与文档契约；合并后真实 MySQL 定向 `workflows.test_qualification_regrant_mysql qualification.test_regrant_pages_mysql qualification.test_regrant_mysql qualification.test_revocation_mysql workflows.test_qualification_expiry_mysql workflows.test_reservation_expiry_mysql workflows.test_account_disable_mysql accounts.test_account_pages_mysql` **80/80 通过（77.646 秒，0 失败，0 跳过）**。
 - 已同步最新 `origin/main` `fb97149`（含 #67/#68），解决 `docs/PLAN.md`、`docs/PROGRESS.md` 冲突并保留 B01/B02/B03 及 A/C 任务记录。P3 整改：`docs/interfaces.md` 补齐 `regrant_qualification` 必填参数 `expected_current_id`、`expected_training_version` 及 `StateConflict` / 页面 409 语义；公共 `templates/components/form_fields.html` 分离隐藏字段与可见字段，不再渲染 `Expected state` 标签，仍正常提交隐藏 input、签名快照并保留状态校验及 409 防护。另一隐藏字段使用方公告编辑表单采用独立模板且已分离隐藏字段，不受影响。真实 MySQL 定向 `workflows.test_qualification_regrant_mysql qualification.test_regrant_pages_mysql qualification.test_regrant_mysql qualification.test_revocation_mysql workflows.test_qualification_expiry_mysql audit.test_loss_audit_contract_mysql` **53/53 通过（36.802 秒，0 失败，0 跳过）**。
 
-更新于 2026-12-17。当前处于 M2：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
+2026-12-17 历史状态（M2）：M1 工程骨架及 A0～A5 基础已合入 main，真实业务闭环尚未完成。v1.2-MVP 仍为已冻结基线；v1.3-MVP、当前 SRS v1.1-review 及设计材料虽已入库，正式全组评审和重新冻结仍待完成。
 
 本文为内部工程证据记录，保留历史验收的原始时点与结论。完整路线图、任务依赖及预计交付时间统一维护在 [共享开发计划（待全组确认）](PLAN.md)，不代表新的正式需求基线。课程正式材料及汇报由成员按教师要求独立完成。
 
@@ -1265,7 +1317,7 @@ python manage.py test --noinput --verbosity 2 workflows.test_c_independent_audit
 - macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB，链接及直接影响页面 **6/6** 通过，0 跳过（0.575 秒）。`tests.test_m2_integration_mysql` 通过 **1/1**，0 跳过（0.328 秒）。完整链通过真实 CSRF 页面执行注册、登录、创建及加入实验室、添加类别与设备、申请并批准资格、人工预约、开始和确认结束、独立故障首报、审计及通知跳转。测试采用固定的半小时时段，并推进业务时钟进入预约窗口。
 - 首轮全量在 `9d71848` 发现 8 项断言失败。修正完整链的时段对齐，更新 C13 的独立审计断言，分别核验成功、业务拒绝、明确回滚后的失败，以及原有状态、时段和通知回滚。八项定向整改 **8/8** 通过，0 跳过（2.082 秒）。
 - 整改提交 `f7768cf2222842f7616896faa9b10793ec48b387` 在同一环境执行 `python manage.py test --noinput --verbosity 2`，真实 MySQL 全量 **1166/1166 通过，104.210 秒，0 失败、0 错误、0 跳过**。本次全量覆盖真实页面主链及既有跨实验室、撤权、并发、业务拒绝、审计和通知失败回滚反例。
-- Django check、迁移一致性、空库迁移 **32/32** 通过，临时 MySQL 实例和测试库已清理。其他平台及最终人工评审待在集成提交上归档。
+- Django check、迁移一致性、空库迁移 **32/32** 通过，临时 MySQL 实例和测试库已清理。Windows 同提交复验及 PR #60 代码评审见 2026-12-19 P09 补录。
 
 ### M2.C13 PR #36 共同基线收口（C，TESTED）
 

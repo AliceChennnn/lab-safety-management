@@ -68,6 +68,20 @@ class FaultAuditContractTests(SimpleTestCase):
                 with self.assertRaises(ValueError):
                     validate_fault_fields(ctx, action, result, reason, target)
 
+    def test_independent_fault_refusal_requires_platform_business_identity_and_no_target(self):
+        ctx = DeniedAuditContext(11, ActorRole.BUSINESS_USER, Scope.PLATFORM, None, _NOW, "req", None)
+        for action in ("FAULT_CONFIRMED", "FAULT_DISMISSED", "FAULT_RESOLVED", "FAULT_SCRAPPED",
+                       "EQUIPMENT_BOOKING_REOPENED"):
+            for result, reason in ((Result.DENIED, "STATE_CONFLICT"), (Result.FAILED, "SERVICE_UNAVAILABLE"),
+                                   (Result.FAILED, "TRANSACTION_MANAGEMENT_ERROR")):
+                self.assertIsNone(validate_fault_fields(ctx, action, result, reason, None))
+            for reason, target in (("STATE_CONFLICT", 42), ("PRIVATE_TEXT", None),
+                                   ("COMMIT_OUTCOME_UNKNOWN", None)):
+                with self.assertRaises(ValueError):
+                    validate_fault_fields(ctx, action, Result.DENIED, reason, target)
+        with self.assertRaises(ValueError):
+            validate_fault_fields(ctx, "FAULT_CLOSED", Result.DENIED, "STATE_CONFLICT", None)
+
     def test_payload_accepts_only_strict_confirmed_transitions(self):
         self.assertIsNone(validate_fault_payload("FAULT_CLOSED", {"status": "REPORTED"}, {"status": "LAB_CLOSED"}))
         self.assertIsNone(validate_fault_payload("FAULT_CLOSED", {"status": "CONFIRMED"}, {"status": "LAB_CLOSED"}))

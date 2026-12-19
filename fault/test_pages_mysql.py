@@ -81,6 +81,45 @@ class FaultPagesMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(self.member_client.get(history).status_code, 403)
         self.assertNotContains(self.member_client.get(self.status_url), detail)
 
+    def test_leader_handles_real_report_and_reopens_after_checking_safety(self):
+        self.assertEqual(self.report(self.owner_client).status_code, 302)
+        report = FaultReport.objects.get()
+        detail = reverse("fault:detail", args=[self.lab.pk, report.pk])
+        handle = reverse("fault:handle", args=[self.lab.pk, report.pk])
+        self.assertNotContains(self.owner_client.get(detail), handle)
+        self.assertContains(self.leader_client.get(detail), handle)
+        fields = {"decision": "confirm", "note": "现场复核"}
+        self.assertEqual(self.leader_client.get(handle).status_code, 405)
+        self.assertEqual(self.leader_client.post(handle, fields).status_code, 403)
+        self.assertEqual(self.post(self.member_client, handle, **fields).status_code, 403)
+        self.assertEqual(self.post(self.leader_client, handle, **fields, equipment_id=10).status_code, 400)
+        self.assertEqual(self.post(self.leader_client, handle, decision="confirm", note=" ").status_code, 400)
+        self.assertEqual(self.post(self.leader_client, handle, **fields).status_code, 302)
+        self.assertEqual(self.post(self.leader_client, handle, **fields).status_code, 409)
+        self.assertContains(self.leader_client.get(detail), "维修完成")
+        self.assertNotContains(self.owner_client.get(detail), "现场复核")
+        self.assertEqual(self.post(self.leader_client, handle, decision="repair", note="已校准").status_code, 302)
+        self.assertContains(self.leader_client.get(detail), 'value="reopen"')
+        self.assertEqual(self.post(self.leader_client, handle, decision="reopen").status_code, 302)
+        self.assertNotContains(self.leader_client.get(detail), handle)
+        self.equipment.refresh_from_db()
+        self.assertTrue(self.equipment.booking_open)
+
+    def test_old_decision_page_rechecks_leader_and_lab(self):
+        self.report(self.owner_client)
+        report = FaultReport.objects.get()
+        other = Lab.objects.create(name="Other", created_by=self.leader)
+        LabMembership.objects.create(lab=other, user=self.leader, role="LEADER")
+        fields = {"decision": "dismiss", "note": "现场复核"}
+        foreign = reverse("fault:handle", args=[other.pk, report.pk])
+        self.assertEqual(self.post(self.leader_client, foreign, **fields).status_code, 404)
+        handle = reverse("fault:handle", args=[self.lab.pk, report.pk])
+        self.assertContains(self.leader_client.get(reverse("fault:detail", args=[self.lab.pk, report.pk])), handle)
+        LabMembership.objects.filter(lab=self.lab, user=self.leader).update(role="MEMBER")
+        self.assertEqual(self.post(self.leader_client, handle, **fields).status_code, 403)
+        report.refresh_from_db()
+        self.assertEqual(report.status, "REPORTED")
+
     def test_csrf_and_scoped_device_choices(self):
         other_lab = Lab.objects.create(name="Elsewhere", created_by=self.member)
         category = EquipmentCategory.objects.create(lab=other_lab, name="Other")

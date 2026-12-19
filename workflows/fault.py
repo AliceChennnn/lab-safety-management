@@ -51,7 +51,7 @@ def _record(*, ctx, action, target_type, target_id, after_data):
         raise ServiceUnavailable()
 
 
-def _notify(*, ctx, recipient_ids, event_type, target_type, target_id):
+def notify_fault_recipients(*, ctx, recipient_ids, event_type, target_type, target_id):
     deliveries = notice.create_notifications(
         recipient_ids=recipient_ids, event_type=event_type, event_key=ctx.event_key,
         data={}, ctx=ctx, target_type=target_type, target_id=target_id,
@@ -71,11 +71,11 @@ def _mark_fault_anomaly(*, usage, owner_id, leader_ids, ctx):
             ctx=event_ctx, action=Action.USAGE_ANOMALY_MARKED, target_type="USAGE_RECORD",
             target_id=anomaly.usage_id, after_data={"anomaly_type": anomaly.anomaly_type},
         )
-        _notify(
+        notify_fault_recipients(
             ctx=event_ctx, recipient_ids=(owner_id,), event_type="USAGE_ANOMALY_USER",
             target_type="USAGE_RECORD", target_id=anomaly.usage_id,
         )
-        _notify(
+        notify_fault_recipients(
             ctx=event_ctx, recipient_ids=tuple(user_id for user_id in leader_ids if user_id != owner_id),
             event_type="USAGE_ANOMALY_LEADER", target_type="USAGE_RECORD", target_id=anomaly.usage_id,
         )
@@ -116,7 +116,7 @@ def report_fault_in_transaction(
                 "status": report.status, "occurrence_stage": report.occurrence_stage,
             },
         )
-        _notify(
+        notify_fault_recipients(
             ctx=event_ctx, recipient_ids=leader_ids, event_type="FAULT_SUSPECTED",
             target_type="FAULT_REPORT", target_id=report.pk,
         )

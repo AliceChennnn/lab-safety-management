@@ -22,12 +22,13 @@ from common.exceptions import (
 )
 from common.transactions import TransactionOutcome, business_transaction, lock_users
 from equipment.models import Equipment, EquipmentCategory
-from fault.models import ActiveFault
+from fault.models import ActiveFault, FaultReport
 from notice.models import Notification
 from notice.services import NotificationContractError, create_notification
 from org.models import Lab, LabMembership
 from org.permissions import require_lab_member
-from reservation.models import Reservation
+from qualification.models import Qualification
+from reservation.models import Reservation, ReservationSlot
 from reservation.services import expire_reservations
 from usage.models import ActiveUsage, UsageRecord
 
@@ -48,6 +49,8 @@ class LockPlan:
     equipment_ids: tuple[int, ...] = ()
     reservation_ids: tuple[int, ...] = ()
     usage_ids: tuple[int, ...] = ()
+    fault_ids: tuple[int, ...] = ()
+    qualification_ids: tuple[int, ...] = ()
 
 
 _planned_users = ContextVar("c_workflow_planned_users", default=None)
@@ -76,11 +79,21 @@ def _lock_lab_rows(lab_id, plan, user_ids):
 
     equipment = Equipment.objects.filter(pk__in=plan.equipment_ids, lab_id=lab_id, category__lab_id=lab_id)
     _lock_rows(EquipmentCategory.objects.filter(pk__in=equipment.values("category_id"), lab_id=lab_id))
+    if plan.qualification_ids:
+        _lock_rows(Qualification.objects.filter(
+            pk__in=plan.qualification_ids, membership__lab_id=lab_id, category__lab_id=lab_id,
+        ))
     _lock_rows(equipment)
     reservations = Reservation.objects.filter(membership__lab_id=lab_id, equipment__lab_id=lab_id)
     _lock_rows(reservations.filter(pk__in=plan.reservation_ids))
+    if plan.qualification_ids:
+        _lock_rows(ReservationSlot.objects.filter(reservation__in=reservations.filter(pk__in=plan.reservation_ids)))
     _lock_rows(UsageRecord.objects.filter(pk__in=plan.usage_ids, reservation__in=reservations))
     _lock_rows(ActiveUsage.objects.filter(equipment__in=equipment))
+    if plan.fault_ids:
+        _lock_rows(FaultReport.objects.filter(
+            pk__in=plan.fault_ids, equipment__in=equipment, reporter__lab_id=lab_id,
+        ))
     _lock_rows(ActiveFault.objects.filter(equipment__in=equipment))
 
 

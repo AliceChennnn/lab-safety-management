@@ -1,5 +1,8 @@
 from datetime import UTC, datetime, timedelta
+from io import StringIO
 from unittest.mock import patch
+
+from django.core.management import call_command
 
 from accounts.models import User
 from audit.models import AuditLog
@@ -57,6 +60,87 @@ class _ExpiryFixtures(BusinessMySQLTestCase):
     def run_expiry(self, now, *ids):
         with patch.object(qualification_expiry.timezone, "now", return_value=now):
             return qualification_expiry.process_due_qualifications(lab_id=self.lab.pk, qualification_ids=ids)
+
+
+class QualificationDispatchTests(_ExpiryFixtures):
+    def dispatch(self, **options):
+        output = StringIO()
+        with (patch("common.management.commands.process_due_events.now", return_value=self.cutoff),
+              patch("django.utils.timezone.now", return_value=self.cutoff)):
+            call_command("process_due_events", stdout=output, **options)
+        return output.getvalue().splitlines()[-1]
+
+    def test_expiry_cancels_future_only_and_ends_authorization_once(self):
+        grant = self.grant(end=self.cutoff)
+        hour = timedelta(hours=1)
+        future = self.booking(self.equipment("future"), "APPROVED", self.cutoff + hour,
+                              self.cutoff + 2 * hour, slot=True)
+        device = self.equipment("running")
+        running = self.booking(device, "IN_USE", self.cutoff - hour, self.cutoff + hour, slot=True)
+        usage = UsageRecord.objects.create(reservation=running, started_at=running.start_at, start_condition="NORMAL")
+        ActiveUsage.objects.create(equipment=device, usage=usage)
+        self.assertEqual(self.dispatch(), "QUAL expired 1 qualification(s).")
+        counts = (AuditLog.objects.count(), Notification.objects.count())
+        self.assertEqual(self.dispatch(), "QUAL expired 0 qualification(s).")
+        self.assertEqual(counts, (AuditLog.objects.count(), Notification.objects.count()))
+        for row in (grant, future, running, usage):
+            row.refresh_from_db()
+        self.assertEqual(grant.status, "EXPIRED")
+        self.assertEqual((future.status, future.cancel_reason), ("CANCELLED", "QUALIFICATION_EXPIRED"))
+        self.assertFalse(future.slots.exists())
+        self.assertEqual((usage.authorization_ended_at, usage.ended_at), (self.cutoff, None))
+        self.assertEqual(running.status, "IN_USE")
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertTrue(running.slots.exists())
+        self.assertEqual(UsageAnomaly.objects.get(usage=usage).anomaly_type, "QUALIFICATION_LOST")
+        self.assertTrue(Notification.objects.filter(event_key=f"qualification:{grant.pk}:2:expired").exists())
+
+    def test_delayed_dispatch_preserves_earlier_grant_cutoff_before_overdue(self):
+        hour = timedelta(hours=1)
+        self.grant(end=self.cutoff - 2 * hour)
+        device = self.equipment("overdue")
+        running = self.booking(device, "IN_USE", self.cutoff - 3 * hour, self.cutoff - hour, slot=True)
+        usage = UsageRecord.objects.create(reservation=running, started_at=running.start_at, start_condition="NORMAL")
+        ActiveUsage.objects.create(equipment=device, usage=usage)
+        self.dispatch()
+        usage.refresh_from_db()
+        self.assertEqual((usage.authorization_ended_at, usage.authorization_end_reason),
+                         (self.cutoff - 2 * hour, "QUALIFICATION_LOST"))
+        self.assertCountEqual(UsageAnomaly.objects.filter(usage=usage).values_list("anomaly_type", flat=True),
+                              ["QUALIFICATION_LOST", "OVERDUE"])
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+
+    def test_batch_limit_and_next_lab(self):
+        first = self.grant(end=self.cutoff)
+        lab = Lab.objects.create(name="Other lab", created_by=self.leader.user)
+        member = LabMembership.objects.create(lab=lab, user=self.owner)
+        other = self.grant(member=member, category=EquipmentCategory.objects.create(lab=lab, name="Other"),
+                           end=self.cutoff)
+        for row in (first, other):
+            self.assertEqual(self.dispatch(batch_size=1, max_batches=1), "QUAL expired 1 qualification(s).")
+            row.refresh_from_db()
+            self.assertEqual(row.status, "EXPIRED")
+            self.assertTrue(AuditLog.objects.filter(action="QUALIFICATION_EXPIRED", target_id=row.pk,
+                                                    actor_role="SYSTEM", lab_id=row.membership.lab_id).exists())
+
+    def test_later_qualification_page_cannot_hide_earlier_cutoff(self):
+        hour = timedelta(hours=1)
+        first = EquipmentCategory.objects.create(lab=self.lab, name="Earlier batch")
+        self.grant(category=first, end=self.cutoff - 3 * hour)
+        self.grant(end=self.cutoff - 2 * hour)
+        device = self.equipment("two passes")
+        running = self.booking(device, "IN_USE", self.cutoff - 3 * hour, self.cutoff - hour, slot=True)
+        usage = UsageRecord.objects.create(reservation=running, started_at=running.start_at, start_condition="NORMAL")
+        ActiveUsage.objects.create(equipment=device, usage=usage)
+        self.dispatch(batch_size=1, max_batches=1)
+        usage.refresh_from_db()
+        self.assertEqual(usage.authorization_end_reason, "OVERDUE")
+        self.dispatch(batch_size=1, max_batches=1)
+        usage.refresh_from_db()
+        self.assertEqual((usage.authorization_ended_at, usage.authorization_end_reason),
+                         (self.cutoff - 2 * hour, "QUALIFICATION_LOST"))
+        self.assertEqual(UsageAnomaly.objects.filter(usage=usage).count(), 2)
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
 
 
 class QualificationExpiryMySQLTests(_ExpiryFixtures):

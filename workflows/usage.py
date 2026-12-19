@@ -6,12 +6,14 @@ from audit import services as audit
 from audit.models import Result
 from common.context import OperationContext, RequestContext, system_context
 from common.enums import Scope
-from common.exceptions import InvalidInput, ServiceUnavailable, StateConflict
+from common.exceptions import ExpectedBusinessError, InvalidInput, ServiceUnavailable, StateConflict
 from common.transactions import business_savepoint
 from fault.models import FaultReport
 from fault.selectors import get_open_fault
 from fault.services import FaultReportResult
 from org.selectors import get_effective_leader_user_ids
+from qualification.models import Qualification
+from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
 from usage import services
 from usage.models import UsageRecord
@@ -21,6 +23,7 @@ from .c_context import (
     AuditAttempt, LockPlan, expire_in_scope, lab_operation, require_audit_actions, require_planned_users, valid_id,
 )
 from .fault import plan_fault_report, report_fault_in_transaction
+from .qualification_expiry import expire_qualifications_with_events
 from .usage_overdue import record_usage_overdue_with_events
 
 
@@ -37,17 +40,58 @@ def _start_plan(lab_id: int, reservation_id: int, actor_id: int) -> LockPlan:
 def _finish_plan(lab_id: int, usage_id: int) -> LockPlan:
     target = UsageRecord.objects.filter(
         pk=usage_id, reservation_id__in=_reservations_in_lab(lab_id).values("pk"),
-    ).values_list("reservation_id", "reservation__equipment_id", "reservation__membership__user_id").first()
+    ).values_list("reservation_id", "reservation__equipment_id", "reservation__membership__user_id",
+                  "reservation__membership_id", "reservation__equipment__category_id").first()
     if target is None:
         return LockPlan()
-    reservation_id, equipment_id, owner_id = target
+    reservation_id, equipment_id, owner_id, membership_id, category_id = target
     plan = plan_fault_report(lab_id=lab_id, equipment_id=equipment_id)
+    # Include temporary grants even if they expire while waiting for a row lock.
+    grants = tuple(_temporary_grants(lab_id, membership_id, category_id).values_list("pk", flat=True))
+    if not grants:
+        return replace(plan, user_ids=(*plan.user_ids, owner_id),
+                       reservation_ids=(*plan.reservation_ids, reservation_id),
+                       usage_ids=(*plan.usage_ids, usage_id))
+    related = _reservations_in_lab(lab_id).filter(
+        membership_id=membership_id, equipment__category_id=category_id,
+        status__in=(Reservation.Status.PENDING, Reservation.Status.APPROVED, Reservation.Status.IN_USE),
+    )
+    bookings = tuple(related.values_list("pk", "equipment_id"))
+    usages = tuple(UsageRecord.objects.filter(reservation__in=related, ended_at__isnull=True)
+                   .values_list("pk", flat=True))
     return replace(
         plan,
         user_ids=(*plan.user_ids, owner_id),
-        reservation_ids=(*plan.reservation_ids, reservation_id),
-        usage_ids=(*plan.usage_ids, usage_id),
+        equipment_ids=(*plan.equipment_ids, *(device for _, device in bookings)),
+        reservation_ids=(*plan.reservation_ids, reservation_id, *(pk for pk, _ in bookings)),
+        usage_ids=(*plan.usage_ids, usage_id, *usages),
+        qualification_ids=grants,
     )
+
+
+def _temporary_grants(lab_id, membership_id, category_id):
+    return Qualification.objects.filter(
+        membership_id=membership_id, membership__lab_id=lab_id,
+        category_id=category_id, category__lab_id=lab_id,
+        status=Qualification.Status.ACTIVE, expires_at__isnull=False,
+    )
+
+
+def _synchronize_finish_qualification(*, usage, ctx):
+    if usage.ended_at is not None:
+        return
+    booking = usage.reservation
+    ids = list(_temporary_grants(ctx.lab_id, booking.membership_id, booking.equipment.category_id)
+               .filter(expires_at__lte=ctx.now).values_list("pk", flat=True))
+    if not ids:
+        return
+    require_planned_users(booking.membership.user_id, *get_effective_leader_user_ids(ctx.lab_id))
+    system = system_context(now=ctx.now, scope=Scope.LAB, lab_id=ctx.lab_id, event_key=ctx.event_key)
+    try:
+        # The grant and all dependent bookings are still present before completion.
+        expire_qualifications_with_events(ctx=system, qualification_ids=ids)
+    except ExpectedBusinessError as error:
+        raise ServiceUnavailable() from error
 
 
 def _validate_fault_description(description: str | None) -> None:
@@ -63,7 +107,7 @@ def _record_usage_event(*, ctx, action_name, usage_id, after_data):
         raise ServiceUnavailable()
 
 
-def _record_overdue(*, usage: UsageRecord | None, ctx: OperationContext) -> None:
+def synchronize_overdue_usage(*, usage: UsageRecord | None, ctx: OperationContext) -> None:
     if usage is None or usage.ended_at is not None or ctx.now < usage.reservation.end_at:
         return
     owner_id = usage.reservation.membership.user_id
@@ -98,7 +142,7 @@ def start_usage(
 
         if expired_ids:
             reservation.refresh_from_db(fields=("status", "effective_end_at"))
-        _record_overdue(usage=get_active_usage(reservation.equipment_id), ctx=ctx)
+        synchronize_overdue_usage(usage=get_active_usage(reservation.equipment_id), ctx=ctx)
         with business_savepoint():
             services.require_usage_start_window(reservation=reservation, now=ctx.now)
             require_audit_actions("USAGE_STARTED")
@@ -134,7 +178,8 @@ def finish_usage(
         if delegated:
             attempt.action = audit.Action.USAGE_ENDED_BY_LEADER
         attempt.target_type, attempt.target_id = "USAGE_RECORD", usage.pk
-        _record_overdue(usage=usage, ctx=ctx)
+        _synchronize_finish_qualification(usage=usage, ctx=ctx)
+        synchronize_overdue_usage(usage=usage, ctx=ctx)
 
         with business_savepoint():
             if not confirmed_stopped:
