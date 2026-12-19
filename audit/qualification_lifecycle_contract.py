@@ -1,5 +1,5 @@
 """Narrow audit contract for membership-triggered qualification changes."""
-from common.context import OperationContext
+from common.context import DeniedAuditContext, OperationContext
 from common.enums import ActorRole, Scope
 from .models import Result
 
@@ -7,6 +7,18 @@ QUAL_LIFECYCLE_ACTIONS = frozenset({
     "QUALIFICATION_EXPIRED", "QUALIFICATION_INVALIDATED", "QUALIFICATION_REVOKED",
     "QUALIFICATION_REQUEST_INVALIDATED",
 })
+_REVOCATION_DENIED_REASONS = frozenset({
+    "AUTH_REQUIRED", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND", "INVALID_INPUT", "STATE_CONFLICT",
+})
+_REVOCATION_FAILED_REASONS = frozenset({"SERVICE_UNAVAILABLE", "TRANSACTION_MANAGEMENT_ERROR"})
+
+
+def validate_revocation_denial(ctx, result, reason_code, target_id):
+    reasons = _REVOCATION_DENIED_REASONS if result == Result.DENIED else _REVOCATION_FAILED_REASONS
+    if (result not in (Result.DENIED, Result.FAILED)
+            or not isinstance(ctx, DeniedAuditContext) or ctx.scope is not Scope.PLATFORM
+            or target_id is not None or reason_code not in reasons):
+        raise ValueError("Invalid qualification revocation denial metadata.")
 
 
 def validate(ctx, action, result, reason_code, before, after):

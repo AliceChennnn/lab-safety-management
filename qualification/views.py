@@ -5,7 +5,9 @@ Transactions, locking, cross-approval, audit, notices and session renewal are
 owned by ``workflows.qualification``; no write rule is duplicated here.
 """
 from django.contrib import messages
+from django.core import signing
 from django.core.paginator import Paginator
+from django.db.models import Q
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
@@ -16,10 +18,13 @@ from org.permissions import require_lab_leader, require_lab_member
 from org.selectors import get_lab_overview
 from qualification import selectors
 from qualification.forms import (
-    QualificationGrantForm, QualificationRejectForm, QualificationRequestForm,
+    QualificationGrantForm, QualificationRegrantForm, QualificationRejectForm,
+    QualificationRequestForm,
 )
-from qualification.models import QualificationRequest
+from qualification.models import Qualification, QualificationRequest
+from equipment.models import EquipmentCategory
 from workflows import qualification as workflow
+from workflows import qualification_regrant as regrant_workflow
 
 
 def _member_scope(*, user_id, lab_id):
@@ -34,12 +39,16 @@ def _member_scope(*, user_id, lab_id):
     }
 
 
-def _leader_scope(*, user_id, lab_id, request_id=None):
+def _leader_scope(*, user_id, lab_id, request_id=None, qualification_id=None):
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
     require_lab_leader(user_id, lab_id)
     if request_id is not None:
         scope["item"] = selectors.get_qualification_request_in_lab(
             lab_id=lab_id, request_id=request_id,
+        )
+    if qualification_id is not None:
+        scope["qualification"] = selectors.get_lab_qualification(
+            lab_id=lab_id, qualification_id=qualification_id,
         )
     return scope
 
@@ -184,3 +193,81 @@ def grant(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
     )
     messages.success(request, f"资格 #{qualification.pk} 已授予。")
     return redirect("qualification:request_list", lab_id=lab_id)
+
+
+@business_read_page("qualification/leader_list.html")
+def leader_list(request, *, user_id, lab_id):
+    scope = _leader_scope(user_id=user_id, lab_id=lab_id)
+    now = timezone.now()
+    return {
+        **scope,
+        "current": selectors.list_lab_current_qualifications(lab_id=lab_id, now=now),
+        "history": selectors.list_lab_qualification_history(lab_id=lab_id),
+    }
+
+
+@business_read_page("qualification/leader_detail.html")
+def leader_detail(request, *, user_id, lab_id, qualification_id):
+    scope = _leader_scope(user_id=user_id, lab_id=lab_id, qualification_id=qualification_id)
+    return {**scope, "qualification": scope["qualification"]}
+
+
+_revoke_post = protected_page(
+    methods=("POST",), post_scope=_leader_scope,
+    result_list="qualification:leader_detail",
+    result_params=("lab_id", "qualification_id"), result_label="查看资格详情",
+)
+
+
+@_revoke_post
+def revoke(request, *, request_ctx, lab_id, qualification_id, scope):
+    if not StrictForm(request.POST).is_valid():
+        raise InvalidInput()
+    regrant_workflow.revoke_qualification(
+        request_ctx=request_ctx, lab_id=lab_id, qualification_id=qualification_id,
+    )
+    messages.success(request, f"资格 #{qualification_id} 已撤销。")
+    return redirect("qualification:leader_detail", lab_id=lab_id, qualification_id=qualification_id)
+
+
+@protected_page(
+    "qualification/regrant_form.html", methods=("GET", "HEAD", "POST"),
+    post_scope=_leader_scope,
+    result_list="qualification:leader_detail",
+    result_params=("lab_id", "qualification_id"), result_label="查看资格详情",
+)
+def regrant(request, *, lab_id, user_id=None, request_ctx=None, scope=None, qualification_id):
+    target = selectors.get_lab_qualification(lab_id=lab_id, qualification_id=qualification_id)
+    if request.method != "POST":
+        scope = _leader_scope(user_id=user_id, lab_id=lab_id, qualification_id=qualification_id)
+        now = timezone.now()
+        current_id = Qualification.objects.filter(
+            membership_id=target.membership_id, category_id=target.category_id, status="ACTIVE", active_marker=1,
+            valid_from__lte=now,
+        ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now)).values_list("pk", flat=True).first()
+        version = EquipmentCategory.objects.values_list("training_version", flat=True).get(pk=target.category_id, lab_id=lab_id)
+        token = signing.dumps([target.membership_id, target.category_id, current_id, version], salt="qualification.regrant")
+        return {**scope, "qualification": target, "form": QualificationRegrantForm(initial={"expected_state": token})}
+    form = QualificationRegrantForm(request.POST)
+    if not form.is_valid():
+        return render(request, "qualification/regrant_form.html",
+                      {**scope, "qualification": target, "form": form}, status=400)
+    try:
+        expected_member, expected_category, expected_current, expected_version = signing.loads(
+            form.cleaned_data["expected_state"], salt="qualification.regrant",
+        )
+    except (signing.BadSignature, TypeError, ValueError):
+        raise InvalidInput() from None
+    if (expected_member, expected_category) != (target.membership_id, target.category_id):
+        raise InvalidInput()
+    result = regrant_workflow.regrant_qualification(
+        request_ctx=request_ctx, lab_id=lab_id,
+        beneficiary_membership_id=target.membership_id, category_id=target.category_id,
+        trainer=form.cleaned_data["trainer"], training_date=form.cleaned_data["training_date"],
+        training_evidence=form.cleaned_data["training_evidence"],
+        expires_at=form.cleaned_data.get("expires_at"),
+        expected_current_id=expected_current, expected_training_version=expected_version,
+    )
+    messages.success(request, f"资格 #{result.qualification.pk} 已重新授予，历史记录已保留。")
+    return redirect("qualification:leader_detail", lab_id=lab_id,
+                    qualification_id=result.qualification.pk)

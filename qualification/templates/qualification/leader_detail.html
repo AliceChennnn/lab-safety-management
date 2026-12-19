@@ -1,0 +1,18 @@
+{% extends "workspace.html" %}
+{% block title %}资格详情{% endblock %}
+{% block content %}
+<h1>{{ lab.name }} · 资格 #{{ qualification.id }}</h1>
+<p>成员：{{ qualification.username }}；类别：{{ qualification.category_name }}；
+状态：{{ qualification.status }}{% if qualification.invalidated_reason %}（{{ qualification.invalidated_reason }}）{% endif %}</p>
+<p>培训版本：{{ qualification.training_version }}；有效期：{{ qualification.valid_from }} 至
+{{ qualification.expires_at|default:"永久" }}；授予时间：{{ qualification.granted_at }}</p>
+{% if qualification.status == "ACTIVE" %}
+<form method="post" action="{% url 'qualification:revoke' lab.id qualification.id %}" class="card">
+{% csrf_token %}
+<p>主动撤销将终止当前资格并联动未执行预约及实际使用重评，历史记录不会删除。</p>
+<button class="button" type="submit">确认主动撤销资格</button>
+</form>
+{% endif %}
+<p><a class="button" href="{% url 'qualification:regrant' lab.id qualification.id %}">重新授予／变更期限</a>
+<a class="button button--secondary" href="{% url 'qualification:leader_list' lab.id %}">返回资格管理</a></p>
+{% endblock %}

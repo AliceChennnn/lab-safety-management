@@ -125,6 +125,66 @@ def list_own_qualification_history(*, user_id: int) -> list[QualificationSummary
     return _summaries(qualifications)
 
 
+@dataclass(frozen=True, slots=True)
+class LabQualificationRow:
+    id: int
+    membership_id: int
+    username: str
+    category_id: int
+    category_name: str
+    status: str
+    invalidated_reason: str
+    valid_from: datetime
+    expires_at: datetime | None
+    granted_at: datetime
+    training_version: int
+
+
+def _lab_rows(rows: QuerySet[Qualification]) -> list[LabQualificationRow]:
+    values = rows.select_related("membership__user", "category").order_by("-granted_at", "-pk").values(
+        "id", "membership_id", "membership__user__username", "category_id",
+        "category_name_snapshot", "status", "invalidated_reason", "valid_from",
+        "expires_at", "granted_at", "training_version",
+    )
+    return [
+        LabQualificationRow(
+            id=row["id"], membership_id=row["membership_id"], username=row["membership__user__username"],
+            category_id=row["category_id"], category_name=row["category_name_snapshot"],
+            status=row["status"], invalidated_reason=row["invalidated_reason"],
+            valid_from=row["valid_from"], expires_at=row["expires_at"],
+            granted_at=row["granted_at"], training_version=row["training_version"],
+        )
+        for row in values
+    ]
+
+
+def list_lab_current_qualifications(*, lab_id: int, now: datetime) -> list[LabQualificationRow]:
+    _validate_id(lab_id)
+    now = _as_utc(now)
+    rows = Qualification.objects.filter(
+        membership__lab_id=lab_id, category__lab_id=lab_id,
+        status=Qualification.Status.ACTIVE, active_marker=1, valid_from__lte=now,
+    ).filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+    return _lab_rows(rows)
+
+
+def list_lab_qualification_history(*, lab_id: int) -> list[LabQualificationRow]:
+    _validate_id(lab_id)
+    rows = Qualification.objects.filter(membership__lab_id=lab_id, category__lab_id=lab_id)
+    return _lab_rows(rows)
+
+
+def get_lab_qualification(*, lab_id: int, qualification_id: int) -> LabQualificationRow:
+    _validate_id(lab_id)
+    _validate_id(qualification_id)
+    row = Qualification.objects.filter(
+        pk=qualification_id, membership__lab_id=lab_id, category__lab_id=lab_id,
+    ).select_related("membership__user", "category").first()
+    if row is None:
+        raise ResourceNotFound()
+    return _lab_rows(Qualification.objects.filter(pk=row.pk))[0]
+
+
 def list_due_qualification_ids(
     *, now: datetime, lab_id: int | None = None, after_id: int = 0, limit: int = 100,
 ) -> list[int]:

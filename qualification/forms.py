@@ -46,6 +46,24 @@ class QualificationRejectForm(StrictForm):
     )
 
 
+class QualificationRegrantForm(StrictForm):
+    expected_state = forms.CharField(widget=forms.HiddenInput)
+    trainer = RequiredText(label="培训人员／确认人", max_length=100, strip=False)
+    training_date = forms.DateField(
+        label="培训完成日期", input_formats=_DATE_FORMATS,
+        widget=forms.DateInput(attrs={"type": "date"}),
+    )
+    training_evidence = RequiredText(
+        label="培训证明引用或确认信息", max_length=500, strip=False,
+        widget=forms.Textarea(attrs={"maxlength": "500", "rows": 3}),
+    )
+    expires_at = forms.DateTimeField(
+        label="临时资格截止时间（留空表示永久资格）", required=False,
+        input_formats=_DATETIME_FORMATS,
+        widget=forms.DateTimeInput(attrs={"type": "datetime-local"}),
+    )
+
+
 class QualificationGrantForm(StrictForm):
     beneficiary_membership_id = forms.TypedChoiceField(label="受益成员", choices=(), coerce=int)
     category_id = forms.TypedChoiceField(label="设备类别", choices=(), coerce=int)

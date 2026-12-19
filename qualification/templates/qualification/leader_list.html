@@ -1,0 +1,25 @@
+{% extends "workspace.html" %}
+{% block title %}资格管理{% endblock %}
+{% block content %}
+<h1>{{ lab.name }} · 资格管理</h1>
+<p><a class="button" href="{% url 'qualification:grant' lab.id %}">首次直接授予资格</a>
+<a class="button button--secondary" href="{% url 'qualification:request_list' lab.id %}">申请审批列表</a></p>
+<h2>当前有效资格</h2>
+{% if current %}
+<ul class="card">
+{% for row in current %}
+<li><a href="{% url 'qualification:leader_detail' lab.id row.id %}">{{ row.username }} · {{ row.category_name }}</a>
+（培训版本 {{ row.training_version }}，截止 {{ row.expires_at|default:"永久" }}）</li>
+{% endfor %}
+</ul>
+{% else %}<p>暂无当前有效资格。</p>{% endif %}
+<h2>历史资格及状态</h2>
+{% if history %}
+<ul class="card">
+{% for row in history %}
+<li><a href="{% url 'qualification:leader_detail' lab.id row.id %}">{{ row.username }} · {{ row.category_name }}</a>
+（{{ row.status }}{% if row.invalidated_reason %} / {{ row.invalidated_reason }}{% endif %}，培训版本 {{ row.training_version }}）</li>
+{% endfor %}
+</ul>
+{% else %}<p>暂无历史资格。</p>{% endif %}
+{% endblock %}
