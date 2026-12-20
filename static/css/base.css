@@ -195,6 +195,43 @@ a {
     margin-block-start: 1rem;
 }
 
+.site-sidebar details {
+    overflow-wrap: anywhere;
+}
+
+.site-sidebar summary {
+    cursor: pointer;
+    padding: 0.75rem;
+    font-weight: 600;
+    border-radius: var(--radius);
+}
+
+.site-sidebar summary:hover {
+    background: #304e71;
+}
+
+.lab-switch {
+    background: var(--color-header);
+    border: 1px solid #46617e;
+    border-radius: var(--radius);
+    margin-block-end: 1rem;
+}
+
+.lab-switch small {
+    display: inline-block;
+    color: #7de1d5;
+    margin-inline-end: 1rem;
+}
+
+.nav-group + .nav-group {
+    border-block-start: 1px solid #344c68;
+}
+
+.nav-group .nav-list {
+    margin: 0 0 0.5rem 0.875rem;
+    font-size: 0.9375rem;
+}
+
 /* 与 common.js 的窄屏断点一致。 */
 @media (max-width: 48rem) {
     .site-header__nav {

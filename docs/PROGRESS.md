@@ -1,5 +1,23 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 M4 A-2 导航及公告历史（TESTED，待 PR 评审）
+
+- PR #74 合并后已快进至主线 `c3526ca`，与原基点 `05b1ff3` 文件内容一致。A 提供的人工 MySQL 专项验收结果为 69/69 通过（149.215 秒，OK），覆盖新增的角色降级、退出、移除及归档测试。执行命令如下。
+
+```text
+python manage.py test org.test_lab_pages_mysql org.test_creation_pages_mysql org.test_join_pages_mysql notice.test_notification_pages_mysql notice.test_announcements_mysql --noinput -v 2
+```
+
+- PR #74 开始核查时仍开放。分支 `feature/m4-a-navigation` 基于其最新提交 `05b1ff3`，当时远端 main 为 `94812df`。关联 §1.2、§08、UC-03～05/20/21、BR-ORG-10、BR-NOTICE-01～04、SEC-REQ-04～06/13～15/24。
+- 复用请求身份与 `org.selectors.list_my_labs`。实验室路径优先，全局侧栏链接可携带单一有效 `lab_id`，不写 Session。失效或非法选择不显示当地菜单。保留原业务页授权、审批及未读角标，归类五类已有历史，手动公告详情按管理权限链接至原管理页。
+- 首轮 93 项中加入审批角标断言失败 1 项。补齐模拟身份和成员查询，保留原断言。扩展后 Windows 项目虚拟环境 `python manage.py check` 及 `git diff --check` 通过，以下离线回归 262/262 通过（2.969 秒），含 A-1 的 161 项。
+
+```text
+python manage.py test org.test_permissions org.test_governance notice.test_announcements notice.test_announcement_workflows accounts.test_inputs equipment.test_page_forms qualification.test_page_forms org.test_navigation org.test_page_urls org.test_page_forms notice.test_page_urls common.test_ui_components common.tests common.test_context accounts.tests accounts.test_authentication notice.test_announcement_pages org.test_join_pages org.test_governance_pages --noinput -v 2
+```
+
+- Chrome 示例页 9 项交互检查通过，含多组展开、独立收起、当前项、窄屏宽度、折叠偏好写入和 Escape 恢复焦点。多标签隔离以同一用户交替请求不同 URL 模拟。实际登录多标签与跨浏览器走查待执行。
+
 ## 2026-12-20 M4 A-1 认证模板增量（TESTED，已收到人工复测结果）
 
 - A 提供的人工评审复测结果为 `Ran 161 tests in 2.709s OK`。下方单独记录开发阶段测试结果。

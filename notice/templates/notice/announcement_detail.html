@@ -11,6 +11,9 @@
     </p>
     {% if row.status == "WITHDRAWN" %}<p>已撤回 · {{ row.withdrawn_at|date:"Y-m-d H:i" }}，仅供管理者查阅。</p>{% endif %}
     <p>{{ row.content|linebreaksbr }}</p>
+    {% if not manage and manage_url and row.source == "MANUAL" %}
+        <a class="button button--secondary" href="{% if lab %}{% url 'announcements:manage_detail' lab.id row.id %}{% else %}{% url 'announcements:manage_detail' row.id %}{% endif %}">编辑或撤回公告</a>
+    {% endif %}
 </article>
 {% if edit_form %}
     <details class="card">

@@ -1,27 +1,25 @@
-<ul class="nav-list">
-    <li><a class="nav-link" href="{% url 'announcements:list' %}">平台公告</a></li>
-    {% if lab.is_member %}<li><a class="nav-link" href="{% url 'announcements:list' lab.id %}">实验室公告</a></li>{% endif %}
-    {% if platform %}
-    <li><a class="nav-link" href="{% url 'org:governance_labs' %}">实验室治理</a></li>
-    <li><a class="nav-link" href="{% url 'org:creation_review_list' %}"{% if request.resolver_match.view_name == 'org:creation_review_list' %} aria-current="page"{% endif %}>实验室创建审批{% include "components/pending_badge.html" %}</a></li>
-    <li><a class="nav-link" href="{% url 'accounts:platform_accounts' %}"{% if request.resolver_match.view_name == 'accounts:platform_accounts' %} aria-current="page"{% endif %}>账号管理</a></li>
-    <li><a class="nav-link" href="{% url 'audit:platform_list' %}"{% if request.resolver_match.view_name == 'audit:platform_list' %} aria-current="page"{% endif %}>审计查询</a></li>
-    {% else %}
-    <li><a class="nav-link" href="{% url 'org:membership_history' %}">我的历史成员关系</a></li>
-    <li><a class="nav-link" href="{% url 'org:my_labs' %}"{% if request.resolver_match.view_name == 'org:my_labs' %} aria-current="page"{% endif %}>我的实验室</a></li>
-    <li><a class="nav-link" href="{% url 'org:lab_discovery' %}"{% if request.resolver_match.view_name == 'org:lab_discovery' %} aria-current="page"{% endif %}>实验室发现</a></li>
-    <li><a class="nav-link" href="{% url 'org:my_creation_requests' %}"{% if request.resolver_match.view_name == 'org:my_creation_requests' %} aria-current="page"{% endif %}>我的创建申请</a></li>
-    <li><a class="nav-link" href="{% url 'org:my_join_requests' %}"{% if request.resolver_match.view_name == 'org:my_join_requests' %} aria-current="page"{% endif %}>我的加入申请</a></li>
-    <li><a class="nav-link" href="{% url 'leave:history' %}">我的请假历史</a></li>
-    {% if lab.is_member %}<li><a class="nav-link" href="{% url 'leave:mine' lab.id %}">我的请假</a></li>
-    <li><a class="nav-link" href="{% url 'equipment:category_list' lab.id %}">设备类别与设备</a></li>
-    <li><a class="nav-link" href="{% url 'qualification:mine' lab.id %}"{% if request.resolver_match.view_name == 'qualification:mine' %} aria-current="page"{% endif %}>我的资格</a></li>
-    {% if role == "LEADER" %}<li><a class="nav-link" href="{% url 'qualification:leader_list' lab.id %}"{% if request.resolver_match.view_name == 'qualification:leader_list' %} aria-current="page"{% endif %}>资格管理</a></li>{% endif %}{% endif %}
-    {% if review_lab %}
-        <li><a class="nav-link" href="{% url 'leave:reviews' review_lab.id %}">请假审批</a></li>
-        <li><a class="nav-link" href="{% url 'org:lab_home' review_lab.id %}">{{ review_lab.name }}</a></li>
-        <li><a class="nav-link" href="{% url 'org:join_review_list' review_lab.id %}"{% if request.resolver_match.view_name == 'org:join_review_list' %} aria-current="page"{% endif %}>加入审批{% include "components/pending_badge.html" %}</a></li>
-        <li><a class="nav-link" href="{% url 'audit:lab_list' review_lab.id %}"{% if request.resolver_match.view_name == 'audit:lab_list' %} aria-current="page"{% endif %}>审计查询</a></li>
-    {% endif %}
-    {% endif %}
-</ul>
+{% load navigation %}
+{% workspace_navigation as menu %}
+{% if menu.labs %}
+    <details class="lab-switch">
+        <summary>
+            {% if menu.current %}
+                <small>切换实验室 · {% if menu.current.role == "LEADER" %}负责人{% else %}普通成员{% endif %}</small><br>
+                {{ menu.current.lab__name }}
+            {% else %}选择实验室{% endif %}
+        </summary>
+        {% for item in menu.labs %}
+            <a class="nav-link" href="{% url 'org:lab_home' item.lab_id %}">{{ item.lab__name }}</a>
+        {% endfor %}
+    </details>
+{% endif %}
+{% for group in menu.groups %}
+    <details class="nav-group" data-group="{{ group.key }}"{% if group.active or group.default_open %} open{% endif %}>
+        <summary>{{ group.label }}</summary>
+        <ul class="nav-list">
+            {% for link in group.links %}
+                <li><a class="nav-link" href="{{ link.url }}"{% if link.active %} aria-current="page"{% endif %}>{{ link.label }}{% if link.badge %}{% include "components/pending_badge.html" %}{% endif %}</a></li>
+            {% endfor %}
+        </ul>
+    </details>
+{% endfor %}
