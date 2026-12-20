@@ -8,19 +8,20 @@
     <span class="status {% if occupation.state == 'occupied' %}status--info{% elif occupation.state == 'free' %}status--history{% else %}status--warning{% endif %}">当前实际占用：{% if occupation.state == 'occupied' %}有实际占用{% elif occupation.state == 'free' %}无实际占用{% else %}暂无法确认{% endif %}</span>
 </p>
 {% if conflict %}
-<p class="message message--warning" role="status">预约发生冲突，请核对时段或选择其他设备。</p>
+<p class="message message--warning" role="alert">预约发生冲突，请核对时段或选择其他设备。{% if slot_conflict %} {{ slot_conflict }} 已保留所选时段。{% endif %}</p>
 {% if recommendations %}
-<h2>同类设备推荐</h2>
 <p>以下推荐仅预填设备和时段，不代表预约已成功；提交时仍会重新校验资格、请假、设备开放、实验室权限和预约冲突。</p>
-<ul class="record-list">
-    {% for rec in recommendations %}
-    <li><a href="{{ rec.url }}">{{ rec.name }}</a>（{{ rec.location|default:"未填写位置" }} · {{ rec.start_at|date:"Y-m-d H:i" }} 至 {{ rec.end_at|date:"Y-m-d H:i" }}）</li>
-    {% endfor %}
-</ul>
 {% else %}
 <p class="muted">当前没有可推荐的同类设备，可返回设备列表查看其他设备或稍后再试。</p>
 {% endif %}
+{% include "reservation/alternatives.html" %}
+{% elif slot_conflict %}
+<p class="message message--warning" role="alert">{{ slot_conflict }} 已保留所选时段。</p>
 {% endif %}
+{% if qualification_action %}
+<p class="form-actions"><a class="button" href="{{ qualification_action.url }}">{{ qualification_action.label }}</a></p>
+{% endif %}
+{% if qualification_action.hint %}<p>{{ qualification_action.hint }}</p>{% endif %}
 {% if open_for_booking is None %}
 <p class="message message--warning" role="status">预约开放状态暂无法确认，请稍后再试。</p>
 {% elif not open_for_booking and not form.is_bound %}
@@ -36,8 +37,23 @@
 {% endif %}
 <p>请选择未来 14 天内的整点或半点，单次 30 分钟至 4 小时；可在周视图中选择连续时段自动填入，也可直接手动输入时间。</p>
 {% if form.slot_starts.errors %}<div class="message message--danger" role="alert">{{ form.slot_starts.errors|join:" " }}</div>{% endif %}
-{% if open_for_booking is True or form.is_bound %}
-<form method="post" class="card" autocomplete="off">
+{% if slot_conflict %}
+<form method="get" action="{% url 'reservation:availability' lab.id equipment.id %}" class="card" autocomplete="off">
+    {{ form.non_field_errors }}
+    <div class="form-field">
+        {{ form.start_at.label_tag }}
+        {{ form.start_at }}
+        {{ form.start_at.errors }}
+    </div>
+    <div class="form-field">
+        {{ form.end_at.label_tag }}
+        {{ form.end_at }}
+        {{ form.end_at.errors }}
+    </div>
+    <div class="form-actions"><button class="button" type="submit">改时段并查询</button></div>
+</form>
+{% elif open_for_booking is True or form.is_bound %}
+<form method="post" action="{% url 'reservation:create' lab.id equipment.id %}" class="card" autocomplete="off">
     {% csrf_token %}
     {% include "components/form_fields.html" %}
     <div class="form-actions">
@@ -53,7 +69,7 @@
 {% endif %}
 <p class="form-actions">
     <a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">返回周视图</a>
-    <a class="button button--secondary" href="{% url 'reservation:availability' lab.id equipment.id %}">返回时段查询</a>
+    <a class="button button--secondary" href="{% url 'reservation:availability' lab.id equipment.id %}{% if form.interval_query %}?{{ form.interval_query }}{% endif %}">返回时段查询</a>
     <a class="button button--secondary" href="{% url 'reservation:mine' lab.id %}">我的预约</a>
 </p>
 {% endblock %}

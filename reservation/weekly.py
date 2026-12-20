@@ -99,6 +99,8 @@ def build_week_projection(*, equipment_id: int, week_start, now, open_for_bookin
                 "start_at": start,
                 "start_value": local_start.strftime("%Y-%m-%dT%H:%M"),
                 "end_value": local_end.strftime("%Y-%m-%dT%H:%M"),
+                "start_iso": local_start.isoformat(),
+                "end_iso": local_end.isoformat(),
                 "time_label": local_start.strftime("%H:%M"),
             })
 

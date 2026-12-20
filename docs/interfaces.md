@@ -783,17 +783,18 @@ C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / L
 | 入口 | 路由与参数 |
 | --- | --- |
 | 单设备预约周视图 | `reservation:week`，路径 `/labs/<lab_id>/equipment/<equipment_id>/week/`。可选查询参数 `week=YYYY-MM-DD`，规范到该日期所在周的周一；非法、重复或额外参数返回 400。页面按本地时区（Asia/Shanghai）展示周一至周日、每日 48 个 30 分钟时段，支持上一周、下一周和返回本周。 |
-| 正常预约表单预填 | `reservation:create`，路径 `/labs/<lab_id>/equipment/<equipment_id>/reservations/new/`。GET 仅接受成对查询参数 `start_at`、`end_at`，值为 URL 编码的带时区 ISO 8601 时间；缺一、重复、非法、未知参数或结束不晚于开始返回 400。 |
+| 正常预约表单预填 | `reservation:create`，路径 `/labs/<lab_id>/equipment/<equipment_id>/reservations/new/`。GET 仅接受成对查询参数 `start_at`、`end_at`，规范值为 URL 编码的带时区 ISO 8601 时间；兼容旧版 `datetime-local` 无时区值（按当前本地时区补全）；缺一、重复、非法、未知参数或结束不晚于开始返回 400。 |
 
 - 目标设备通过路由中的 `equipment_id` 指定；预填只初始化页面表单，不创建预约，不改变当前设备开放、实际占用或预约记录。POST 仍由原 `workflows.reservation.submit_reservation` 在服务端锁内重新校验实验室权限、资格、已批准请假、设备开放、故障、实际占用和时段冲突。
-- 两个推荐场景统一使用同一跳转格式：预约提交因时段冲突返回 409 时，B 调用 `recommend_for_reservation_conflict` 生成同类设备链接；C 的开始受阻入口调用 `recommend_for_blocked_start` 取得推荐后，也按相同路径和查询参数生成链接。推荐项的 `equipment_id` 放入路由，`start_at`/`end_at` 经 URL 编码放入查询参数；可复用 `reservation.prefill.create_prefill_url(*, lab_id, equipment_id, start_at, end_at)`，或使用等价的 `reverse("reservation:create", ...)` + `urlencode`。
+- 两个推荐场景统一使用同一跳转格式：预约提交因时段冲突返回 409 时，B 调用 `recommend_for_reservation_conflict` 生成同类设备链接；可用性查询冲突和创建页冲突推荐共用 `reservation.prefill.create_prefill_url(*, lab_id, equipment_id, start_at, end_at)`；C 的开始受阻入口调用 `recommend_for_blocked_start` 取得推荐后也使用同一函数生成链接。生成格式由 `reservation.prefill.prefill_query` 统一，只包含 URL 编码的 `start_at` 与 `end_at`；不得携带 `slot_starts`、其他表单字段或用户隐私数据。
 - 示例（Asia/Shanghai）：
 
 ```text
 /labs/1/equipment/2/reservations/new/?start_at=2026-12-21T10%3A00%3A00%2B08%3A00&end_at=2026-12-21T11%3A00%3A00%2B08%3A00
 ```
 
-- 值应为 URL 编码后的带时区 ISO 8601（如 `2026-12-21T10:00:00+08:00`，编码后 `2026-12-21T10%3A00%3A00%2B08%3A00`）。周视图的连续选段通过可选隐藏字段 `slot_starts` 提交逗号分隔的 30 分钟时段起点；B 校验连续、升序、不重复且与起止时间一致，手填时间可不带该字段。页面当前占用和开放状态仅供参考，正式预约与开始使用仍由服务端重新校验。
+- 规范生成值始终为 URL 编码后的带时区 ISO 8601（如 `2026-12-21T10:00:00+08:00`，编码后 `2026-12-21T10%3A00%3A00%2B08%3A00`）；页面输入框仍以本地 `datetime-local` 显示，并兼容旧版无时区查询值。周视图的连续选段通过可选隐藏字段 `slot_starts` 提交逗号分隔的 30 分钟时段起点；B 校验连续、升序、不重复且与起止时间一致，手填时间可不带该字段。周视图可选时段另提供同契约的预约页预填链接；可用性查询页的冲突推荐链接也使用规范预填格式。页面当前占用和开放状态仅供参考，正式预约与开始使用仍由服务端重新校验。
+- 需 C 联调确认：C 的开始受阻推荐页使用上述 `create_prefill_url`（不自行拼接无时区 `datetime-local` 查询串），点击推荐设备后进入 B 的 `reservation:create` 并预填原时段；提交时仍由 B 的服务层重新校验权限、资格、请假、设备开放、故障和冲突。C 侧页面不得依赖 B 的预填作为授权或成功凭据。
 
 ### 基础占用与故障接口
 

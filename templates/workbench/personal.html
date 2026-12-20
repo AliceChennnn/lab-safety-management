@@ -34,7 +34,7 @@
         </section>
     </div>
     <nav class="board-links" aria-label="个人快捷入口">
-        <a class="button button--secondary button--compact" href="{% url 'org:lab_discovery' %}">实验室发现</a>
+        {% if home_labs %}<a class="button button--secondary button--compact" href="{% url 'org:lab_discovery' %}">实验室发现</a>{% endif %}
         <a class="button button--secondary button--compact" href="{% url 'org:my_join_requests' %}">我的加入申请</a>
         <a class="button button--secondary button--compact" href="{% url 'qualification:my_history' %}">资格历史</a>
         {% if current %}

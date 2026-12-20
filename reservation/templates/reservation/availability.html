@@ -4,12 +4,22 @@
 <h1>查询预约时段</h1>
 <p>{{ equipment.name }} · {{ equipment.asset_code }}</p>
 {% if open_for_booking %}
-<form method="get" class="card filter-bar">
+<form id="availability-interval" method="get" class="card filter-bar">
     {% include "components/form_fields.html" %}
     <button class="button" type="submit">查询时段</button>
 </form>
-{% if result %}<p class="message message--info" role="status">{{ result }}</p>{% endif %}
-<p class="form-actions"><a class="button" href="{% url 'reservation:create' lab.id equipment.id %}">提交预约</a><a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">查看周视图</a></p>
+{% if result %}<p class="message {% if slot_conflict %}message--warning{% else %}message--info{% endif %}" role="status">{{ result }}</p>{% endif %}
+{% if slot_conflict %}
+    <p class="form-actions"><a class="button button--secondary" href="#id_start_at">改时段</a></p>
+    {% include "reservation/alternatives.html" %}
+{% elif result or not form.is_bound %}
+    <p class="form-actions">
+        <button class="button" type="submit" form="availability-interval" formaction="{% url 'reservation:create' lab.id equipment.id %}">提交预约</button>
+        <a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">查看周视图</a>
+    </p>
+{% else %}
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">查看周视图</a></p>
+{% endif %}
 {% else %}
 <p class="message message--warning" role="status">{% if open_for_booking is None %}预约开放状态暂无法确认，请稍后再试。{% else %}当前设备未开放预约。{% endif %}</p>
 <p class="form-actions"><a class="button button--secondary" href="{% url 'fault:device_status' lab.id equipment.id %}">查看故障状态</a></p>

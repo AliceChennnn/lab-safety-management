@@ -1,0 +1,13 @@
+{% if pending_requests %}
+<section class="card">
+    <h2>我的待审资格申请</h2>
+    <ul>
+        {% for item in pending_requests %}
+        <li><a href="{% url 'qualification:request_detail' lab.id item.id %}">{{ item.category__name }} · 申请 #{{ item.id }}</a>
+            {% include "components/request_status.html" with status="PENDING" only %}
+            <small>{{ item.created_at|date:"Y-m-d H:i" }} 提交</small>
+        </li>
+        {% endfor %}
+    </ul>
+</section>
+{% endif %}

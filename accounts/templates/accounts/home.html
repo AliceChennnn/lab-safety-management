@@ -21,14 +21,21 @@
             </section>
         {% else %}
             {% include "components/page_header.html" with heading="工作台" %}
+            {% if not home_labs and not current %}
+                <section class="card" aria-labelledby="join-lab-heading">
+                    <h2 id="join-lab-heading">尚未加入实验室</h2>
+                    <div class="form-actions">
+                        <a class="button" href="{% url 'org:lab_discovery' %}">找实验室</a>
+                        <a class="button button--secondary" href="{% url 'org:creation_request_create' %}">申请创建实验室</a>
+                    </div>
+                </section>
+            {% endif %}
             {% include "workbench/personal.html" %}
             {% if current %}
                 {% if management %}{% include "workbench/management.html" %}{% endif %}
                 {% include "workbench/lab.html" %}
             {% elif home_labs %}
                 <p class="empty-state">请从模块导航选择实验室，查看当地公告和可用操作。</p>
-            {% else %}
-                <p class="empty-state">尚未加入实验室。可在<a href="{% url 'org:lab_discovery' %}">实验室发现</a>提交加入申请。</p>
             {% endif %}
         {% endif %}
     {% endif %}

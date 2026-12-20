@@ -22,6 +22,7 @@ from qualification.forms import (
     QualificationRequestForm,
 )
 from qualification.models import Qualification, QualificationRequest
+from qualification.services import ExistingQualificationRecord, PendingQualificationRequest
 from equipment.models import EquipmentCategory
 from workflows import qualification as workflow
 from workflows import qualification_regrant as regrant_workflow
@@ -59,17 +60,14 @@ def _page(request, rows):
     return page
 
 
-def _request_form_context(scope, form):
-    return {**scope, "form": form}
-
-
 @business_read_page("qualification/mine.html")
 def mine(request, *, user_id, lab_id):
     scope = _member_scope(user_id=user_id, lab_id=lab_id)
     rows = selectors.list_current_qualifications(
         user_id=user_id, lab_id=lab_id, now=timezone.now(),
     )
-    return {**scope, "page_obj": _page(request, rows)}
+    pending = selectors.own_pending_requests(lab_id=lab_id, membership_id=scope["membership_id"])
+    return {**scope, "page_obj": _page(request, rows), "pending_requests": list(pending)}
 
 
 @business_read_page("qualification/my_detail.html")
@@ -88,6 +86,24 @@ def my_history(request, *, user_id):
     return {"page_obj": _page(request, rows)}
 
 
+def _application_page(scope, lab_id, categories, *, selected=None, data=None):
+    member_id = scope["membership_id"]
+    pending = list(selectors.own_pending_requests(lab_id=lab_id, membership_id=member_id))
+    historical = set(Qualification.objects.filter(
+        membership_id=member_id, category__lab_id=lab_id,
+    ).values_list("category_id", flat=True))
+    unavailable = historical | {row["category_id"] for row in pending}
+    choices = [row for row in categories if row["id"] not in unavailable]
+    selected_unavailable = any(str(pk) == selected for pk in unavailable)
+    form = None
+    if data is not None or (choices and not selected_unavailable):
+        form = QualificationRequestForm(data, categories=choices, initial={"category_id": selected})
+    return {
+        **scope, "form": form, "pending_requests": pending, "show_history": bool(historical),
+        "has_categories": bool(choices), "other_categories": selected_unavailable and bool(choices),
+    }
+
+
 @protected_page(
     "qualification/request_form.html", methods=("GET", "HEAD", "POST"), post_scope=_member_scope,
     result_list="qualification:mine", result_params=("lab_id",), result_label="返回我的资格",
@@ -96,16 +112,21 @@ def request_create(request, *, lab_id, user_id=None, request_ctx=None, scope=Non
     categories = selectors.list_grant_categories(lab_id=lab_id)
     if request.method != "POST":
         scope = _member_scope(user_id=user_id, lab_id=lab_id)
-        selected = request.GET.get("category")
-        initial = {"category_id": selected} if any(str(row["id"]) == selected for row in categories) else {}
-        return _request_form_context(scope, QualificationRequestForm(categories=categories, initial=initial))
+        return _application_page(scope, lab_id, categories, selected=request.GET.get("category"))
     form = QualificationRequestForm(request.POST, categories=categories)
     if not form.is_valid():
-        return render(request, "qualification/request_form.html",
-                      _request_form_context(scope, form), status=400)
-    row = workflow.submit_qualification_request(
-        request_ctx=request_ctx, lab_id=lab_id, **form.cleaned_data,
-    )
+        context = _application_page(scope, lab_id, categories, data=request.POST)
+        return render(request, "qualification/request_form.html", context, status=400)
+    try:
+        row = workflow.submit_qualification_request(
+            request_ctx=request_ctx, lab_id=lab_id, **form.cleaned_data,
+        )
+    except PendingQualificationRequest as error:
+        messages.info(request, "这个类别已有待审申请，请在这里查看进度。")
+        return redirect("qualification:request_detail", lab_id=lab_id, request_id=error.request_id)
+    except ExistingQualificationRecord:
+        messages.info(request, "这个类别已有资格记录。如需重新授予或延长，请联系本实验室负责人。")
+        return redirect("qualification:mine", lab_id=lab_id)
     return redirect("qualification:request_detail", lab_id=lab_id, request_id=row.pk)
 
 

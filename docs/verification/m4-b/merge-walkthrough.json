@@ -1,0 +1,50 @@
+{
+  "date": "2026-12-20",
+  "pr": 81,
+  "branch": "feature/reservation-week-view",
+  "environment": {
+    "django": "local runserver against disposable MySQL 8.0.46 InnoDB",
+    "browser": "built-in Chromium browser (browser-operator)",
+    "viewport": "493x644",
+    "base_url": "http://127.0.0.1:54185",
+    "database_disposable": true
+  },
+  "checks": [
+    {
+      "name": "week_view_real_reservation_and_privacy",
+      "result": "pass",
+      "observed": "周视图展示 2026-12-21 至 2026-12-27；2026-12-21 10:00/10:30 为已占用，其他可预约；当前实际占用显示有实际占用且不影响未来时段；页面不包含 private-booker 用户名",
+      "evidence": "week-merge-mobile.png"
+    },
+    {
+      "name": "continuous_slot_selection_and_prefill_link",
+      "result": "pass",
+      "observed": "点击 2026-12-22 10:00 和 10:30 后，开始/结束自动填入 2026-12-22T10:00/11:00，slot_starts 为两个连续起点，预填链接可见且仅包含带时区 ISO 的 start_at/end_at 参数",
+      "evidence": "week-merge-mobile.png"
+    },
+    {
+      "name": "week_to_create_prefill_and_submit",
+      "result": "pass",
+      "observed": "点击核对并前往预约页进入带时区预填创建页，提示已根据推荐预填目标设备和时段，输入框显示本地时间；提交后跳转预约详情（2026-12-22 10:00 至 11:00，已批准）",
+      "evidence": "week-prefill-merge-mobile.png"
+    },
+    {
+      "name": "non_contiguous_selection_message",
+      "result": "pass",
+      "observed": "点击 2026-12-23 10:00 和 11:00 后提示只能选择连续的 30 分钟时段，请清空后重新选择；旧选择未扩展到不连续区间",
+      "evidence": null
+    },
+    {
+      "name": "availability_conflict_canonical_recommendation",
+      "result": "pass",
+      "observed": "查询 2026-12-21 10:00-11:00 显示该时段已有预约占用，展开看同类设备得到同类备选设备链接，查询参数为带 +08:00 的 start_at/end_at，无额外字段",
+      "evidence": "availability-conflict-merge-mobile.png"
+    },
+    {
+      "name": "recommended_device_prefill_and_submit",
+      "result": "pass",
+      "observed": "点击推荐设备进入备选设备创建页，显示预约开放已开放、无实际占用及预填说明，起止时间为 2026-12-21 10:00-11:00；提交后跳转备选设备预约详情（已批准）",
+      "evidence": "candidate-prefill-merge-mobile.png"
+    }
+  ]
+}

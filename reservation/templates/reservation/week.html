@@ -52,7 +52,7 @@
                         {% for cell in row.cells %}
                             <td>
                                 {% if cell.status == 'available' %}
-                                    <button type="button" class="status {{ cell.status_class }} week-slot" data-slot-start="{{ cell.start_value }}" data-slot-end="{{ cell.end_value }}" aria-pressed="false" title="{{ cell.time_label }} 可预约">{{ cell.label }}</button>
+                                    <button type="button" class="status {{ cell.status_class }} week-slot" data-slot-start="{{ cell.start_value }}" data-slot-end="{{ cell.end_value }}" data-slot-start-iso="{{ cell.start_iso }}" data-slot-end-iso="{{ cell.end_iso }}" aria-pressed="false" title="{{ cell.time_label }} 可预约">{{ cell.label }}</button>
                                 {% else %}
                                     <span class="status {{ cell.status_class }}" title="{{ cell.time_label }} {{ cell.label }}">{{ cell.label }}</span>
                                 {% endif %}
@@ -84,6 +84,7 @@
         <div class="form-actions">
             <button class="button" type="submit">提交预约</button>
             <button class="button button--secondary" type="button" id="slot-clear-button">清空选择</button>
+            <a class="button button--secondary" id="week-prefill-link" href="{% url 'reservation:create' lab.id equipment.id %}" data-create-url="{% url 'reservation:create' lab.id equipment.id %}" hidden>核对并前往预约页</a>
         </div>
     </form>
 </section>
@@ -95,6 +96,7 @@
     const slotsInput = document.getElementById("id_slot_starts");
     const message = document.getElementById("slot-selection-message");
     const clearButton = document.getElementById("slot-clear-button");
+    const prefillLink = document.getElementById("week-prefill-link");
     const buttons = Array.from(document.querySelectorAll(".week-slot"));
     let selected = [];
 
@@ -113,8 +115,18 @@
             startInput.value = selected[0].start;
             endInput.value = selected[selected.length - 1].end;
             slotsInput.value = selected.map(function (slot) { return slot.start; }).join(",");
+            if (prefillLink) {
+                prefillLink.href = prefillLink.dataset.createUrl
+                    + "?start_at=" + encodeURIComponent(selected[0].startIso)
+                    + "&end_at=" + encodeURIComponent(selected[selected.length - 1].endIso);
+                prefillLink.hidden = false;
+            }
         } else {
             slotsInput.value = "";
+            if (prefillLink) {
+                prefillLink.href = prefillLink.dataset.createUrl;
+                prefillLink.hidden = true;
+            }
         }
     }
 
@@ -131,6 +143,8 @@
             const clicked = {
                 start: button.dataset.slotStart,
                 end: button.dataset.slotEnd,
+                startIso: button.dataset.slotStartIso,
+                endIso: button.dataset.slotEndIso,
                 time: Date.parse(button.dataset.slotStart)
             };
             if (!selected.length) {

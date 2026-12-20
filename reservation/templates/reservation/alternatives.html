@@ -1,0 +1,12 @@
+{% if alternatives %}
+<details class="card">
+    <summary>看同类设备</summary>
+    <ul>
+        {% for device in alternatives %}
+        <li><a href="{{ device.url }}">{{ device.name }}</a>{% if device.location %} · {{ device.location }}{% endif %}</li>
+        {% endfor %}
+    </ul>
+</details>
+{% elif alternatives_unavailable %}
+<p role="status">暂时无法查询同类设备，仍可修改时段。</p>
+{% endif %}

@@ -12,6 +12,7 @@ from workflows import leave
 
 from . import selectors
 from .forms import LeaveForm, RejectForm
+from .services import InvalidLeaveTime, OverlappingLeave
 
 _LABELS = {
     "PENDING": "待审批", "APPROVED": "已批准", "REJECTED": "已驳回", "WITHDRAWN": "已撤回",
@@ -84,11 +85,19 @@ def new(request, *, lab_id, user_id=None, request_ctx=None):
     if request.method != "POST":
         return {"lab": lab, "form": LeaveForm()}
     form = _form(request, LeaveForm)
-    if not form.is_valid():
-        return render(request, "leave/new.html", {"lab": lab, "form": form}, status=400)
-    row = leave.submit_leave(request_ctx=request_ctx, lab_id=lab_id, **form.cleaned_data)
-    messages.success(request, "请假已免审批通过。" if row.status == "APPROVED" else "请假申请已提交。")
-    return redirect("leave:detail", lab_id, row.pk)
+    status = 400
+    if form.is_valid():
+        try:
+            row = leave.submit_leave(request_ctx=request_ctx, lab_id=lab_id, **form.cleaned_data)
+        except InvalidLeaveTime as error:
+            form.add_error(error.field, error.safe_message)
+        except OverlappingLeave:
+            form.add_error("start_at", "这段时间与本人待审批或已批准的请假重叠，请调整时段。")
+            status = 409
+        else:
+            messages.success(request, "请假已免审批通过。" if row.status == "APPROVED" else "请假申请已提交。")
+            return redirect("leave:detail", lab_id, row.pk)
+    return render(request, "leave/new.html", {"lab": lab, "form": form}, status=status)
 
 
 def _action(operation, message, *, review=False, form_class=StrictForm):

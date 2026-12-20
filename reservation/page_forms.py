@@ -1,24 +1,52 @@
 from datetime import UTC
 
 from django import forms
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.timezone import get_current_timezone, is_naive, make_aware
 
 from common.exceptions import InvalidInput
 from equipment.forms import StrictForm
 
+from .prefill import prefill_query
 from .validation import SLOT_DURATION
+
+
+class LocalDateTimeInput(forms.DateTimeInput):
+    """Render HTML datetime-local values in local time, including aware query input."""
+
+    def format_value(self, value):
+        if isinstance(value, str):
+            parsed = parse_datetime(value)
+            if parsed is not None:
+                if timezone.is_naive(parsed):
+                    parsed = make_aware(parsed, get_current_timezone())
+                value = timezone.localtime(parsed)
+        return super().format_value(value)
 
 
 class IntervalForm(StrictForm):
     start_at = forms.DateTimeField(
         label="开始时间",
-        widget=forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local", "step": 1800}),
+        widget=LocalDateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local", "step": 1800}),
     )
     end_at = forms.DateTimeField(
         label="结束时间",
-        widget=forms.DateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local", "step": 1800}),
+        widget=LocalDateTimeInput(format="%Y-%m-%dT%H:%M", attrs={"type": "datetime-local", "step": 1800}),
     )
+
+    @property
+    def interval_query(self):
+        """Only the valid interval may travel to another page, in canonical form."""
+        if not hasattr(self, "cleaned_data"):
+            return ""
+        start_at, end_at = self.cleaned_data.get("start_at"), self.cleaned_data.get("end_at")
+        if not start_at or not end_at:
+            return ""
+        try:
+            return prefill_query(start_at=start_at, end_at=end_at)
+        except InvalidInput:
+            return ""
 
 
 def _parse_slot_starts(raw: str):

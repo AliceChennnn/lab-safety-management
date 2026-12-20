@@ -41,8 +41,8 @@
                 {% include "components/request_status.html" with status=latest_qualification_request.status only %}
             </p>
         {% endif %}
-        {% if not pending_qualification and not grant and item.status != 'ARCHIVED' %}
-            <p class="form-actions"><a class="button" href="{% url 'qualification:request_create' lab.id %}?category={{ item.category_id }}">申请资格</a></p>
+        {% if qualification_action %}
+            <p class="form-actions"><a class="button" href="{{ qualification_action.url }}">{{ qualification_action.label }}</a> {{ qualification_action.hint }}</p>
         {% endif %}
     {% else %}
         <p>本人资格：<span class="status status--success">无需资格</span></p>

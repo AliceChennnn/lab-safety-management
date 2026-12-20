@@ -1,6 +1,15 @@
 # 项目进度与任务跟踪
 
-## 2026-12-20 M4 B 线第二批预约周视图、连续选段及推荐预填（IMPLEMENTED，待独立 PR 评审）
+## 2026-12-20 PR #81 同步 #80 合流整改与定向验收（IMPLEMENTED，待 A/C 正式评审）
+
+- 最新主线基线：`origin/main` 为 `f221ffd`（Merge PR #80，`fix/user-flow-feedback`），#81 在现有 `feature/reservation-week-view` 分支合流原提交 `c960c77` 与 #80；处理 6 个冲突文件：`reservation/page_forms.py`、`reservation/views.py`、`reservation/templates/reservation/create.html`、`availability.html`、`docs/PLAN.md`、`docs/PROGRESS.md`。未新建分支/PR，未修改 #82 或 Lab4。
+- 功能合流：保留 #81 周视图 48×7 时段投影、实际占用与预约开放状态分离及隐私隔离、连续 30 分钟选择与 `slot_starts` 校验、手动输入、周/日/时段状态及降级展示；保留 #80 手动查询时段、冲突后同类设备推荐与降级、开始受阻/资格申请/待审进度/历史引导、重复报障、未入组首页和请假纠错。创建页在 `ResourceConflict` 时同时保留原时段、推荐结果、`alternatives.html` 统一链接及改时段查询入口；`QualificationIntervalNotCovered`、`InvalidInput` 与 `Create` 400/409 语义均保留。
+- 预填契约：`reservation/prefill.py` 抽出 `prefill_query` 并统一 `create_prefill_url`，生成的链接仅包含 URL 编码的显式时区 ISO `start_at`/`end_at`（如 `+08:00`），不携带 `slot_starts`、其他表单字段或隐私数据；`parse_prefill_query` 继续严格拒绝额外、重复、缺失、非法及倒置区间，兼容旧版无时区 `datetime-local` 输入并按本地时区补全。`IntervalForm.interval_query`、`alternatives.html`、可用性查询冲突、创建页冲突推荐与周视图预填入口共用该契约；新增 `LocalDateTimeInput` 使带时区查询值在 `datetime-local` 输入框中以本地时间显示。周视图每个可预约时段提供 `week-prefill-link`，通过 `data-slot-start-iso`/`data-slot-end-iso` 生成同契约创建页预填链接。服务层权限、资格、请假、开放、故障、时间与冲突校验未绕过。
+- 真实 MySQL 定向测试（独立临时 MySQL 8.0.46/InnoDB，自动迁移并销毁测试库，未连接云主机或开发库）：`python work\run_pr80_isolated_mysql.py reservation.test_merge_prefill_mysql reservation.test_week_pages_mysql reservation.test_m2_pages_mysql reservation.test_recommendations_mysql` **39/39 通过，6.457 秒，0 失败、0 错误、0 跳过**。其中本轮新增 `reservation/test_merge_prefill_mysql.py` 5 项（规范/旧版参数与非法拒绝、周视图到创建页预填、旧版/规范参数兼容与非法拒绝、冲突推荐不泄漏 `slot_starts`/隐私、可用性冲突规范链接），其余 34 项为 #81/#80 既有页面与推荐回归（`test_week_pages_mysql` 8、`test_m2_pages_mysql` 15、`test_recommendations_mysql` 11）。历史 #81 原提交 `c960c77` 的测试结果仍保留在下方历史记录，不作为本轮合流验收结果。
+- 浏览器定向走查（独立临时 MySQL + seeded Django 服务，内置 Chromium 493×644 视口）：周视图显示实际占用但不阻断未来时段，2026-12-22 10:00/10:30 连续点选自动填入起止和 `slot_starts` 并显示规范预填链接；点击预填链接进入创建页后提交成功到预约详情；非连续点选提示“只能选择连续的 30 分钟时段，请清空后重新选择”；可用性查询冲突显示“看同类设备”规范链接，点击后预填备选设备并提交成功。证据：[周视图选段](verification/m4-b/week-merge-mobile.png)、[周视图预填](verification/m4-b/week-prefill-merge-mobile.png)、[可用性冲突](verification/m4-b/availability-conflict-merge-mobile.png)、[备选设备预填](verification/m4-b/candidate-prefill-merge-mobile.png)，结构化记录见 `verification/m4-b/merge-walkthrough.json`。
+- `git diff --check` 通过；本轮未重复全量回归，PR #81 合流后待 A/C 正式评审；C 需按 `docs/interfaces.md` 的 M4 预填契约确认开始受阻推荐链接。
+
+## 2026-12-20 M4 B 线第二批预约周视图、连续选段及推荐预填（历史实现，原提交 `c960c77`）
 
 - 分支 `feature/reservation-week-view`，基于 `origin/main` 的 `9e6ff78`（#78、#79 已合入）。新增单设备周视图 `reservation:week`（`/labs/<lab_id>/equipment/<equipment_id>/week/`），按本地时区展示周一至周日 48 个 30 分钟时段，支持上一周、下一周和返回本周，分别展示预约开放、当前实际占用与每时段可预约/已占用/已过去/不可预约，不读取其他预约人身份；占用读取失败、开放状态未知或无可用时段时不提供提交入口。
 - `reservation:create` 支持 `start_at`、`end_at` 成对预填参数（URL 编码的带时区 ISO 8601），并新增可选手填隐藏字段 `slot_starts` 校验连续 30 分钟选段；周视图前端自动填开始/结束时间，不连续选段拒绝并提示，清空或手动编辑时重置旧选择，切换页面不保留旧选择。预约提交、审批及冲突判断仍走原 `workflows.reservation` 服务端锁内校验；冲突 409 页面复用 `recommend_for_reservation_conflict`，按统一跳转参数生成同类设备预填链接；开始受阻推荐由 C 使用 `recommend_for_blocked_start` 后复用同一链接约定，详见 [interfaces §7](interfaces.md#m4-预约周视图与推荐预填跳转b-提供)。
@@ -11,6 +20,27 @@
   - `manage.py check`：`System check identified no issues (0 silenced).`；`manage.py makemigrations --check --dry-run`：`No changes detected`；`git diff --check` 通过。
 - 人工浏览器走查（独立临时 MySQL + seeded Django 服务，Chrome headless CDP，桌面 1440×900、移动触摸模拟 390×844）：周视图显示实际占用但未来时段仍可预约；连续点击两个 30 分钟时段自动填入开始/结束及隐藏 `slot_starts`，非连续点击提示“只能选择连续的 30 分钟时段，请清空后重新选择”，清空及手动编辑会清除旧选择；源设备冲突提交返回 409 并显示同类设备推荐；预填链接在桌面和移动端均显示正确起止时间，最终提交预填设备成功跳转预约详情；普通成员页面不出现其他预约人用户名；窄屏表格容器 322/960 px 可横向滚动到 638 px，整页无横向溢出。证据：[桌面周视图](verification/m4-b/week-desktop.png) · [桌面冲突推荐](verification/m4-b/conflict-recommendation-desktop.png) · [桌面预填](verification/m4-b/prefill-desktop.png) · [移动端周视图](verification/m4-b/week-mobile.png) · [移动端预填](verification/m4-b/prefill-mobile.png)。
 - 华为云部署环境：本机未配置目标华为云主机的 SSH 配置或只读凭据，本轮未连入云主机、未改动任何云端资源或 Lab4 服务；只读现状沿用 PROGRESS 前文 2026-12-11 记录（Ubuntu 22.04.5、1 核 1.7 GiB、40 GB、33 GB 可用、无 Swap；Python 3.10.12；MySQL 客户端 8.0.46、Nginx 1.18.0；监听 22/80，MySQL 3306/33060 仅回环，无 443；uWSGI 未安装，Lab4 既有应用/虚拟环境待核实）。M4.B01 发布前需在不改系统 Python 3.10、Lab4 目录/数据库/服务及现有 22/80 的前提下，补核并规划独立项目目录、非 root 系统用户、独立 Python 3.13 虚拟环境、独立 systemd 服务（Web + 提醒/到期调度）、独立回环 socket/端口与独立 Nginx server 块（443 证书待配置）、独立 MySQL 库及专用账号（连接 `READ COMMITTED`，不改全局配置）、仅本库的隔离备份恢复演练和关键只读检查记录；确认维护窗口后再发布，当前保持不发布、不影响 Lab4。
+---
+## 2026-12-20 用户流程走查整改（已随 #80 合入 main `f221ffd`）
+
+基于 #79 合并后的 `9e6ff78`，本地分支 `fix/user-flow-feedback` 已完成以下定向验收。
+
+| 场景 | 实际验证 |
+| --- | --- |
+| 查询时段后预约 | 在 Chrome 查询次日 08:00–09:00，点击“提交预约”后设备和两端时间均保留。另一个账号先占用该时段后，原提交返回 409，可改时段或选同类设备，备用设备也带入原时段。 |
+| 对同一设备重复报障 | 两位成员先后描述不同现象，第二人看到新描述未追加、未发送以及现场联系途径。实库断言原单描述、首报审计和通知数量保持一致。结束使用时报告故障也分别说明停止登记和报障结果。 |
+| 查询资格进度 | 从需资格设备进入对应类别，提交后可从“我的资格”或设备详情打开同一张待审单。另测旧表单重复提交、退出后重入、已有历史资格需重新授予、申请表改错时继续显示本人进度。 |
+| 新用户首页与请假纠错 | 未入组业务账号从工作台正文进入找实验室和申请创建页面。请假起止填反后，错误落在结束字段，时间和原因保留，纠正后成功进入详情。 |
+
+独立 MySQL 8.0.46/InnoDB、Python 3.13.12 联合定向 **155/155 通过，28.794 秒，0 失败、0 错误、0 跳过**。Django 系统检查、迁移一致性、变更生产代码 Bandit 及 Git 差异检查通过。使用独立账号经 Chrome 桌面和真实 HTTP 走查上述五个流程，19 项断言通过；临时测试服务和数据库已清理。
+
+```shell
+python manage.py test --noinput --verbosity 1 \
+  reservation.test_m2_pages_mysql reservation.test_recommendations_mysql \
+  fault.test_pages_mysql fault.test_first_report_results_mysql usage.test_start_pages_mysql \
+  qualification.test_pages_mysql qualification.test_services_mysql qualification.test_mysql qualification.test_page_forms \
+  equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests common.test_workbench common.test_workbench_mysql leave.test_workflows_mysql
+```
 
 ## 2026-12-20 C 线设备发现与预约入口联验（Draft #79）
 
