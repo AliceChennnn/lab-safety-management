@@ -71,6 +71,13 @@ python manage.py test --noinput --verbosity 1 \
   notice.test_reminder_contract_mysql workflows.test_proactive_reminders_mysql tests.test_m2_integration_mysql
 ```
 
+## 2026-12-20 M4 设备发现（PR #78 整改完成，待 A 复核）
+
+- A 评审（`CHANGES_REQUESTED`）整改：新增 `equipment/occupation.py` 按页批量投影实际占用，设备列表与详情共用同一判断；覆盖 `effective_end_at != end_at`、额外 `IN_USE` 预约、缺少占用标记、占用标记指向已结束使用或非当前设备、额外未结束 `UsageRecord` 与跨实验室对象拒绝，读取异常统一显示“暂无法确认”，一致占用即使授权终止仍保留。列表仅展示本人占用入口，不暴露其他使用者身份、记录编号或时间；负责人沿用既有使用管理入口。开放预约展示及筛选统一为设备 `AVAILABLE`、`booking_open=True` 且无开放故障或故障标记；实验室范围由页面授权范围限定。列表改为公共表格、状态标签和表单组件，移动端表格在容器内横向滚动，详情补充“本人资格：无需资格”状态。保留原有服务端权限、预约校验及事务边界，不改已验证业务逻辑。
+- 独立 MySQL 8.0.46/InnoDB 临时实例最终定向回归：`equipment.test_discovery_mysql` **25/25 通过（73.470 秒，0 失败、0 错误、0 跳过）**；测试库已销毁，未连接或迁移开发库。此前 24/24、34/34、2/2 等记录对应中间版本，不累加。
+- 人工浏览器走查使用同一隔离 MySQL 临时实例与种子数据，Chrome 实测桌面 **1440×900**、移动 **390×844** 的设备列表与占用详情：公共筛选表单、表格边框、状态标签、按钮及详情布局正常；移动端页面 `scrollWidth=390` 无横向溢出，表格容器 `clientWidth=356 / scrollWidth=896` 可横向滚动查看全部列。未发现阻断问题。
+- 原 PR #78 待补交本次整改说明并申请 A 最终确认；本轮未提交、未推送、未合并。
+
 ## 2026-12-20 M4 设备发现（开发中，待评审）
 
 - 同步 `main@3a62317`（#76），保留导航、提醒和设备发现记录。设备与资格生产代码保持原样；主线新增侧栏“我的当前使用”使原本检查整页文字的隐私测试误报，调整为检查设备详情上下文不含他人使用入口，并保留姓名及使用记录 ID 隐私断言。独立 MySQL 8.0.46/InnoDB 联合回归 `equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests qualification.test_pages_mysql.QualificationPagesMySQLTests org.test_navigation` 首轮 32/33 通过（73.141 秒，1 失败，0 错误、0 跳过）；修正断言后单项复验 1/1 通过（3.511 秒）。各轮不累加。测试库已销毁，未使用开发库。

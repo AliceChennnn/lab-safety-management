@@ -763,6 +763,7 @@ C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / L
 | `equipment.selectors.booking_open_equipment_in_lab(*, lab_id)` | 返回当前运行实验室下同属该实验室类别的开放设备 QuerySet。A 在验证统计范围后调用 `.count()`，C 的推荐在此基础上继续筛选。数据库读取失败会抛出异常，工作台应显示“暂无法确认”。 |
 | `equipment.selectors.booking_open_for_display(*, lab_id, equipment_id)` | 已验证设备归属的详情页、时段页用它查询单台设备。返回 `True`、`False` 或读取失败时的 `None`；仅确认开放时提供时段提交入口。 |
 | `usage.selectors.confirmed_actual_occupation_count_in_lab(*, lab_id)` | 调用方先验证当前实验室的统计权限。一条查询返回实际占用设备数，包括已停约或使用授权已终止但现场尚未停用的设备。任何设备占用记录矛盾、类别跨实验室错绑或读取失败均返回 `None`，显示“暂无法确认”。运行实验室确无实际占用时返回 `0`；实验室不存在或已归档时抛出 `ResourceNotFound`。 |
+| `usage.selectors.equipment_occupation_states_for_viewer(*, user_id, lab_id, equipment_ids, include_details=False)` | 设备发现页传入本页设备 ID，用一条查询核实角色和实际占用。默认只返回各设备的 `state`；越出当前范围的 ID 或读取失败返回 `unknown`。需要详情时复用同一查询，按当前有效成员关系和当地角色投影身份字段。 |
 | `usage.selectors.equipment_occupation_for_viewer(*, user_id, lab_id, equipment_id)` | 从已认证请求取 `user_id`。服务验证当前成员关系及设备归属，结果字典的 `state` 取 `free`、`occupied` 或 `unknown`。普通成员只在本人当前成员关系确实占用时得到 `own=True`；当地负责人可得到 `username`、`usage_id`，详情路由再次验证权限。其他成员只得状态。 |
 
 - 开放设备要求 `AVAILABLE`、`booking_open=True`，同时没有开放故障报告（`REPORTED`、`CONFIRMED`）和开放标记。没有标记的开放报告仍会阻止计入。错绑标记涉及的两台设备均排除，已关闭报告在正确移除标记后不影响计数。

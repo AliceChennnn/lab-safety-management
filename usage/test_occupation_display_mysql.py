@@ -14,6 +14,7 @@ from usage.selectors import (
     confirmed_actual_occupation_count_in_lab,
     equipment_is_confirmed_free,
     equipment_occupation_for_viewer,
+    equipment_occupation_states_for_viewer,
 )
 
 
@@ -57,6 +58,53 @@ class OccupationDisplayMySQLTests(MySQLTransactionTestCase):
 
     def confirmed_free(self, device=None):
         return Equipment.objects.filter(equipment_is_confirmed_free(), pk=(device or self.device).pk).exists()
+
+    def batch(self, *devices, viewer=None, details=False):
+        return equipment_occupation_states_for_viewer(
+            user_id=(viewer or self.viewer).pk, lab_id=self.lab.pk,
+            equipment_ids=[device.pk for device in devices], include_details=details,
+        )
+
+    def test_batch_fetches_page_in_one_select_without_reading_names(self):
+        free = [self.make_device(f"free-{n}") for n in range(17)]
+        active = self.make_usage(self.make_booking(), marker_device=self.device)
+        UsageRecord.objects.filter(pk=active.pk).update(authorization_ended_at=self.now)
+        history, misplaced = self.make_device("history"), self.make_device("marker")
+        self.make_usage(self.make_booking("COMPLETED", device=history), marker_device=misplaced, ended_at=self.now)
+        statements = []
+
+        def collect(execute, sql, params, many, context):
+            if sql.lstrip().upper().startswith("SELECT"):
+                statements.append(sql)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(collect):
+            states = self.batch(self.device, *free, history, misplaced, viewer=self.leader)
+        self.assertEqual(len(statements), 1)
+        self.assertNotIn("username", statements[0])
+        expected = {item.pk: {"state": "free"} for item in free}
+        expected[self.device.pk] = {"state": "occupied"}
+        expected[history.pk] = expected[misplaced.pk] = {"state": "unknown"}
+        self.assertEqual(states, expected)
+
+    def test_batch_details_require_current_local_role_and_exact_owner_membership(self):
+        use = self.make_usage(self.make_booking(), marker_device=self.device)
+        foreign_category = EquipmentCategory.objects.create(lab=self.elsewhere, name="Foreign")
+        foreign = Equipment.objects.create(lab=self.elsewhere, category=foreign_category, name="Other", asset_code="O")
+        self.assertEqual(self.batch(self.device, foreign, viewer=self.leader, details=True), {
+            self.device.pk: {"state": "occupied", "username": self.owner.username, "usage_id": use.pk},
+            foreign.pk: {"state": "unknown"},
+        })
+        self.assertEqual(self.batch(self.device, viewer=self.owner, details=True),
+                         {self.device.pk: {"state": "occupied", "own": True}})
+        LabMembership.objects.filter(pk=self.owner_membership.pk).update(
+            status="ENDED", active_marker=None, ended_at=self.now,
+        )
+        self.assertEqual(self.batch(self.device, viewer=self.owner, details=True), {self.device.pk: {"state": "unknown"}})
+        LabMembership.objects.create(lab=self.lab, user=self.owner)
+        self.assertEqual(self.batch(self.device, viewer=self.owner, details=True), {self.device.pk: {"state": "occupied"}})
+        LabMembership.objects.filter(pk=self.leader_membership.pk).update(role="MEMBER")
+        self.assertEqual(self.batch(self.device, viewer=self.leader, details=True), {self.device.pk: {"state": "occupied"}})
 
     def test_empty_and_closed_history_are_free(self):
         self.make_usage(self.make_booking("COMPLETED"), ended_at=self.now)
@@ -143,6 +191,7 @@ class OccupationDisplayMySQLTests(MySQLTransactionTestCase):
 
         with connection.execute_wrapper(fail_read):
             self.assertEqual(self.display(self.leader), {"state": "unknown"})
+            self.assertEqual(self.batch(self.device, viewer=self.leader, details=True), {self.device.pk: {"state": "unknown"}})
             self.assertIsNone(confirmed_actual_occupation_count_in_lab(lab_id=self.lab.pk))
         self.assertTrue(self.confirmed_free())
 

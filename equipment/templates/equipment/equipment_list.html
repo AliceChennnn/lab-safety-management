@@ -6,6 +6,15 @@
     {% include "components/form_fields.html" %}
     <button class="button" type="submit">搜索和筛选</button>
 </form>
-<ul class="card">{% for row in page_obj %}<li><a href="{% url 'equipment:equipment_detail' lab.id row.id %}">{{ row.name }}</a> · {{ row.asset_code }} · {{ row.category__name }}</li>
-{% empty %}<li class="empty-state">暂无设备。</li>{% endfor %}</ul>{% include "components/pagination.html" %}
+<div class="table-wrap" tabindex="0" role="region" aria-label="设备列表"><table class="data-table equipment-table">
+<thead><tr><th scope="col">设备</th><th scope="col">资产编号</th><th scope="col">类别</th><th scope="col">健康状态</th><th scope="col">预约开放</th><th scope="col">实际占用</th><th scope="col">本人资格</th></tr></thead>
+<tbody>{% for row in page_obj %}<tr>
+<td><a href="{% url 'equipment:equipment_detail' lab.id row.id %}">{{ row.name }}</a></td><td>{{ row.asset_code }}</td><td>{{ row.category__name }}</td>
+<td>{% include "equipment/health_status.html" with status=row.status only %}</td>
+<td><span class="status {% if row.booking_open_effective %}status--success{% else %}status--history{% endif %}">{% if row.booking_open_effective %}已开放{% else %}未开放{% endif %}</span></td>
+<td><span class="status {% if row.occupation.state == 'occupied' %}status--warning{% elif row.occupation.state == 'free' %}status--success{% endif %}">{% if row.occupation.state == 'occupied' %}有实际占用{% elif row.occupation.state == 'free' %}无实际占用{% else %}暂无法确认{% endif %}</span></td>
+<td><span class="status {% if row.qualification == 'valid' or row.qualification == 'exempt' %}status--success{% else %}status--warning{% endif %}">{% if row.qualification == 'exempt' %}无需资格{% elif row.qualification == 'valid' %}当前有效{% else %}当前无有效资格{% endif %}</span></td>
+</tr>{% empty %}<tr><td colspan="7" class="empty-state">暂无设备。</td></tr>{% endfor %}</tbody></table></div>
+<p>当前状态仅供参考，预约和开始使用时仍需重新校验。</p>
+{% include "components/pagination.html" %}
 {% endblock %}

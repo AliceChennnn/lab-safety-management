@@ -1,6 +1,6 @@
 from django.core.paginator import Paginator
 from django import forms
-from django.db.models import Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
@@ -20,6 +20,7 @@ from .models import Equipment, EquipmentPolicyRequest
 from qualification.models import QualificationRequest
 from qualification.selectors import current_qualification_rows
 from usage.selectors import equipment_occupation_for_viewer
+from .occupation import occupation_by_equipment
 
 
 def _member(user_id, lab_id):
@@ -83,13 +84,26 @@ def equipment_list(request, *, user_id, lab_id):
         rows = rows.filter(category_id=data["category"])
     status = data.get("status")
     rows = rows.filter(status=status) if status else rows.exclude(status=Equipment.Status.ARCHIVED)
+    open_devices = selectors.booking_open_equipment_in_lab(lab_id=lab_id)
+    rows = rows.annotate(
+        booking_open_effective=Exists(open_devices.filter(pk=OuterRef("pk"))),
+        requires_qualification=F("category__requires_qualification"),
+    )
     if data.get("booking"):
-        open_ids = selectors.booking_open_equipment_in_lab(lab_id=lab_id).values("pk")
-        if data["booking"] == "open":
-            rows = rows.filter(pk__in=open_ids)
-        else:
-            rows = rows.exclude(pk__in=open_ids)
-    return {**scope, "form": form, "page_obj": _page(request, rows)}
+        rows = rows.filter(booking_open_effective=data["booking"] == "open")
+    page = _page(request, rows)
+    category_ids = {row["category_id"] for row in page.object_list}
+    qualified = set(current_qualification_rows(now=timezone.now()).filter(
+        membership_id=scope["membership_id"], category_id__in=category_ids,
+    ).values_list("category_id", flat=True))
+    occupations = occupation_by_equipment(lab_id=lab_id, user_id=user_id,
+                                          equipment_ids=[row["id"] for row in page.object_list])
+    for row in page.object_list:
+        row["qualification"] = "exempt"
+        if row["requires_qualification"]:
+            row["qualification"] = "valid" if row["category_id"] in qualified else "missing"
+        row["occupation"] = occupations[row["id"]]
+    return {**scope, "form": form, "page_obj": page}
 
 
 class EquipmentFilterForm(forms.Form):
