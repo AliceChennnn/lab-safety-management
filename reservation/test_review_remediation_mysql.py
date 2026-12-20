@@ -19,6 +19,7 @@ from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageRecord
 
 from .models import Reservation, ReservationSlot
+from .page_forms import ReservationForm
 from .prefill import create_prefill_url, parse_prefill_query
 from .recommendations import recommend_for_blocked_start
 
@@ -229,27 +230,61 @@ class ReservationReviewRemediationMySQLTests(BusinessMySQLTestCase):
         self.assertContains(manual, "审批方式：人工审批", status_code=409)
 
         Equipment.objects.filter(pk=self.spare.pk).update(booking_open=False)
+        empty_message = "当前没有符合条件的同类设备，可返回设备列表查看其他设备或稍后再试。"
         empty = self._post(self.member_client, self._url("reservation:create"), **data)
         self.assertEqual(empty.status_code, 409)
-        self.assertContains(empty, "当前没有符合条件的同类设备", status_code=409)
+        self.assertContains(empty, empty_message, status_code=409)
         self.assertNotContains(empty, "推荐查询暂时不可用", status_code=409)
         empty_availability = self.member_client.get(self._url("reservation:availability"), data)
         self.assertEqual(empty_availability.status_code, 200)
         self.assertContains(empty_availability, "该时段已有预约占用")
-        self.assertContains(empty_availability, "当前没有符合条件的同类设备")
+        self.assertContains(empty_availability, empty_message)
         self.assertNotContains(empty_availability, "推荐查询暂时不可用")
 
         Equipment.objects.filter(pk=self.spare.pk).update(booking_open=True)
+        unavailable_message = "暂时无法查询同类设备（推荐查询暂时不可用），仍可修改时段。"
         with patch("reservation.views.recommend_for_reservation_conflict", side_effect=OperationalError("down")):
             unavailable = self._post(self.member_client, self._url("reservation:create"), **data)
         self.assertEqual(unavailable.status_code, 409)
-        self.assertContains(unavailable, "推荐查询暂时不可用", status_code=409)
+        self.assertContains(unavailable, unavailable_message, status_code=409)
         self.assertNotContains(unavailable, "当前没有符合条件的同类设备", status_code=409)
         with patch("reservation.views.recommend_for_reservation_conflict", side_effect=OperationalError("down")):
             unavailable_availability = self.member_client.get(self._url("reservation:availability"), data)
         self.assertEqual(unavailable_availability.status_code, 200)
-        self.assertContains(unavailable_availability, "推荐查询暂时不可用")
+        self.assertContains(unavailable_availability, unavailable_message)
         self.assertNotContains(unavailable_availability, "当前没有符合条件的同类设备")
+
+    def test_extreme_time_conversion_in_reservation_form_returns_safe_400(self):
+        base, end = self._future_interval()
+        slot_starts = f"{self._fmt(base)},{self._fmt(base + timedelta(minutes=30))}"
+        extreme_cases = (
+            ("start_at", "0001-01-01T00:00:00+14:00", self._fmt(end)),
+            ("end_at", self._fmt(base), "9999-12-31T23:59:59-23:59"),
+        )
+        for field_name, start_raw, end_raw in extreme_cases:
+            with self.subTest(field=field_name):
+                form = ReservationForm({
+                    "start_at": start_raw, "end_at": end_raw, "slot_starts": slot_starts,
+                })
+                self.assertFalse(form.is_valid())
+                self.assertIn(field_name, form.errors)
+                self.assertIn("预约时间无效。", form.errors[field_name])
+                response = self._post(
+                    self.member_client, self._url("reservation:create"),
+                    start_at=start_raw, end_at=end_raw, slot_starts=slot_starts,
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertContains(response, "预约时间无效。", status_code=400)
+                self.assertNotContains(response, "Traceback", status_code=400)
+
+        normal = self._post(
+            self.member_client, self._url("reservation:create"),
+            start_at=self._fmt(base), end_at=self._fmt(end), slot_starts=slot_starts,
+        )
+        self.assertEqual(normal.status_code, 302)
+        self.assertTrue(Reservation.objects.filter(
+            equipment=self.equipment, membership=self.member, start_at=base, end_at=end,
+        ).exists())
 
     def test_blocked_start_recommendation_reaches_prefilled_create_page_and_submits(self):
         now = self._future_interval(days=1, hour=10)[0]

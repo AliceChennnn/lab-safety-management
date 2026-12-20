@@ -102,8 +102,18 @@ class ReservationForm(IntervalForm):
     def clean(self):
         cleaned = super().clean()
         start_at, end_at = cleaned.get("start_at"), cleaned.get("end_at")
+        start_utc = end_utc = None
+        if start_at and end_at:
+            start_utc = aware_local_datetime(start_at)
+            if start_utc is None:
+                self.add_error("start_at", "预约时间无效。")
+            end_utc = aware_local_datetime(end_at)
+            if end_utc is None:
+                self.add_error("end_at", "预约时间无效。")
         raw = cleaned.get("slot_starts")
         if raw and start_at and end_at:
+            if start_utc is None or end_utc is None:
+                return cleaned
             try:
                 starts = _parse_slot_starts(raw)
             except InvalidInput as error:
@@ -115,8 +125,8 @@ class ReservationForm(IntervalForm):
                 expected_count = 0
             if (expected_count <= 0 or end_at <= start_at or end_at - start_at != SLOT_DURATION * expected_count
                     or len(starts) != expected_count
-                    or starts[0] != start_at.astimezone(UTC)
-                    or starts[-1] + SLOT_DURATION != end_at.astimezone(UTC)):
+                    or starts[0] != start_utc
+                    or starts[-1] + SLOT_DURATION != end_utc):
                 self.add_error("slot_starts", "所选时段与预约起止时间不一致。")
         return cleaned
 

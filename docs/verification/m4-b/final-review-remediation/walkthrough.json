@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-20",
+  "pr": 81,
+  "branch": "feature/reservation-week-view",
+  "scope": "PR #81 最终定向整改版本实际浏览器回归（final-review-remediation）",
+  "base_commit": "ff3c37ab62c1f12ba04d93314a3c4b69c580b46f",
+  "final_changes_under_test": [
+    "reservation/page_forms.py：ReservationForm.clean 安全转换开始/结束时间并返回字段级“预约时间无效。”错误，移除直接 astimezone(UTC)",
+    "reservation/templates/reservation/availability.html：查询页空推荐文案与预约创建页统一",
+    "reservation/test_review_remediation_mysql.py：新增起止时间分别极端转换及正常输入回归，补充空/不可用文案精确断言"
+  ],
+  "distinct_from_historical_evidence": "本目录为最终版本独立新增证据，不复用历史截图。历史 review-remediation/、merge-walkthrough.json、week-merge-mobile.png、week-prefill-merge-mobile.png、availability-conflict-merge-mobile.png、candidate-prefill-merge-mobile.png 等均未作为本轮截图。",
+  "environment": {
+    "browser": "built-in Chromium (browser-operator), viewport 493x644",
+    "server": "PR #81 worktree runserver + disposable local MySQL 8.0/InnoDB",
+    "base_url": "http://127.0.0.1:65302",
+    "account": "member（一次性本地测试账号）",
+    "cleanup": "一次性 runserver 与 MySQL 已停止并清理，临时 info 文件已删除"
+  },
+  "checks": [
+    {
+      "name": "invalid_dates_and_extreme_time_inputs_no_500",
+      "result": "pass",
+      "observed": "week?week=2026-02-30 与 week?week=not-a-date 进入“访问提示 / 输入无效，请检查后重试。”；预填查询 start_at=0001-01-01T00:00:00+14:00 同样安全提示；通过浏览器页面实际 POST 提交开始时间极端值（0001-01-01T00:00:00+14:00）与结束时间极端值（9999-12-31T23:59:59-23:59），均停留在确认预约页并显示字段错误“预约时间无效。”，未出现 500 或异常堆栈。",
+      "evidence": [
+        "final-invalid-week-date.png",
+        "final-invalid-week-format.png",
+        "final-extreme-prefill-query.png",
+        "final-extreme-start-post.png",
+        "final-extreme-end-post.png"
+      ]
+    },
+    {
+      "name": "week_conflict_lands_ordinary_create_without_slot_starts",
+      "result": "pass",
+      "observed": "周视图选择 2026-12-22 14:00 与 14:30 自动填入 14:00-15:00 及两个 slot_starts；向一次性库插入其他成员 14:00-15:00 占用后点击“正式提交预约”，落地普通预约页，显示“预约发生冲突…已保留所选时段”，保留 14:00-15:00，页面不存在 input[name=slot_starts]，并展示同类设备推荐与“改时段并查询”。",
+      "evidence": [
+        "final-week-slot-selected.png",
+        "final-week-conflict-create.png"
+      ]
+    },
+    {
+      "name": "manual_time_change_and_resubmit",
+      "result": "pass",
+      "observed": "在冲突落地页手动改为 2026-12-22 16:00-17:00 并点击“改时段并查询”，进入查询页显示“该时段无预约占用”与“下一步：确认预约”；确认页预填 16:00-17:00、0 个 slot_starts、按钮“正式提交预约”；提交成功跳转 /labs/1/my-reservations/6/，显示 2026-12-22 16:00 至 17:00 · 已批准。",
+      "evidence": [
+        "final-week-manual-availability.png",
+        "final-week-manual-confirm.png",
+        "final-week-manual-resubmitted.png"
+      ]
+    },
+    {
+      "name": "week_continuous_selection_prefill_and_submit",
+      "result": "pass",
+      "observed": "周视图选择 2026-12-23 10:00/10:30 自动填入 10:00-11:00 与两个连续 slot_starts；预填链接文本“核对并前往预约页”可见，href 仅含 URL 编码带时区 ISO 参数 start_at=2026-12-23T10%3A00%3A00%2B08%3A00&end_at=2026-12-23T11%3A00%3A00%2B08%3A00；点击进入确认页预填 10:00-11:00、0 个 slot_starts、按钮“正式提交预约”；提交成功跳转 /labs/1/my-reservations/7/，显示 2026-12-23 10:00 至 11:00 · 已批准。",
+      "evidence": [
+        "final-week-view.png",
+        "final-week-normal-selected.png",
+        "final-week-prefill-link.png",
+        "final-week-prefill-confirm.png",
+        "final-week-prefill-submitted.png"
+      ]
+    },
+    {
+      "name": "query_confirm_submit_copy",
+      "result": "pass",
+      "observed": "查询页按钮“下一步：确认预约”，确认页标题“确认预约”及按钮“正式提交预约”，周视图提交按钮“正式提交预约”，文案一致且无回归。",
+      "evidence": [
+        "final-availability-next-step.png",
+        "final-confirm-page.png",
+        "final-week-view.png"
+      ]
+    },
+    {
+      "name": "recommendation_approval_modes_and_distinct_messages",
+      "result": "pass",
+      "observed": "自动类别冲突展开“看同类设备”显示“同类备选设备（自动）· A-302 · 审批方式：自动审批”；人工类别显示“同类备选设备（人工）· A-304 · 审批方式：人工审批”；独占类别无候选时显示与创建页一致的“当前没有符合条件的同类设备，可返回设备列表查看其他设备或稍后再试。”；临时重命名一次性库 leave_leaverequest 表模拟真实查询异常时显示“暂时无法查询同类设备（推荐查询暂时不可用），仍可修改时段。”，随后已恢复原表名。",
+      "evidence": [
+        "final-recommendation-auto.png",
+        "final-recommendation-manual.png",
+        "final-recommendation-empty.png",
+        "final-recommendation-unavailable.png"
+      ]
+    }
+  ],
+  "targeted_test": {
+    "command": "设置 LAB_SAFETY_REPO 指向 PR #81 worktree 后运行 reservation.test_review_remediation_mysql（真实隔离 MySQL）",
+    "result": "6/6 通过，1.716 秒，0 失败/错误/跳过",
+    "new_coverage": "start_at/end_at 分别极端时间转换返回字段错误且 HTTP 400；正常时间带 slot_starts 提交成功"
+  },
+  "merge_gate": {
+    "c_integration": "C 侧实际推荐页面联调仍待后续完成，但 A 已确认不再作为 #81 合并前置条件；B 侧统一预填接口已完成并通过验收，保留供 C 在 #81 合入 main 后接入。"
+  }
+}

@@ -267,4 +267,6 @@ PLAN 维护计划和简明状态；[PROGRESS](PROGRESS.md) 保存实际命令、
 
 - M4.B01 保持 IN_PROGRESS。PR #81 `feature/reservation-week-view` 已按 A 静态评审意见完成日期时间异常、`slot_starts` 残留、操作文案、推荐审批方式与空/不可用提示、连续选段严格顺序契约整改，以及服务侧开始受阻推荐预填回归；真实 MySQL 本轮新增 5/5、既有定向回归 39/39 通过。
 - 2026-12-20 已在最新整改基线 `f91562f` 上完成本轮实际浏览器回归（证据 `docs/verification/m4-b/review-remediation/`，与历史合流走查证据区分），覆盖非法/不存在日期不 500、周视图冲突落地普通页且无 `slot_starts`、手改时间重新提交、按钮文案、自动/人工审批方式推荐、空结果与推荐查询不可用提示、周视图正常选段/预填/提交无回归。走查发现并整改 `availability.html` 无推荐时缺少空结果提示的实际缺陷，扩展回归后真实 MySQL `reservation.test_review_remediation_mysql` 5/5 通过（1.392 秒）。
-- 待完成/依赖：与 C 的实际页面开始受阻推荐联调（C 的 `usage` 尚无推荐入口；需求清单见 `docs/verification/m4-b/c-blocked-start-integration.md`，等待 C 提供入口与测试数据）、A/C 复核；不自行合并，不修改 C 分支及华为云/Lab4。
+- 2026-12-20 已完成两轮实际浏览器回归：`docs/verification/m4-b/review-remediation/`（基线 `f91562f`）与最终版 `docs/verification/m4-b/final-review-remediation/`（基线 `ff3c37a` + 最终整改），均与历史合流走查证据区分。
+- 最终定向整改已完成：`ReservationForm.clean()` 复用 `aware_local_datetime` 安全转换起止时间，极端时区转换返回字段级“预约时间无效。”且不 500；可用时段查询页无推荐文案与预约创建页统一为“当前没有符合条件的同类设备，可返回设备列表查看其他设备或稍后再试。”并与“推荐查询暂时不可用”区分。真实 MySQL `reservation.test_review_remediation_mysql` **6/6 通过（1.716 秒）**；最终版实际浏览器回归覆盖非法/极端时间、周视图失败落地普通页、手改重提、连续选段/预填/提交、文案、审批方式及空推荐提示，均通过。
+- 合并与联调口径（A 已确认）：B 侧统一预填接口（`reservation.prefill.create_prefill_url`）已完成并通过验收；C 侧实际推荐页面联调仍待后续完成，但不再作为 #81 合并前置条件，保留统一预填接口供 C 在 #81 合入 main 后继续接入。PR #81 等待 A 最终复核及批准，不自行合并；M4.B01 保持 IN_PROGRESS，不修改 C 分支及华为云/Lab4。
