@@ -309,4 +309,18 @@ grep -q '临时库' "$TMP/last.err" || fail "恢复失败未提示临时库未�
 FAKE_RESTORE_FAIL=0
 echo "ok: 恢复验证成功路径及失败保留现场"
 
+# --- 环境变量模板：POSIX shell/systemd EnvironmentFile 兼容格式解析 ---
+ENV_TEMPLATE="$REPO_ROOT/deploy/env/lab-safety.env.example"
+env_check="$(env -i PATH="$PATH" bash -c '
+  set -euo pipefail
+  set -a
+  . "$1"
+  set +a
+  printf "%s|%s|%s|%s\n" \
+    "$DJANGO_SETTINGS_MODULE" "$MYSQL_DATABASE" "$MYSQL_USER" "$DJANGO_STATIC_ROOT"
+' _ "$ENV_TEMPLATE")"
+[[ "$env_check" == "config.production_settings|lab_safety_prod|lab_safety_app|/var/lib/lab-safety/static" ]] || \
+  fail "环境变量模板无法被 shell 正确解析：$env_check"
+echo "ok: 环境变量模板可由 POSIX shell 解析且关键变量正确"
+
 echo "部署脚本本地模拟测试通过。"

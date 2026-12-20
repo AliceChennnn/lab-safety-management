@@ -14,10 +14,19 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 DEPLOY = REPO / "deploy"
+GUIDE = REPO / "docs" / "deployment-guide.md"
 
 
 def read_text(path):
     return path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def section_between(text, start_marker, end_marker=None):
+    start = text.index(start_marker)
+    if end_marker is None:
+        return text[start:]
+    end = text.index(end_marker, start + len(start_marker))
+    return text[start:end]
 
 
 class ProductionSettingsTests(unittest.TestCase):
@@ -47,7 +56,9 @@ class ProductionSettingsTests(unittest.TestCase):
                 "DJANGO_STATIC_ROOT": self.static_dir,
                 "MYSQL_DATABASE": "lab_safety_prod",
                 "MYSQL_USER": "lab_safety_app",
-                "MYSQL_PASSWORD": "not-a-real-password",
+                "MYSQL_PASSWORD": "not-a-real-password-1234",
+                "MYSQL_HOST": "127.0.0.1",
+                "MYSQL_PORT": "3306",
             }
         )
         return env
@@ -181,6 +192,55 @@ class ProductionSettingsTests(unittest.TestCase):
         result = self.run_settings({"DJANGO_STATIC_ROOT": self.static_dir})
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_missing_required_environment_variables_fail_explicitly(self):
+        for name in (
+            "DJANGO_SECRET_KEY",
+            "DJANGO_ALLOWED_HOSTS",
+            "DJANGO_CSRF_TRUSTED_ORIGINS",
+            "MYSQL_DATABASE",
+            "MYSQL_USER",
+            "MYSQL_PASSWORD",
+            "MYSQL_HOST",
+            "MYSQL_PORT",
+        ):
+            with self.subTest(missing=name):
+                result = self.run_settings(remove=(name,))
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("ImproperlyConfigured", result.stderr)
+                self.assertIn(name, result.stderr)
+
+    def test_rejects_development_or_lab4_database_and_unsafe_accounts(self):
+        for value in ("lab4", "lab4_prod", "lab_safety_dev", "lab_safety_management", ""):
+            with self.subTest(database=value):
+                self.assert_rejected({"MYSQL_DATABASE": value})
+        for value in ("root", "lab4_app", "lab_safety_backup", "lab_safety_restore", "dev"):
+            with self.subTest(user=value):
+                self.assert_rejected({"MYSQL_USER": value})
+        result = self.run_settings({"MYSQL_USER": "lab_safety_migrator"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        for value in ("10.0.0.5", "db.example.com", "0.0.0.0", "127.0.0.1 ", ""):
+            with self.subTest(host=value):
+                self.assert_rejected({"MYSQL_HOST": value})
+        for value in ("localhost", "::1"):
+            with self.subTest(valid_host=value):
+                result = self.run_settings({"MYSQL_HOST": value})
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+        for value in ("", "3306x", "0", "70000"):
+            with self.subTest(port=value):
+                self.assert_rejected({"MYSQL_PORT": value})
+
+        for value in (
+            "short-password",
+            "CHANGE_ME_SET_IN_MAINTENANCE_WINDOW",
+            "EXAMPLE_PASSWORD_1234567890",
+            "has whitespace in password",
+            " " + "x" * 20,
+        ):
+            with self.subTest(password=value):
+                self.assert_rejected({"MYSQL_PASSWORD": value})
+
 
 class DeploymentTemplateTests(unittest.TestCase):
     def test_systemd_services_are_non_root_hardened_and_use_real_commands(self):
@@ -199,28 +259,49 @@ class DeploymentTemplateTests(unittest.TestCase):
                 self.assertIn("NoNewPrivileges=true", text)
                 self.assertIn("ProtectSystem=strict", text)
                 self.assertIn("PrivateTmp=true", text)
+                self.assertIn("WorkingDirectory=/opt/lab-safety/current/app", text)
 
         web = read_text(DEPLOY / "systemd" / "lab-safety-web.service")
         for fragment in (
-            "gunicorn",
+            "ExecStart=/opt/lab-safety/current/venv/bin/gunicorn",
             "config.wsgi:application",
             "--bind 127.0.0.1:8001",
             "--workers 2",
             "--forwarded-allow-ips 127.0.0.1",
+            "EnvironmentFile=/etc/lab-safety/lab-safety.env",
+            "Environment=DJANGO_SETTINGS_MODULE=config.production_settings",
         ):
             self.assertIn(fragment, web)
+        self.assertNotIn("/opt/lab-safety/venv", web)
+        self.assertNotIn("current/app/app", web)
 
         due = read_text(DEPLOY / "systemd" / "lab-safety-due-events.service")
         self.assertIn(
-            "manage.py process_due_events --batch-size 25 --max-batches 10",
+            "ExecStart=/opt/lab-safety/current/venv/bin/python "
+            "/opt/lab-safety/current/app/manage.py process_due_events "
+            "--batch-size 25 --max-batches 10 --settings=config.production_settings",
             due,
         )
         self.assertIn("TimeoutStartSec=50", due)
+        self.assertIn("EnvironmentFile=/etc/lab-safety/lab-safety.env", due)
+        self.assertIn("Environment=DJANGO_SETTINGS_MODULE=config.production_settings", due)
+
         reminders = read_text(DEPLOY / "systemd" / "lab-safety-reminders.service")
-        self.assertIn("manage.py send_business_reminders --batch-size 25", reminders)
+        self.assertIn(
+            "ExecStart=/opt/lab-safety/current/venv/bin/python "
+            "/opt/lab-safety/current/app/manage.py send_business_reminders "
+            "--batch-size 25 --settings=config.production_settings",
+            reminders,
+        )
         self.assertIn("TimeoutStartSec=50", reminders)
+        self.assertIn("EnvironmentFile=/etc/lab-safety/lab-safety.env", reminders)
+        self.assertIn("Environment=DJANGO_SETTINGS_MODULE=config.production_settings", reminders)
+
         backup = read_text(DEPLOY / "systemd" / "lab-safety-backup.service")
-        self.assertIn("backup-mysql.sh", backup)
+        self.assertIn(
+            "ExecStart=/bin/bash /opt/lab-safety/current/app/deploy/scripts/backup-mysql.sh",
+            backup,
+        )
         self.assertIn("ReadWritePaths=/var/backups/lab-safety", backup)
         self.assertIn("Environment=BACKUP_MY_CNF=/etc/lab-safety/backup-my.cnf", backup)
 
@@ -243,6 +324,235 @@ class DeploymentTemplateTests(unittest.TestCase):
         backup_timer = read_text(DEPLOY / "systemd" / "lab-safety-backup.timer")
         self.assertIn("OnCalendar=*-*-* 03:30:00", backup_timer)
         self.assertIn("Persistent=true", backup_timer)
+
+    def test_release_directory_and_current_symlink_contract_is_consistent(self):
+        guide = read_text(GUIDE)
+        self.assertIn(
+            'ln -sfn "${release_root}" /opt/lab-safety/current.new',
+            guide,
+        )
+        self.assertNotIn("current/app/app", guide)
+        self.assertNotIn("/opt/lab-safety/venv", guide)
+        self.assertNotIn('ln -sfn "${release_root}/app" /opt/lab-safety/current.new', guide)
+        self.assertIn(
+            'python3.13 -m venv "${release_root}/venv"',
+            guide,
+        )
+        self.assertIn(
+            '-r "${release_root}/app/deploy/requirements-production.txt"',
+            guide,
+        )
+        self.assertIn("/opt/lab-safety/current/app/manage.py", guide)
+        self.assertIn("/opt/lab-safety/current/venv/bin/", guide)
+
+        deployment_files = [
+            *sorted((DEPLOY / "systemd").glob("*")),
+            *sorted((DEPLOY / "scripts").glob("*.sh")),
+            *sorted((DEPLOY / "nginx").glob("*")),
+        ]
+        for path in deployment_files:
+            if not path.is_file():
+                continue
+            text = read_text(path)
+            with self.subTest(path=path.relative_to(REPO)):
+                self.assertNotIn("current/app/app", text)
+                self.assertNotIn("/opt/lab-safety/venv/", text)
+                if path.suffix == ".service":
+                    for match in re.finditer(r"/opt/lab-safety/current(?:/[^\s\\\"']*)?", text):
+                        token = match.group(0)
+                        self.assertTrue(
+                            token.startswith(
+                                (
+                                    "/opt/lab-safety/current/app",
+                                    "/opt/lab-safety/current/venv",
+                                )
+                            ),
+                            f"unexpected current path in {path.name}: {token}",
+                        )
+
+    def test_first_deploy_and_upgrade_order_are_static_checked(self):
+        guide = read_text(GUIDE)
+        section4 = section_between(
+            guide,
+            "## 4. 准备固定 SHA 发布版本与运行环境（不切换 current）",
+            "## 5. 数据库初始化、发布前备份与迁移",
+        )
+        section5 = section_between(
+            guide,
+            "## 5. 数据库初始化、发布前备份与迁移",
+            "## 6. systemd 与 Gunicorn（先启动 Web，不同时启用定时器）",
+        )
+        first = section_between(section5, "### 5.3 首次部署操作顺序", "### 5.4 后续升级操作顺序")
+        upgrade = section_between(section5, "### 5.4 后续升级操作顺序", "### 5.5 环境变量加载与 settings 约定")
+        section6 = section_between(
+            guide,
+            "## 6. systemd 与 Gunicorn（先启动 Web，不同时启用定时器）",
+            "## 7. Nginx 反向代理与 HTTPS（Web 启动后、定时任务前）",
+        )
+        section7 = section_between(
+            guide,
+            "## 7. Nginx 反向代理与 HTTPS（Web 启动后、定时任务前）",
+            "## 8. 启用定时任务与发布后只读核验",
+        )
+        section8 = section_between(
+            guide,
+            "## 8. 启用定时任务与发布后只读核验",
+            "## 9. 备份、隔离恢复与版本回滚",
+        )
+
+        # 先导出固定 SHA 代码，再从显式 release 路径创建 venv 并安装依赖。
+        release_export = section4.index("git archive --prefix=app/")
+        venv_install = section4.index("pip install \\")
+        self.assertLess(release_export, venv_install)
+        self.assertLess(
+            section4.index("python3.13 -m venv"),
+            section4.index("pip install \\"),
+        )
+        self.assertNotIn("/opt/lab-safety/current/app/deploy/requirements-production.txt", section4)
+
+        # 首次部署：显式 release 配置检查 -> 切换 current -> 基线备份 -> 迁移 -> 应用检查 -> 静态资源。
+        first_check = first.index("check --deploy")
+        first_switch = first.index('ln -sfn "${release_root}" /opt/lab-safety/current.new')
+        first_backup = first.index("backup-mysql.sh")
+        first_migrate = first.index("migrate --noinput")
+        first_db_check = first.index("check --database default")
+        first_static = first.index("collectstatic --noinput --clear")
+        self.assertLess(first_check, first_switch)
+        self.assertLess(first_switch, first_backup)
+        self.assertLess(first_backup, first_migrate)
+        self.assertLess(first_migrate, first_db_check)
+        self.assertLess(first_db_check, first_static)
+
+        # 后续升级：先验证新 release，再停服务 -> 备份旧库 -> 新版本迁移/检查/静态 -> 最后切 current。
+        upgrade_check = upgrade.index("check --deploy")
+        upgrade_stop = upgrade.index("systemctl disable --now")
+        upgrade_backup = upgrade.index("backup-mysql.sh")
+        upgrade_migrate = upgrade.index("migrate --noinput")
+        upgrade_db_check = upgrade.index("check --database default", upgrade_migrate)
+        upgrade_static = upgrade.index("collectstatic --noinput --clear", upgrade_db_check)
+        upgrade_switch = upgrade.index('ln -sfn "${release_root}" /opt/lab-safety/current.new')
+        self.assertLess(upgrade_check, upgrade_stop)
+        self.assertLess(upgrade_stop, upgrade_backup)
+        self.assertLess(upgrade_backup, upgrade_migrate)
+        self.assertLess(upgrade_migrate, upgrade_db_check)
+        self.assertLess(upgrade_db_check, upgrade_static)
+        self.assertLess(upgrade_static, upgrade_switch)
+        self.assertNotIn("systemctl enable --now lab-safety-web", upgrade)
+
+        # 服务启动 -> Nginx 验证 -> 启用定时任务，顺序不得提前。
+        self.assertIn("systemctl enable --now lab-safety-web.service", section6)
+        self.assertNotIn("lab-safety-due-events.timer", section6)
+        self.assertIn("nginx -t", section7)
+        self.assertIn("curl ", section7)
+        self.assertNotIn("systemctl enable --now", section7)
+        self.assertIn(
+            "systemctl enable --now lab-safety-due-events.timer "
+            "lab-safety-reminders.timer lab-safety-backup.timer",
+            section8,
+        )
+
+    def test_management_commands_use_production_env_and_settings(self):
+        guide = read_text(GUIDE)
+        systemd_dir = DEPLOY / "systemd"
+        combined = {
+            "guide": guide,
+            "due": read_text(systemd_dir / "lab-safety-due-events.service"),
+            "reminders": read_text(systemd_dir / "lab-safety-reminders.service"),
+        }
+        for label, text in combined.items():
+            with self.subTest(label=label):
+                if label != "guide":
+                    self.assertNotIn("config.settings", text)
+                self.assertNotIn("--settings=config.settings", text)
+                self.assertNotIn("DJANGO_SETTINGS_MODULE=config.settings", text)
+                for match in re.finditer(
+                    r"manage\.py[\\\"]?\s+(migrate|check --database default|collectstatic|"
+                    r"check --deploy|process_due_events|send_business_reminders)",
+                    text,
+                ):
+                    command = match.group(1)
+                    window = text[match.start() : match.start() + 260]
+                    self.assertIn(
+                        "--settings=config.production_settings",
+                        window,
+                        f"{label}: {command} missing explicit production settings",
+                    )
+
+        self.assertIn("set -a; . /etc/lab-safety/lab-safety.env; set +a", guide)
+        self.assertIn("export MYSQL_USER=lab_safety_migrator", guide)
+        self.assertIn("check --database default", guide)
+        self.assertIn("--settings=config.production_settings", guide)
+
+    def test_environment_template_is_systemd_and_shell_compatible(self):
+        env_text = read_text(DEPLOY / "env" / "lab-safety.env.example")
+        required = {
+            "DJANGO_SETTINGS_MODULE": "config.production_settings",
+            "DJANGO_DEBUG": "0",
+            "DJANGO_ALLOWED_HOSTS": "lab-safety.example.com",
+            "DJANGO_CSRF_TRUSTED_ORIGINS": "https://lab-safety.example.com",
+            "DJANGO_SECURE_SSL_REDIRECT": "1",
+            "DJANGO_STATIC_ROOT": "/var/lib/lab-safety/static",
+            "MYSQL_DATABASE": "lab_safety_prod",
+            "MYSQL_USER": "lab_safety_app",
+            "MYSQL_HOST": "127.0.0.1",
+            "MYSQL_PORT": "3306",
+        }
+        line_pattern = re.compile(r"^[A-Z][A-Z0-9_]*=[^\s'\"`$\\]*$")
+        values = {}
+        for line in env_text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            with self.subTest(line=stripped):
+                self.assertRegex(stripped, line_pattern)
+                key, value = stripped.split("=", 1)
+                self.assertNotIn("export ", stripped)
+                self.assertNotIn("$", value)
+                self.assertNotIn("`", value)
+                values[key] = value
+        for key, expected in required.items():
+            self.assertEqual(values.get(key), expected, key)
+        self.assertIn("CHANGE_ME", values["DJANGO_SECRET_KEY"])
+        self.assertIn("CHANGE_ME", values["MYSQL_PASSWORD"])
+
+    def test_guide_contains_pending_deployment_acceptance_checklist(self):
+        guide = read_text(GUIDE)
+        checklist = section_between(
+            guide,
+            "## 11. 部署验收清单（维护窗口逐项执行并填写）",
+            "## 12. 本地可重复检查（非云端验收）",
+        )
+        required_terms = (
+            "注册",
+            "登录",
+            "退出",
+            "Session",
+            "普通成员",
+            "实验室负责人",
+            "平台管理员",
+            "EQUIP",
+            "QUAL",
+            "RES",
+            "USAGE",
+            "FAULT",
+            "AUDIT",
+            "NOTICE",
+            "无网页访问",
+            "定时任务幂等性",
+            "资源",
+            "Lab4",
+            "应用版本回滚",
+            "数据库恢复",
+        )
+        for term in required_terms:
+            with self.subTest(term=term):
+                self.assertIn(term, checklist)
+        rows = [line for line in checklist.splitlines() if re.match(r"^\|\s*\d+\s*\|", line)]
+        self.assertGreaterEqual(len(rows), 16)
+        for row in rows:
+            with self.subTest(row=row[:40]):
+                self.assertIn("待执行", row)
+                self.assertIn("待填写", row)
 
     def test_nginx_has_isolated_server_security_headers_and_login_limits(self):
         text = read_text(DEPLOY / "nginx" / "lab-safety.conf")
@@ -292,6 +602,9 @@ class DeploymentTemplateTests(unittest.TestCase):
     def test_deployment_files_are_lf_and_contain_no_real_secrets(self):
         files = [
             REPO / "config" / "production_settings.py",
+            GUIDE,
+            REPO / "docs" / "PLAN.md",
+            REPO / "docs" / "PROGRESS.md",
             *(
                 path
                 for path in DEPLOY.rglob("*")
@@ -315,6 +628,8 @@ class DeploymentTemplateTests(unittest.TestCase):
                         stripped = line.strip()
                         if stripped.lower().startswith(("password=", "user=")):
                             self.assertNotIn("password=real", stripped.lower())
+                        if re.match(r"^(DJANGO_SECRET_KEY|MYSQL_PASSWORD)=", stripped):
+                            self.assertIn("CHANGE_ME", stripped)
 
 
 if __name__ == "__main__":

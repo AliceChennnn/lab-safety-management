@@ -152,3 +152,59 @@ base_dir_resolved = BASE_DIR.resolve()
 if static_root_resolved == base_dir_resolved or static_root_resolved.is_relative_to(base_dir_resolved):
     raise ImproperlyConfigured("DJANGO_STATIC_ROOT must be outside the project source tree.")
 STATIC_ROOT = static_root_resolved
+
+
+def _validate_database_settings():
+    for required_name in ("MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_HOST", "MYSQL_PORT"):
+        if not os.environ.get(required_name, "").strip():
+            raise ImproperlyConfigured(
+                f"Set the {required_name} environment variable for production database access."
+            )
+
+    database = DATABASES.get("default", {})
+    db_name = str(database.get("NAME", ""))
+    if db_name != "lab_safety_prod":
+        raise ImproperlyConfigured(
+            "MYSQL_DATABASE must be 'lab_safety_prod' in production; refusing development or Lab4 databases."
+        )
+
+    db_user = str(database.get("USER", ""))
+    if db_user not in {"lab_safety_app", "lab_safety_migrator"}:
+        raise ImproperlyConfigured(
+            "MYSQL_USER must be 'lab_safety_app' for the application (or 'lab_safety_migrator' only for explicit migrations)."
+        )
+
+    db_host = str(database.get("HOST", ""))
+    if db_host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ImproperlyConfigured(
+            "MYSQL_HOST must point to the local loopback MySQL instance in production."
+        )
+
+    db_port = str(database.get("PORT", ""))
+    if not db_port.isdigit() or not 1 <= int(db_port) <= 65535:
+        raise ImproperlyConfigured("MYSQL_PORT must be a valid TCP port in production.")
+
+    db_password = str(database.get("PASSWORD", ""))
+    placeholder_markers = (
+        "CHANGE_ME",
+        "CHANGEME",
+        "REPLACE_ME",
+        "YOUR_PASSWORD",
+        "EXAMPLE_PASSWORD",
+        "TEST_PASSWORD",
+        "DEV_PASSWORD",
+        "INSECURE",
+    )
+    upper_password = db_password.upper()
+    if (
+        len(db_password) < 16
+        or db_password != db_password.strip()
+        or any(char.isspace() for char in db_password)
+        or any(marker in upper_password for marker in placeholder_markers)
+    ):
+        raise ImproperlyConfigured(
+            "MYSQL_PASSWORD must be a strong non-placeholder secret without whitespace (16+ characters)."
+        )
+
+
+_validate_database_settings()

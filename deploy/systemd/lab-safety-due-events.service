@@ -14,7 +14,7 @@ Environment=DJANGO_SETTINGS_MODULE=config.production_settings
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 UMask=0027
-ExecStart=/opt/lab-safety/venv/bin/python /opt/lab-safety/current/app/manage.py process_due_events --batch-size 25 --max-batches 10
+ExecStart=/opt/lab-safety/current/venv/bin/python /opt/lab-safety/current/app/manage.py process_due_events --batch-size 25 --max-batches 10 --settings=config.production_settings
 TimeoutStartSec=50
 NoNewPrivileges=true
 PrivateTmp=true
