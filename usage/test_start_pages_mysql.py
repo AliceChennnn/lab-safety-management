@@ -115,8 +115,13 @@ class StartUsagePagesMySQLTests(BusinessMySQLTestCase):
         self.assertNotContains(response, 'value="normal"')
         self.assertContains(response, 'value="on"')
         self.assertContains(response, "提交故障报告")
+        application = reverse("qualification:request_create", args=[self.lab.pk],
+                              query={"category": self.equipment.category_id})
+        self.assertContains(response, f'href="{application}"')
 
-        self.assertEqual(self._post(self.start_url, fault_found="normal").status_code, 409)
+        denied = self._post(self.start_url, fault_found="normal")
+        self.assertContains(denied, f'href="{application}"', status_code=409)
+        self.assertTrue(AuditLog.objects.filter(action="USAGE_STARTED", result="DENIED").exists())
         self.assertEqual(self._post(self.start_url, fault_found="on").status_code, 400)
         self.assertFalse(UsageRecord.objects.exists())
         self.assertFalse(ActiveUsage.objects.exists())

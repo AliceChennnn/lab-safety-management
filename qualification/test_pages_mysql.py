@@ -3,10 +3,12 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
 
 from accounts.models import User
 from qualification.models import Qualification, QualificationRequest
+from qualification.selectors import qualification_application_action
 from notice.models import Notification
 from org.models import Lab, LabMembership
 from equipment.models import EquipmentCategory
@@ -92,6 +94,76 @@ class QualificationPagesMySQLTests(BusinessMySQLTestCase):
             self.root + f"my-qualifications/{qualification.pk}/")
         self.assertEqual(detail.status_code, 200)
         self.assertContains(detail, "线下签到与操作确认")
+
+    def test_pending_progress_and_stale_duplicate_return_to_same_application(self):
+        first = self.submit_request()
+        self.assertEqual(first.status_code, 302)
+        mine = self.member_client.get(self.root + "my-qualifications/")
+        self.assertContains(mine, "我的待审资格申请")
+        self.assertContains(mine, f'href="{first.url}"')
+        self.assertNotContains(mine, "线下签到与操作确认")
+        self.assertNotContains(self.member2_client.get(self.root + "my-qualifications/"), first.url)
+
+        new_url = self.root + "qualification-requests/new/"
+        category_query = {"category": self.category.pk}
+        self.assertContains(self.member_client.get(new_url, category_query), f'href="{first.url}"')
+        self.assertNotContains(self.member_client.get(new_url), 'name="training_evidence"')
+        other_form = self.member2_client.get(new_url, category_query)
+        self.assertEqual(str(other_form.context["form"]["category_id"].value()), str(self.category.pk))
+
+        notices = Notification.objects.count()
+        duplicate = self.submit_request(training_evidence="另一段培训说明")
+        self.assertRedirects(duplicate, first.url)
+        self.assertEqual(Notification.objects.count(), notices)
+        self.assertEqual(QualificationRequest.objects.get().training_evidence, self.apply_data()["training_evidence"])
+
+    def test_invalid_application_keeps_progress_input_and_only_applicable_categories(self):
+        pending_url = self.submit_request().url
+        historical = EquipmentCategory.objects.create(lab=self.lab, name="旧类别", requires_qualification=True)
+        historical_url = self.submit_request(category_id=str(historical.pk)).url
+        self.assertEqual(self.post(self.other_client, historical_url + "approve/").status_code, 302)
+        available = EquipmentCategory.objects.create(lab=self.lab, name="新类别", requires_qualification=True)
+
+        submitted = {"category_id": str(available.pk), "trainer": "", "training_evidence": "保留培训说明"}
+        response = self.submit_request(**submitted)
+        self.assertContains(response, f'href="{pending_url}"', status_code=400)
+        self.assertContains(response, reverse("qualification:my_history"), status_code=400)
+        form = response.context["form"]
+        self.assertIn("trainer", form.errors)
+        self.assertEqual(form["training_evidence"].value(), submitted["training_evidence"])
+        self.assertEqual(form["category_id"].value(), str(available.pk))
+        self.assertEqual([pk for pk, _ in form.fields["category_id"].choices], [available.pk])
+        self.assertEqual(QualificationRequest.objects.count(), 2)
+        submitted["trainer"] = "补填的培训老师"
+        self.assertEqual(self.submit_request(**submitted).status_code, 302)
+        self.assertTrue(QualificationRequest.objects.filter(category=available, status="PENDING").exists())
+
+    def test_qualification_action_tracks_current_membership_pending_first_and_regrant(self):
+        def action():
+            return qualification_application_action(user_id=self.member.pk, lab_id=self.lab.pk,
+                                                    category_id=self.category.pk)
+
+        form_url = reverse("qualification:request_create", args=[self.lab.pk], query={"category": self.category.pk})
+        self.assertEqual(action()["url"], form_url)
+        first = self.submit_request()
+        self.assertEqual(action()["url"], first.url)
+        member = LabMembership.objects.get(lab=self.lab, user=self.member)
+        LabMembership.objects.filter(pk=member.pk).update(
+            status="ENDED", active_marker=None, ended_at=timezone.now(), end_reason="LEFT",
+        )
+        LabMembership.objects.create(lab=self.lab, user=self.member)
+        self.assertNotContains(self.member_client.get(self.root + "my-qualifications/"), first.url)
+        self.assertEqual(action()["url"], form_url)
+        second = self.submit_request()
+        self.assertNotEqual(second.url, first.url)
+        self.assertEqual(self.post(self.other_client, second.url + "approve/").status_code, 302)
+        self.assertNotContains(self.member_client.get(self.root + "my-qualifications/"), second.url)
+        self.assertEqual(action()["url"], reverse("qualification:my_history"))
+        self.assertIn("负责人", action()["hint"])
+        first_form = self.member_client.get(form_url)
+        self.assertNotContains(first_form, 'name="training_evidence"')
+        self.assertContains(first_form, "重新授予或延长")
+        self.assertRedirects(self.submit_request(), reverse("qualification:mine", args=[self.lab.pk]))
 
     def test_self_approval_blocked_and_member_forbidden(self):
         response = self.submit_request(self.owner_client)

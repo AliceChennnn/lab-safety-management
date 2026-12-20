@@ -26,6 +26,16 @@ from .selectors import has_leave_request_conflict
 Status = LeaveRequest.Status
 
 
+class InvalidLeaveTime(InvalidInput):
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
+
+
+class OverlappingLeave(StateConflict):
+    """The requested period overlaps an existing leave for this membership."""
+
+
 def _id(value):
     if type(value) is not int or not 0 < value < 2**63:
         raise InvalidInput()
@@ -128,11 +138,13 @@ def _sole(member):
 
 def _interval(member, start_at, end_at, now, *, approving, exclude=None):
     start, end = _minute(start_at), _minute(end_at)
-    if not now < start < end:
-        raise InvalidInput()
+    if start <= now:
+        raise InvalidLeaveTime("start_at", "开始时间已到，请选择将来的时间。")
+    if end <= start:
+        raise InvalidLeaveTime("end_at", "结束时间须晚于开始时间。")
     interval = dict(membership_id=member.pk, start_at=start, end_at=end, now=now)
     if has_leave_request_conflict(**interval, exclude_request_id=exclude):
-        raise StateConflict()
+        raise OverlappingLeave()
     if approving and has_usage_leave_conflict(**interval):
         raise StateConflict("请假与实际使用冲突，请在结束使用后重试。")
     return start, end

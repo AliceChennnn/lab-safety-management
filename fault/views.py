@@ -16,7 +16,7 @@ from workflows.fault_lifecycle import Decision, apply_fault_decision
 
 from .forms import FaultDecisionForm, FaultReportForm
 from .models import FaultReport
-from .presentation import first_report_facts
+from .presentation import DUPLICATE_REPORT_MESSAGE, FAULT_ESCALATION_HINT, first_report_facts
 from .selectors import current_fault_detail, get_open_fault, local_fault_reports
 
 
@@ -78,7 +78,7 @@ def report(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
     if result.created:
         messages.success(request, "故障报告已提交，设备已暂停预约。")
         return redirect("fault:detail", lab_id=lab_id, fault_id=result.report.pk)
-    messages.info(request, "该设备已有未关闭的故障报告。")
+    messages.warning(request, DUPLICATE_REPORT_MESSAGE + FAULT_ESCALATION_HINT)
     return redirect("fault:device_status", lab_id=lab_id, equipment_id=equipment.pk)
 
 

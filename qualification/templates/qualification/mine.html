@@ -10,6 +10,8 @@
     <a class="button button--secondary" href="{% url 'qualification:grant' lab.id %}">直接授予资格</a>
     {% endif %}
 </p>
+{% include "qualification/pending_requests.html" %}
+<h2>当前有效资格</h2>
 <div class="table-wrap" tabindex="0" role="region" aria-label="我的资格表格">
     <table class="data-table">
         <thead>
@@ -26,7 +28,7 @@
             <td><a class="button button--secondary button--compact" href="{% url 'qualification:my_detail' lab.id row.id %}">查看</a></td>
         </tr>
         {% empty %}
-        <tr><td class="empty-state" colspan="6">当前没有有效资格。可通过“申请资格”提交线下培训确认。</td></tr>
+        <tr><td class="empty-state" colspan="6">当前没有有效资格。</td></tr>
         {% endfor %}
         </tbody>
     </table>
