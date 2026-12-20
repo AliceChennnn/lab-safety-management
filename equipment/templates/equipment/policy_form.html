@@ -1,8 +1,19 @@
 {% extends "workspace.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}<h1>{{ title }}</h1>
-<p>安全策略变更须由负责人提交；多负责人实验室由其他有效负责人审批，唯一负责人可直接生效并记录审计。</p>
+{% if form %}
+<p>{{ target.name }}{% if target.asset_code %} · {{ target.asset_code }}{% endif %}</p>
+<p>当前设置：{{ current|linebreaksbr }}</p>
+{% if category %}<p>此设置适用于该类别下的设备。</p>{% endif %}
+<p>多负责人实验室由其他有效负责人审批，唯一负责人提交后可直接生效。</p>
 <form method="post" class="card">{% csrf_token %}{% include "components/form_fields.html" %}
 <div class="form-actions"><button class="button" type="submit">提交策略变更</button>
-<a class="button button--secondary" href="{% url 'equipment:request_list' lab.id %}">返回策略申请列表</a></div></form>
+{% if category %}<a class="button button--secondary" href="{% url 'equipment:category_detail' lab.id category.id %}">返回类别</a>
+{% else %}<a class="button button--secondary" href="{% url 'equipment:equipment_detail' lab.id target.id %}">返回设备</a>{% endif %}</div></form>
+{% else %}
+{% if selection_error %}<p class="message message--danger" role="alert">{{ selection_error }}</p>{% endif %}
+<p>预约审批方式、资格和培训要求按类别变更。修改设备型号或所属类别，请先选设备。</p>
+<p class="form-actions"><a class="button" href="{% url 'equipment:category_list' lab.id %}">选择设备类别</a>
+<a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">选择设备</a></p>
+{% endif %}
 {% endblock %}

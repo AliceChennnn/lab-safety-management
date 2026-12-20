@@ -142,6 +142,10 @@ def list_due_usage_ids(
     ).order_by("pk").values_list("pk", flat=True)[:limit])
 
 
+class InconsistentUsageMarker(ServiceUnavailable):
+    """The occupancy marker does not identify a live use of this device."""
+
+
 def get_active_usage(equipment_id: int) -> UsageRecord | None:
     """Read the actual occupation of an already scoped device."""
     _validate_id(equipment_id)
@@ -151,7 +155,7 @@ def get_active_usage(equipment_id: int) -> UsageRecord | None:
         return None
     usage = marker.usage
     if usage.reservation.equipment_id != equipment_id or usage.ended_at is not None:
-        raise ServiceUnavailable()
+        raise InconsistentUsageMarker()
     return usage
 
 

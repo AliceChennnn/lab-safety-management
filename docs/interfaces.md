@@ -581,6 +581,8 @@ C02 必须在调用方业务事务内通过 `workflows.announcements.publish_sys
 - LEAVE 和成员移除通知使用 `{target_type小写}:{id}:1:{event_type小写}`，与 ctx.event_key 一致。新增接收人校验真实状态、实验室、当事人及适用时间和原因。人工提交和提前结束通知其他有效负责人，批准、驳回、待审过期通知申请人。免审、本人撤回和生效前取消只显示操作结果，发生预约取消时另按预约通知。必要回执逐项核对事件、键、目标、范围与完整接收人集合。
 - M3 的 `RESERVATION_CANCELLED` 仅新增 `data={"reason_code":"LEAVE_APPROVED"}` 固定文案，核对真实取消原因与预约者。沿用 `reservation:{id}:1:cancelled`。M2 空 data 继续有效。仅真实请假取消的两种固定正文允许相互重放，保留原文、时间和已读状态。其他模板冲突规则不变。
 
+请假批准回执读取 `LeaveRequest.cancelled_reservation_count`。人工和免审批准都在同一业务事务内将 RES 实际返回的预约 ID 写入 `LeaveReservationCancellation`。计数 0 表示已核实没有实际取消，NULL 表示历史缺少可核对的记录。本人详情中的重新预约链接会同时核对原成员关系和设备开放状态。
+
 ### M3.A03 公告与必要通知（2026-12-16，A 线实施口径）
 
 UC-20、BR-NOTICE-01～31、BR-FAULT-24～27。手动公告 workflow 开启公共事务，系统公告 workflow 复用 C02 的 business_transaction，不自行提交。SystemWriteLock → 按 ID 升序锁必要 User（含接收人）→ 当前 Session → 相关业务记录和公告父行 → 锁后采时、重验。协调层必须在同一事务中完成实际业务、审计和必要通知；任一必要写入失败均回滚。重复回执不重复记成功。未持公共锁 TransactionManagementError，非法参数 InvalidInput，身份失效 AuthRequired，角色不足 AccessDenied，范围外 ResourceNotFound，状态冲突 StateConflict。
@@ -692,6 +694,8 @@ C02 先锁定并重验操作者、故障、设备、标记及占用，在同事�
 工作流负责准确筛选受影响对象、核对接收人全集，无其他负责人时不调用负责人批次。本批要求发出的通知不得传空接收人。已有 M2、请假和治理事件沿用原契约。主线 e1daa50 已含 #57、#59、#61、#62、#65 的正式接口，覆盖 QUALIFICATION_LOST、EQUIPMENT_ARCHIVED 及误报接收集合。
 
 B02 策略变更与普通归档整改（PR #68，2026-12-17）：
+
+M4 页面接入后，设备或类别策略申请在锁内将目标名称、申请时原值写入 `EquipmentPolicyRequest.comparison_snapshot`，新值继续取 `proposed_changes`。换类别时同时保存原类别和目标类别名称。旧单快照为空时保留可核验的申请值，原设置显示未知。
 
 - `workflows.equipment_policy` 在最终外层公共事务内完成全部 User、Session、Lab、成员/负责人及实际业务对象锁定后采样统一 `now`，重验 Session、当地负责人、实际目标与作用范围，再在用户业务保存点之前按该 `now` 完整分页物化相关自然到期资格和预约（使用既有 SYSTEM/LAB 自然到期接口、审计及通知）。用户业务拒绝时独立自然到期按外层事务实际提交结果保留；自然到期不误记为 `POLICY_CHANGED` 或 `EQUIPMENT_ARCHIVED` 取消。
 - 策略变更理由非空且最多 500 字，按正式规则去除首尾空白；唯一负责人直接生效路径不再跳过理由校验，合法理由持久化至实际 `EquipmentCategory` / `Equipment` 的 `last_policy_change_reason`（迁移 `equipment/migrations/0004_policy_change_reason.py`），多负责人批准生效时同样将申请理由持久化至目标记录；审批申请继续在 `EquipmentPolicyRequest.reason` 保存原申请理由。理由不写入受限审计快照。
@@ -871,7 +875,7 @@ EQUIP 的受限写入口位于 `equipment.services`。协调者锁内重验 Sess
 - 人工预约待审目标为实际 RESERVATION，通知有权审批的有效当地负责人，排除申请人。`reservation:<id>:1:submitted`。审批结果、负责人取消他人的预约和自然过期通知预约人，目标仍为实际 RESERVATION，稳定用途分别为 `approved`、`rejected`、`cancelled`、`expired`。本人取消以操作结果反馈。
 - `FAULT_SUSPECTED` 目标为首次实际 FAULT_REPORT，通知有效当地负责人，键为 `fault_report:<report_id>:1:reported`。确认故障的取消与系统公告属于 M3。
 - `USAGE_ANOMALY_USER` 与 `USAGE_ANOMALY_LEADER` 目标为实际 USAGE_RECORD。前者发给实际使用人，后者发给有效当地负责人，若使用人也是负责人则从后一批排除。键分别为 `usage_anomaly:<anomaly_id>:1:equipment_fault` 或 `usage_anomaly:<anomaly_id>:1:overdue`，仅实际新增同类异常时写入。
-- 通知详情先验证本人通知，再复用 RES、USAGE、FAULT 详情页的当前对象范围。待审预约、负责人的使用异常和疑似故障走当地负责人链接；预约本人通知和使用异常本人通知绑定当前原始成员关系。误报结果的故障详情链接只对当前原报告成员关系显示。退组、重入、降权、归档、对象不匹配或目标页已不可见时，保留本人消息并隐藏链接。点击链接仍由目标页面独立授权。
+- 收件箱按页核对本人通知，详情按单条核对，再按 RES、USAGE、FAULT 目标页的当前对象范围生成设备摘要与链接。待审预约、负责人的使用异常和疑似故障走当地负责人链接；预约和使用本人通知绑定原成员关系。误报结果的故障详情链接只对当前原报告成员关系显示。退组、重入、降权、归档、对象不匹配或目标已不可见时，保留通知原文，隐藏设备摘要和链接。目标页独立授权。故障确认公告的摘要来自已发布的系统正文，保留发布时的设备名称。
 - A 在 NOTICE 服务层重验具体目标、事件、实验室和接收人。目标链接只在当前权限允许且页面存在时生成。通知本身按接收人保留，不授予新权限。
 - 暂无有效负责人时，合法首报仍持久化故障和开放标记，关闭设备预约，写成功审计。若有受影响使用者，标记异常、保留实际占用并通知本人。负责人通知只按实际有效负责人生成。确认故障等负责人操作仍要求有效当地负责人。
 - RES、USAGE、FAULT 的页面 POST 仅接受该操作表单声明的字段和 CSRF token。设备归属、审批对象、实际使用对象和办理方式从路由及服务端授权状态取得。

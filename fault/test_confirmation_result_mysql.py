@@ -2,6 +2,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.conf import settings
+from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
@@ -25,6 +26,63 @@ class ConfirmationResultMySQLTests(_FaultFixtures):
 
     def confirm(self):
         return self.client.post(self.handle_url, {"decision": "confirm", "note": "private bench notes"})
+
+    def test_leader_follows_live_usage_and_can_reopen_after_recording_actual_stop(self):
+        usage = self.make_active_usage(self.member)
+        report = self.open_form()
+        self.assertEqual(self.confirm().status_code, 200)
+        detail = reverse("fault:detail", args=(self.lab.pk, report.pk))
+        usage_url = reverse("usage:manage_detail", args=(self.lab.pk, usage.pk))
+        page = self.client.get(detail)
+        self.assertContains(page, f'href="{usage_url}">查看这次使用')
+        self.assertContains(page, 'value="repair"')
+        self.assertNotContains(page, 'value="repair_and_reopen"')
+        self.assertNotContains(page, 'value="scrap"')
+        reporter = Client()
+        reporter.cookies[settings.SESSION_COOKIE_NAME] = self.ctx.session_key
+        self.assertNotContains(reporter.get(detail), usage_url)
+
+        fields = {"decision": "repair_and_reopen", "note": "已核对维修记录"}
+        rejected = self.client.post(self.handle_url, fields)
+        self.assertContains(rejected, f'href="{usage_url}"', status_code=409)
+        self.assertContains(rejected, fields["note"], status_code=409)
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertEqual(self.client.get(usage_url).status_code, 200)
+        stopped = self.client.post(reverse("usage:manage_finish", args=(self.lab.pk, usage.pk)), {
+            "confirmed_stopped": "on", "condition": "FAULT", "reason": "现场已安全停机",
+        })
+        self.assertEqual(stopped.status_code, 302)
+        self.assertContains(self.client.get(detail), 'value="repair_and_reopen"')
+        self.assertEqual(self.client.post(self.handle_url, fields).status_code, 302)
+        self.equipment.refresh_from_db()
+        self.assertTrue(self.equipment.booking_open)
+
+    def test_unknown_occupation_never_links_a_guessed_usage_or_allows_reopen(self):
+        usage = self.make_active_usage(self.member)
+        report = self.open_form()
+        self.assertEqual(self.confirm().status_code, 200)
+        ActiveUsage.objects.filter(usage=usage).delete()
+        url = reverse("fault:detail", args=(self.lab.pk, report.pk))
+        page = self.client.get(url)
+        self.assertContains(page, "暂无法确认实际占用")
+        self.assertNotContains(page, reverse("usage:manage_detail", args=(self.lab.pk, usage.pk)))
+        self.assertNotContains(page, 'value="repair_and_reopen"')
+        rejected = self.client.post(self.handle_url, {"decision": "repair_and_reopen", "note": "待核对"})
+        self.assertContains(rejected, "暂无法确认实际占用", status_code=409)
+        self.equipment.refresh_from_db()
+        self.assertFalse(self.equipment.booking_open)
+
+    def test_stale_marker_points_to_read_only_verification_after_rejected_post(self):
+        usage = self.make_active_usage(self.member)
+        self.open_form()
+        self.assertEqual(self.confirm().status_code, 200)
+        usage.ended_at = timezone.now()
+        usage.save(update_fields=["ended_at"])
+        response = self.client.post(self.handle_url, {"decision": "repair_and_reopen", "note": "待核实"})
+        self.assertContains(response, "本次操作未提交", status_code=503)
+        self.assertContains(response, reverse("usage:manage_list", args=(self.lab.pk,)), status_code=503)
+        self.assertNotContains(response, reverse("usage:manage_detail", args=(self.lab.pk, usage.pk)), status_code=503)
+        self.assertNotContains(response, "<form", status_code=503)
 
     def test_confirmation_reports_only_its_own_effects_after_expiry(self):
         active = self.make_active_usage(self.member)

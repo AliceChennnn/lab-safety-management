@@ -16,6 +16,21 @@
     {% if item.booking_recovery %}<dt>恢复预约</dt><dd>{{ item.booking_recovery.reopened_at|date:"Y-m-d H:i" }}</dd>{% endif %}
     {% endif %}
 </dl>
+{% if decision_error %}<p class="message message--danger" role="alert">{{ decision_error }} 本次处理未执行。</p>{% endif %}
+{% if occupation %}
+<section class="card" aria-label="设备当前实际占用">
+    <h2>设备当前实际占用</h2>
+    {% if occupation.state == 'occupied' %}
+    <p class="message message--warning">这台设备仍有未结束的使用记录。请在现场确认安全停止后登记结束，再恢复预约或报废。</p>
+    {% if occupation.usage_id %}<p class="form-actions"><a class="button" href="{% url 'usage:manage_detail' lab.id occupation.usage_id %}">查看这次使用</a></p>{% endif %}
+    {% elif occupation.state == 'free' %}
+    <p>当前无实际占用。</p>
+    {% else %}
+    <p class="message message--warning">暂无法确认实际占用。请核对本实验室的使用记录，再处理恢复预约或报废。</p>
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'usage:manage_list' lab.id %}">核对实验室使用记录</a></p>
+    {% endif %}
+</section>
+{% endif %}
 {% if leader and form %}
 <section class="card">
     <h2>负责人处理</h2>

@@ -2,10 +2,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
+from importlib import import_module
 from threading import Barrier, Event
 from unittest.mock import patch
 
 from django.conf import settings
+from django.apps import apps
 from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
 from django.db import OperationalError, connection, transaction
@@ -33,7 +35,7 @@ from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageRecord
 from workflows import leave
 
-from .models import LeaveRequest
+from .models import LeaveRequest, LeaveReservationCancellation
 from .selectors import list_due_leave_ids
 
 
@@ -237,6 +239,7 @@ class LeaveWorkflowTests(BusinessMySQLTestCase):
         res = self.reservation("APPROVED")
         for failure in (
             patch("reservation.services.cancel_unstarted_reservations", side_effect=ServiceUnavailable()),
+            patch.object(LeaveReservationCancellation.objects, "bulk_create", side_effect=ServiceUnavailable()),
             patch("audit.services.record_event", return_value=None),
             patch("notice.services.create_notifications", return_value=[]),
         ):
@@ -245,10 +248,12 @@ class LeaveWorkflowTests(BusinessMySQLTestCase):
             for obj in (row, res, due):
                 obj.refresh_from_db()
             self.assertEqual((row.status, res.status, due.status), ("PENDING", "APPROVED", "PENDING"))
+            self.assertIsNone(row.cancelled_reservation_count)
+            self.assertFalse(LeaveReservationCancellation.objects.exists())
             self.assertTrue(res.slots.exists())
             self.assertEqual(Notification.objects.count(), 1)
             self.assertEqual(AuditLog.objects.filter(result="SUCCESS").count(), 1)
-        self.assertEqual(AuditLog.objects.filter(result="FAILED").count(), 3)
+        self.assertEqual(AuditLog.objects.filter(result="FAILED").count(), 4)
 
     def test_missing_approval_receipt_rolls_back_real_cancellation_and_due(self):
         row = self.submit()
@@ -599,6 +604,8 @@ class LeaveWorkflowTests(BusinessMySQLTestCase):
         row.refresh_from_db()
         booking.refresh_from_db()
         self.assertEqual((row.status, booking.status), ("APPROVED", "CANCELLED"))
+        self.assertEqual(row.cancelled_reservation_count, 1)
+        self.assertEqual(LeaveReservationCancellation.objects.get(leave=row).reservation_id, booking.pk)
         self.assertEqual(booking.cancel_reason, "LEAVE_APPROVED")
         self.assertFalse(booking.slots.exists())
         self.assertEqual(LeaveRequest.objects.count(), 1)
@@ -691,6 +698,149 @@ class LeaveWorkflowTests(BusinessMySQLTestCase):
         client = Client(enforce_csrf_checks=True)
         client.cookies[settings.SESSION_COOKIE_NAME] = ctx.session_key
         return client
+
+    def test_approval_receipt_and_owner_history_show_only_actual_cancelled_bookings(self):
+        first, second = self.reservation("APPROVED", 2), self.reservation("PENDING", 12)
+        Reservation.objects.filter(pk=first.pk).update(equipment_name_snapshot="光谱仪 A")
+        Reservation.objects.filter(pk=second.pk).update(equipment_name_snapshot="光谱仪 B")
+        Equipment.objects.filter(pk=second.equipment_id).update(booking_open=False)
+        self.reservation("APPROVED", -20)  # independently expired
+        self.reservation("PENDING", 8, member=self.chief)
+        row = self.submit()
+
+        leader = self.browser(self.review)
+        manager_url = reverse("leave:review_detail", args=[self.lab.pk, row.pk])
+        leader.get(manager_url)
+        approved = leader.post(manager_url + "approve/", {
+            "csrfmiddlewaretoken": leader.cookies[settings.CSRF_COOKIE_NAME].value,
+        }, follow=True)
+        self.assertContains(approved, "请假已批准，本次实际取消 2 笔预约。")
+        self.assertContains(approved, "本次批准实际取消 2 笔预约。")
+        self.assertNotContains(approved, "光谱仪 A")
+        self.assertCountEqual(LeaveReservationCancellation.objects.filter(leave=row).values_list(
+            "reservation_id", flat=True,
+        ), [first.pk, second.pk])
+
+        owner = self.browser(self.mine)
+        current = reverse("leave:detail", args=[self.lab.pk, row.pk])
+        history = reverse("leave:history_detail", args=[row.pk])
+        first_url = reverse("reservation:availability", args=[self.lab.pk, first.equipment_id])
+        second_url = reverse("reservation:availability", args=[self.lab.pk, second.equipment_id])
+        first_detail = owner.get(reverse("reservation:my_detail", args=[self.lab.pk, first.pk]))
+        self.assertContains(first_detail, "这笔预约因请假获批而取消")
+        self.assertContains(first_detail, f'href="{current}"')
+        self.assertContains(first_detail, f'href="{first_url}"')
+        second_detail = owner.get(reverse("reservation:my_detail", args=[self.lab.pk, second.pk]))
+        self.assertNotContains(second_detail, f'href="{second_url}"')
+        for url in (current, history):
+            response = owner.get(url)
+            self.assertContains(response, "光谱仪 A")
+            self.assertContains(response, "光谱仪 B")
+            self.assertContains(response, timezone.localtime(first.start_at).strftime("%Y-%m-%d %H:%M"))
+            self.assertContains(response, f'href="{first_url}"')
+            self.assertNotContains(response, f'href="{second_url}"')
+        self.assertEqual(leader.get(current).status_code, 404)
+        self.assertEqual(owner.get(manager_url).status_code, 403)
+
+        leave.cancel_future_leave(**self.args(row, self.mine))
+        self.assertContains(owner.get(current), "原预约不会自动恢复")
+        self.assertEqual(Reservation.objects.filter(pk__in=[first.pk, second.pk], status="CANCELLED").count(), 2)
+        LabMembership.objects.filter(pk=self.member.pk).update(status="ENDED", ended_at=timezone.now(),
+                                                             active_marker=None, end_reason="LEFT")
+        LabMembership.objects.create(lab=self.lab, user=self.owner)
+        self.assertEqual(owner.get(current).status_code, 404)
+        limited = owner.get(history)
+        self.assertContains(limited, "光谱仪 A")
+        self.assertNotContains(limited, first_url)
+        self.assertNotContains(limited, second_url)
+
+    def test_sole_approval_with_zero_cancellations_has_verifiable_receipt(self):
+        leader = self.browser(self.review)
+        url = reverse("leave:new", args=[self.lab.pk])
+        leader.get(url)
+        response = leader.post(url, {
+            "csrfmiddlewaretoken": leader.cookies[settings.CSRF_COOKIE_NAME].value,
+            "start_at": timezone.localtime(self.start).strftime("%Y-%m-%dT%H:%M"),
+            "end_at": timezone.localtime(self.end).strftime("%Y-%m-%dT%H:%M"), "reason": "培训",
+        }, follow=True)
+        self.assertContains(response, "请假已免审批通过，本次实际取消 0 笔预约")
+        self.assertContains(response, "本次批准实际取消 0 笔预约")
+        self.assertEqual(LeaveRequest.objects.get().cancelled_reservation_count, 0)
+
+    def test_rejoin_between_page_scope_and_rebooking_read_cannot_expose_a_live_link(self):
+        booking = self.reservation("APPROVED", 2)
+        row = self.submit()
+        leave.approve_leave(**self.args(row))
+        owner = self.browser(self.mine)
+        slot = reverse("reservation:availability", args=[self.lab.pk, booking.equipment_id])
+        pages = [
+            (reverse("leave:history_detail", args=[row.pk]), "AS `rebook_equipment_id`"),
+            (reverse("reservation:my_detail", args=[self.lab.pk, booking.pk]), "AS `a` FROM `equipment_equipment`"),
+        ]
+        for page, projection in pages:
+            with self.subTest(page=page):
+                revoked = []
+
+                def rejoin_before_select(execute, sql, params, many, context):
+                    if not revoked and projection in sql:
+                        revoked.append(self.member.pk)
+                        LabMembership.objects.filter(pk=self.member.pk).update(
+                            status="ENDED", active_marker=None, end_reason="LEFT", ended_at=timezone.now(),
+                        )
+                        LabMembership.objects.create(lab=self.lab, user=self.owner)
+                    return execute(sql, params, many, context)
+
+                with connection.execute_wrapper(rejoin_before_select):
+                    response = owner.get(page)
+                self.assertTrue(revoked)
+                self.assertNotContains(response, slot)
+                LabMembership.objects.filter(user=self.owner, lab=self.lab).exclude(pk=self.member.pk).update(
+                    status="ENDED", active_marker=None, end_reason="LEFT", ended_at=timezone.now(),
+                )
+                LabMembership.objects.filter(pk=self.member.pk).update(
+                    status="ACTIVE", active_marker=1, end_reason="", ended_at=None,
+                )
+
+    def test_backfill_requires_matching_success_audits_and_ignores_unverified_legacy_approvals(self):
+        valid, incomplete = self.submit(), self.submit(start_at=self.end, end_at=self.end + minutes(30))
+        first, second = self.reservation("PENDING", 10, 25), self.reservation("PENDING", 40, 55)
+        leave.approve_leave(**self.args(valid))
+        leave.approve_leave(**self.args(incomplete))
+        LeaveReservationCancellation.objects.all().delete()
+        LeaveRequest.objects.update(cancelled_reservation_count=None)
+        AuditLog.objects.filter(target_type="RESERVATION", target_id=second.pk).delete()
+
+        backfill = import_module("leave.migrations.0003_backfill_verified_cancellations").backfill
+        with connection.schema_editor() as editor:
+            backfill(apps, editor)
+            backfill(apps, editor)
+        valid.refresh_from_db()
+        incomplete.refresh_from_db()
+        self.assertEqual(valid.cancelled_reservation_count, 1)
+        self.assertIsNone(incomplete.cancelled_reservation_count)
+        self.assertEqual(LeaveReservationCancellation.objects.get().reservation_id, first.pk)
+        response = self.browser(self.mine).get(reverse("leave:detail", args=[self.lab.pk, incomplete.pk]))
+        self.assertContains(response, "暂无法核对实际取消数量")
+        self.assertNotContains(response, "实际取消 0 笔")
+
+    def test_backfill_declines_ambiguous_approval_and_outside_interval_even_with_matching_audit(self):
+        first, second = self.submit(), self.submit(start_at=self.end, end_at=self.end + minutes(30))
+        later = self.submit(start_at=self.end + minutes(30), end_at=self.end + minutes(60))
+        self.reservation("PENDING", 10, 25)
+        self.reservation("PENDING", 40, 55)
+        changed = self.reservation("PENDING", 70, 85)
+        with patch("leave.services.timezone.now", return_value=self.now):
+            leave.approve_leave(**self.args(first))
+            leave.approve_leave(**self.args(second))
+        leave.approve_leave(**self.args(later))
+        LeaveReservationCancellation.objects.all().delete()
+        LeaveRequest.objects.update(cancelled_reservation_count=None)
+        Reservation.objects.filter(pk=changed.pk).update(start_at=self.end + minutes(90),
+            end_at=self.end + minutes(120), effective_end_at=self.end + minutes(120))
+        with connection.schema_editor() as editor:
+            import_module("leave.migrations.0003_backfill_verified_cancellations").backfill(apps, editor)
+        self.assertFalse(LeaveRequest.objects.filter(cancelled_reservation_count__isnull=False).exists())
+        self.assertFalse(LeaveReservationCancellation.objects.exists())
 
     def test_correct_leave_times_in_place_preserves_input_and_denial_audit(self):
         mine = self.browser(self.mine)

@@ -19,7 +19,7 @@ from common.exceptions import (
 )
 from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
 from leave import lifecycle, services
-from leave.models import LeaveRequest
+from leave.models import LeaveRequest, LeaveReservationCancellation
 from org.permissions import require_lab_member
 from reservation.models import Reservation, ReservationSlot
 from reservation.selectors import list_unstarted_reservation_ids
@@ -150,7 +150,12 @@ class _RelatedRows:
         if set(ids) != self.reservations.keys():
             raise StateConflict()
         before = {pk: self.reservations[pk] for pk in ids}
-        reservation_events(ctx, member, before, expire=False)
+        changed = reservation_events(ctx, member, before, expire=False)
+        LeaveReservationCancellation.objects.bulk_create(
+            [LeaveReservationCancellation(leave=row, reservation_id=pk) for pk in changed]
+        )
+        row.cancelled_reservation_count = len(changed)
+        row.save(update_fields=["cancelled_reservation_count"])
 
 
 def _decide(action, op, fields):

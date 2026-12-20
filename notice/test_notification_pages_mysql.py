@@ -66,7 +66,7 @@ class NotificationPagesMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(self.activity(), before)
         response = self.reader.get(url)
         self.assertContains(response, "&lt;private&gt;")
-        self.assertNotContains(response, "查看关联记录")
+        self.assertIsNone(response.context["target_url"])
         self.assertGreater(self.activity(), before)
         for action in (url + "read/", INBOX + "read-all/"):
             self.assertEqual(self.reader.post(action).status_code, 403)
@@ -114,7 +114,11 @@ class NotificationPagesMySQLTests(BusinessMySQLTestCase):
     def target(self, client, recipient, event, pk, expected):
         row = Notification.objects.get(recipient=recipient, event_type=event, target_id=pk)
         url = f"{INBOX}{row.pk}/"
-        self.assertContains(client.get(url), f'href="{expected}">查看关联记录')
+        labels = {
+            "LAB_CREATION_REQUEST": "查看创建申请", "LAB_JOIN_REQUEST": "查看加入申请",
+            "EQUIPMENT_POLICY_REQUEST": "查看策略申请",
+        }
+        self.assertContains(client.get(url), f'href="{expected}">{labels[row.target_type]}')
         self.assertEqual(client.get(expected).status_code, 200)
         return url
 
@@ -150,16 +154,16 @@ class NotificationPagesMySQLTests(BusinessMySQLTestCase):
         )
         history = leader.get(f"{INBOX}{mismatched.pk}/")
         self.assertContains(history, "Local history")
-        self.assertNotContains(history, "查看关联记录")
+        self.assertIsNone(history.context["target_url"])
         role.role = "MEMBER"
         role.save(update_fields=["role"])
-        self.assertNotContains(leader.get(url), "查看关联记录")
+        self.assertIsNone(leader.get(url).context["target_url"])
         self.assertEqual(leader.get(review).status_code, 403)
         LabMembership.objects.filter(lab=lab).update(status="ENDED", ended_at=timezone.now(), active_marker=None)
         Lab.objects.filter(pk=lab.pk).update(status="ARCHIVED", archived_at=timezone.now())
         history = leader.get(url)
         self.assertContains(history, Notification.objects.get(recipient=owner, lab=lab, target_id=item.pk).content)
-        self.assertNotContains(history, "查看关联记录")
+        self.assertIsNone(history.context["target_url"])
         self.post(leader, url + "read/")
 
     def equipment_request(self):
@@ -177,7 +181,7 @@ class NotificationPagesMySQLTests(BusinessMySQLTestCase):
     def assert_history_only(self, client, row):
         page = client.get(f"{INBOX}{row.pk}/")
         self.assertContains(page, row.content)
-        self.assertNotContains(page, "查看关联记录")
+        self.assertIsNone(page.context["target_url"])
 
     def test_equipment_submission_after_approval_and_result_after_loss_of_access(self):
         item, applicant, detail = self.equipment_request()

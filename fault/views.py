@@ -8,9 +8,11 @@ from common.page_responses import business_read_page, protected_page
 from common.safety_results import render_safety_result
 from equipment.models import Equipment
 from equipment.selectors import get_equipment_in_lab
+from equipment.services import EquipmentOccupationConflict
 from org.models import LabMembership
 from org.permissions import require_lab_leader, require_lab_member
 from org.selectors import get_lab_overview
+from usage.selectors import InconsistentUsageMarker, equipment_occupation_for_viewer
 from workflows import fault as workflow
 from workflows.fault_lifecycle import Decision, apply_fault_decision
 
@@ -123,10 +125,23 @@ def _decisions(item):
     return (Decision.REOPEN,) if latest == item.pk else ()
 
 
-def _detail_context(scope, item):
+def _detail_context(scope, item, *, form=None):
     data = {**scope, "item": item}
     if scope["leader"] and (choices := _decisions(item)):
-        data["form"] = FaultDecisionForm(decisions=choices)
+        occupation = equipment_occupation_for_viewer(
+            user_id=scope["membership"].user_id, lab_id=item.equipment.lab_id, equipment_id=item.equipment_id,
+        )
+        data["occupation"] = occupation
+        if occupation["state"] != "free":
+            choices = tuple(choice for choice in choices if choice not in (
+                Decision.REPAIR_AND_REOPEN, Decision.REOPEN, Decision.SCRAP,
+            ))
+        if choices:
+            if form is not None:
+                # Keep the entered note and field errors. Fresh choices govern the next submission.
+                field = form.fields["decision"]
+                field.choices = [(value, label) for value, label in field.choices if not value or value in choices]
+            data["form"] = form if form is not None else FaultDecisionForm(decisions=choices)
     return data
 
 
@@ -147,10 +162,22 @@ def handle(request, *, request_ctx, lab_id, fault_id, scope):
         allowed = (Decision(submitted),)
     form = FaultDecisionForm(request.POST, decisions=allowed)
     if not form.is_valid():
-        return render(request, "fault/detail.html", {**scope, "form": form}, status=400)
+        return render(request, "fault/detail.html", _detail_context(scope, scope["item"], form=form), status=400)
     decision = form.cleaned_data["decision"]
-    confirmation = apply_fault_decision(request_ctx=request_ctx, lab_id=lab_id, fault_id=fault_id,
-                                       decision=decision, note=form.cleaned_data.get("note", ""))
+    try:
+        confirmation = apply_fault_decision(request_ctx=request_ctx, lab_id=lab_id, fault_id=fault_id,
+                                           decision=decision, note=form.cleaned_data.get("note", ""))
+    except EquipmentOccupationConflict as error:
+        current = _leader_scope(user_id=request_ctx.actor_id, lab_id=lab_id, fault_id=fault_id)
+        context = _detail_context(current, current["item"], form=form)
+        context["decision_error"] = error.safe_message
+        return render(request, "fault/detail.html", context, status=409)
+    except InconsistentUsageMarker:
+        require_lab_leader(request_ctx.actor_id, lab_id)
+        return render(request, "components/operation_result.html", {
+            "result_heading": "本次操作未提交", "message": "设备占用标记与使用记录不一致，暂无法确认实际占用。",
+            "result_url": reverse("usage:manage_list", args=(lab_id,)), "result_label": "核对实验室使用记录",
+        }, status=503)
     if confirmation is not None:
         cancelled_count = len(confirmation.cancelled_ids)
         if request.GET.get("show_result") == "1":

@@ -25,6 +25,7 @@ class LeaveRequestModelTests(SimpleTestCase):
                 "id", "membership", "start_at", "end_at", "effective_end_at", "reason",
                 "status", "approval_method", "created_at", "reviewed_by", "reviewed_at",
                 "review_reason", "terminated_at", "termination_reason", "lab_name_snapshot",
+                "cancelled_reservation_count",
             },
         )
         self.assertIsInstance(LeaveRequest._meta.pk, models.BigAutoField)

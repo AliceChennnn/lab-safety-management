@@ -674,6 +674,24 @@ class AnnouncementMySQLTests(BusinessMySQLTestCase):
         Lab.objects.filter(pk=self.lab.pk).update(status="ARCHIVED")
         self.assertEqual(self.visit(self.peer, "manage/", lab=self.lab).status_code, 404)
 
+    def test_fault_announcement_list_uses_publication_time_device_name(self):
+        self.fault()
+        with business_transaction():
+            announcement = self.announce()
+        self.device.name = "Replacement name"
+        self.device.save(update_fields=["name"])
+        with business_transaction():
+            manual = self.publish(self.local)
+        page = self.visit(self.reader, lab=self.lab)
+        self.assertContains(page, announcement.content)
+        self.assertNotContains(page, self.device.name)
+        self.assertNotContains(page, self.report.description)
+        self.assertNotContains(page, f">{manual.content}<")
+        recent = {row["id"]: row["system_summary"] for row in queries.recent_announcements(**self.reader)}
+        self.assertEqual(recent, {announcement.pk: announcement.content, manual.pk: None})
+        LabMembership.objects.filter(pk=self.membership.pk).update(status="ENDED", active_marker=None)
+        self.assertNotContains(self.visit(self.reader, lab=self.lab), announcement.content, status_code=404)
+
     def test_peer_management_and_withdrawn_page(self):
         with business_transaction():
             row = self.publish(self.local)

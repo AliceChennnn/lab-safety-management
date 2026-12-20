@@ -10,6 +10,10 @@
     {% if item.cancellation_note %}<p>取消理由：{{ item.cancellation_note }}</p>{% endif %}
     {% if item.review_reason %}<p>驳回理由：{{ item.review_reason }}</p>{% endif %}
 {% if not manage %}
+    {% if item.status == 'CANCELLED' and item.cancel_reason == 'LEAVE_APPROVED' %}
+    <p>这笔预约因请假获批而取消。取消请假或提前结束请假后，原预约不会自动恢复。</p>
+    {% if cancelling_leave_id %}<p><a class="button button--secondary" href="{% url 'leave:detail' lab.id cancelling_leave_id %}">查看对应请假</a></p>{% endif %}
+    {% endif %}
     {% if start_deadline %}<p class="message message--info">开始截止时间：{{ start_deadline|date:"Y-m-d H:i" }}（不含该时刻，预约结束时间不变）</p>{% endif %}
     {% if equipment_faulted %}<p class="message message--danger">设备状态为疑似故障或故障，请停止相关操作并联系负责人。</p>{% endif %}
     {% if start_message %}<p class="message message--warning">{{ start_message }}</p>{% endif %}
@@ -17,7 +21,7 @@
     {% if qualification_action %}<p class="form-actions"><a class="button" href="{{ qualification_action.url }}">{{ qualification_action.label }}</a></p>{% endif %}
     {% if qualification_action.hint %}<p>{{ qualification_action.hint }}</p>{% endif %}
     {% if can_start %}<p class="form-actions"><a class="button" href="{% url 'usage:start' lab.id item.id %}">开始登记</a> · 提交时将重新校验当前条件。</p>{% endif %}
-    {% if can_find_slot %}<p>{% if item.equipment.booking_open %}<a class="button button--secondary" href="{% url 'reservation:availability' lab.id item.equipment_id %}">查询其他时段</a> {% endif %}<a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">选择其他设备</a></p>{% endif %}
+    {% if can_find_slot %}<p>{% if rebook_open %}<a class="button button--secondary" href="{% url 'reservation:availability' lab.id item.equipment_id %}">{% if item.cancel_reason == 'LEAVE_APPROVED' %}重新预约{% else %}查询其他时段{% endif %}</a> {% endif %}<a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">选择其他设备</a></p>{% endif %}
     {% if item.usagerecord %}<p class="form-actions"><a class="button button--secondary" href="{% url 'usage:my_detail' lab.id item.usagerecord.id %}">查看使用记录</a></p>{% endif %}
 {% endif %}
 {% if can_review %}

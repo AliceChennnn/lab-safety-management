@@ -2,7 +2,9 @@ from datetime import timedelta
 from uuid import uuid4
 
 from django.conf import settings
+from django.db import connection
 from django.test import Client, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -16,6 +18,7 @@ from usage.models import ActiveUsage, UsageRecord
 
 from .events import EVENTS
 from .models import Notification
+from .targets import inbox_device_targets
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -70,10 +73,59 @@ class CNotificationLinkTests(BusinessMySQLTestCase):
         expected = reverse(name, args=[self.lab.pk, target_id]) if name else None
         self.assertEqual(response.context["target_url"], expected)
         if expected:
-            self.assertContains(response, f'href="{expected}"')
+            labels = {"FAULT_REPORT": "查看故障报告", "RESERVATION": "查看预约", "USAGE_RECORD": "查看使用记录"}
+            self.assertContains(response, f'href="{expected}">{labels[row.target_type]}')
             self.assertEqual(client.get(expected).status_code, 200)
         row.refresh_from_db()
         self.assertIsNone(row.read_at)
+
+    def test_inbox_distinguishes_devices_and_rechecks_original_recipient_membership(self):
+        other = Equipment.objects.create(lab=self.lab, category=self.equipment.category,
+                                         name="Meter", asset_code="M-02")
+        report = FaultReport.objects.create(equipment=other, reporter=self.member,
+                                           description="a different private description", occurrence_stage="OTHER")
+        when = timezone.now()
+        first = self.notification(self.leader, "FAULT_SUSPECTED", self.report.pk, created_at=when)
+        second = self.notification(self.leader, "FAULT_SUSPECTED", report.pk, created_at=when)
+        url = reverse("notice:inbox")
+        page = self.leader_client.get(url)
+        self.assertContains(page, "Meter（01）")
+        self.assertContains(page, "Meter（M-02）")
+        self.assertContains(page, "查看故障报告", count=2)
+        self.assertNotContains(page, "private")
+        self.assertFalse(Notification.objects.filter(read_at__isnull=False).exists())
+        LabMembership.objects.filter(pk=self.manager.pk).update(status="ENDED", active_marker=None, ended_at=when)
+        LabMembership.objects.create(lab=self.lab, user=self.leader, role="LEADER")
+        hidden = self.leader_client.get(url)
+        self.assertContains(hidden, "设备疑似故障", count=2)
+        self.assertNotContains(hidden, "M-02")
+        self.assertNotContains(hidden, "查看故障报告")
+        self.assert_link(self.leader_client, first)
+        self.assert_link(self.leader_client, second)
+
+    def test_batched_mixed_targets_bind_membership_and_show_original_booking_interval(self):
+        usage = UsageRecord.objects.create(reservation=self.reservation, start_condition="NORMAL")
+        fault = self.notification(self.owner, "FAULT_DISMISSED", self.report.pk)
+        booking = self.notification(self.owner, "RESERVATION_CANCELLED", self.reservation.pk)
+        used = self.notification(self.owner, "USAGE_ANOMALY_USER", usage.pk)
+        ids = [fault.pk, used.pk, booking.pk]
+        for _ in range(16):
+            ids.append(self.notification(self.owner, "FAULT_DISMISSED", self.report.pk).pk)
+        bad = self.notification(self.owner, "FAULT_SUSPECTED", self.report.pk)
+        foreign = self.notification(self.leader, "FAULT_SUSPECTED", self.report.pk)
+        with CaptureQueriesContext(connection) as single:
+            inbox_device_targets(account=self.owner, notification_ids=[fault.pk])
+        with CaptureQueriesContext(connection) as batch:
+            projections = inbox_device_targets(account=self.owner, notification_ids=[*ids, bad.pk, foreign.pk])
+        self.assertEqual(len(batch), len(single))
+        self.assertEqual(set(projections), set(ids))
+        self.assertEqual(projections[booking.pk]["start"], self.reservation.start_at)
+        self.assertEqual(projections[booking.pk]["end"], self.reservation.end_at)
+        self.assertEqual(projections[used.pk]["label"], "查看使用记录")
+        page = self.owner_client.get(reverse("notice:inbox"))
+        self.assertContains(page, timezone.localtime(self.reservation.start_at).strftime("%Y-%m-%d %H:%M"))
+        self.assertContains(page, timezone.localtime(self.reservation.end_at).strftime("%Y-%m-%d %H:%M"))
+        self.assertContains(page, "查看预约")
 
     def test_reservation_links_follow_current_role_and_original_membership(self):
         target = self.reservation.pk
