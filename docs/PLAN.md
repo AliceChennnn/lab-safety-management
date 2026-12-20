@@ -266,4 +266,5 @@ PLAN 维护计划和简明状态；[PROGRESS](PROGRESS.md) 保存实际命令、
 ## 2026-12-20 M4.B01 PR #81 评审整改状态
 
 - M4.B01 保持 IN_PROGRESS。PR #81 `feature/reservation-week-view` 已按 A 静态评审意见完成日期时间异常、`slot_starts` 残留、操作文案、推荐审批方式与空/不可用提示、连续选段严格顺序契约整改，以及服务侧开始受阻推荐预填回归；真实 MySQL 本轮新增 5/5、既有定向回归 39/39 通过。
-- 待完成/依赖：与 C 的实际页面开始受阻推荐联调（C 的 `usage` 尚无推荐入口）、本轮浏览器走查截图与证据、A/C 复核；不自行合并。
+- 2026-12-20 已在最新整改基线 `f91562f` 上完成本轮实际浏览器回归（证据 `docs/verification/m4-b/review-remediation/`，与历史合流走查证据区分），覆盖非法/不存在日期不 500、周视图冲突落地普通页且无 `slot_starts`、手改时间重新提交、按钮文案、自动/人工审批方式推荐、空结果与推荐查询不可用提示、周视图正常选段/预填/提交无回归。走查发现并整改 `availability.html` 无推荐时缺少空结果提示的实际缺陷，扩展回归后真实 MySQL `reservation.test_review_remediation_mysql` 5/5 通过（1.392 秒）。
+- 待完成/依赖：与 C 的实际页面开始受阻推荐联调（C 的 `usage` 尚无推荐入口；需求清单见 `docs/verification/m4-b/c-blocked-start-integration.md`，等待 C 提供入口与测试数据）、A/C 复核；不自行合并，不修改 C 分支及华为云/Lab4。

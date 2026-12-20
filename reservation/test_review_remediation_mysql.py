@@ -233,6 +233,11 @@ class ReservationReviewRemediationMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(empty.status_code, 409)
         self.assertContains(empty, "当前没有符合条件的同类设备", status_code=409)
         self.assertNotContains(empty, "推荐查询暂时不可用", status_code=409)
+        empty_availability = self.member_client.get(self._url("reservation:availability"), data)
+        self.assertEqual(empty_availability.status_code, 200)
+        self.assertContains(empty_availability, "该时段已有预约占用")
+        self.assertContains(empty_availability, "当前没有符合条件的同类设备")
+        self.assertNotContains(empty_availability, "推荐查询暂时不可用")
 
         Equipment.objects.filter(pk=self.spare.pk).update(booking_open=True)
         with patch("reservation.views.recommend_for_reservation_conflict", side_effect=OperationalError("down")):
@@ -240,6 +245,11 @@ class ReservationReviewRemediationMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(unavailable.status_code, 409)
         self.assertContains(unavailable, "推荐查询暂时不可用", status_code=409)
         self.assertNotContains(unavailable, "当前没有符合条件的同类设备", status_code=409)
+        with patch("reservation.views.recommend_for_reservation_conflict", side_effect=OperationalError("down")):
+            unavailable_availability = self.member_client.get(self._url("reservation:availability"), data)
+        self.assertEqual(unavailable_availability.status_code, 200)
+        self.assertContains(unavailable_availability, "推荐查询暂时不可用")
+        self.assertNotContains(unavailable_availability, "当前没有符合条件的同类设备")
 
     def test_blocked_start_recommendation_reaches_prefilled_create_page_and_submits(self):
         now = self._future_interval(days=1, hour=10)[0]
