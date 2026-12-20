@@ -33,14 +33,14 @@
     {% if item.status == 'APPROVED' and is_applicant and item.granted_qualification_id %}
     <p><a href="{% url 'qualification:my_detail' lab.id item.granted_qualification_id %}">查看已取得的资格</a></p>
     {% endif %}
-</section>
+
 
 {% if item.status == 'PENDING' and is_leader and item.requested_by_id != actor_id %}
 <form method="post" action="{% url 'qualification:request_approve' lab.id item.id %}">
     {% csrf_token %}
     <div class="form-actions"><button class="button" type="submit">批准</button></div>
 </form>
-<form class="card" method="post" action="{% url 'qualification:request_reject' lab.id item.id %}">
+<form method="post" action="{% url 'qualification:request_reject' lab.id item.id %}">
     {% csrf_token %}
     {% include "components/form_fields.html" %}
     <div class="form-actions"><button class="button button--secondary" type="submit">驳回</button></div>
@@ -50,4 +50,5 @@
 {% elif item.status == 'PENDING' and is_applicant %}
 <p class="form-help">申请已提交，等待负责人审批；审批结果将通过通知告知。</p>
 {% endif %}
+</section>
 {% endblock %}

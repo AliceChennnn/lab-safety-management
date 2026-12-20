@@ -18,6 +18,7 @@ from common.context import DeniedAuditContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AuthRequired, BusinessError, InvalidInput, ServiceUnavailable, StateConflict
 from common.page_responses import protected_page, read_session
+from common.workbench import business_home, platform_home
 from org.selectors import pending_creation_count
 
 from .forms import BusinessRegistrationForm
@@ -136,6 +137,9 @@ def home(request):
             data = {"account": user}
             if user.account_type == User.AccountType.ADMIN:
                 data["pending_count"] = pending_creation_count()
+                data.update(platform_home(ctx))
+            elif user.account_type == User.AccountType.BUSINESS:
+                data.update(business_home(request, ctx, user.pk))
     except AuthRequired:
         if request_metadata(request).previous_session_key is not None:
             return _require_login(request)

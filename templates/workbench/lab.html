@@ -1,0 +1,14 @@
+<section class="card">
+    <h2>{{ current.lab__name }} · 近期公告 {% include "org/role.html" with role=current.role %}</h2>
+    {% for item in announcements %}
+        <div class="board-row">
+            <a href="{% url 'announcements:detail' current.lab_id item.id %}">{{ item.title }}</a>
+            <small>{{ item.published_at|date:"Y-m-d H:i" }}</small>
+        </div>
+    {% empty %}<p class="board-note">暂无实验室公告。</p>{% endfor %}
+    <nav class="board-links" aria-label="当前实验室">
+        <a href="{% url 'org:lab_home' current.lab_id %}">实验室首页</a>
+        <a href="{% url 'announcements:list' current.lab_id %}">全部公告</a>
+        {% if management %}<a href="{% url 'announcements:manage' current.lab_id %}">管理公告</a>{% endif %}
+    </nav>
+</section>

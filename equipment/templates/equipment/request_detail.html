@@ -17,8 +17,10 @@
 {% endif %}
 {% if item.review_reason %}<p>驳回意见：{{ item.review_reason|linebreaksbr }}</p>{% endif %}
 {% if item.status == 'APPROVED' %}<p>审批人：{{ item.reviewed_by__username|default:"-" }} · 审批时间：{{ item.reviewed_at|date:"Y-m-d H:i" }} · 生效目标编号：{{ item.target_id }}</p>{% endif %}
-</section>
+
 {% if item.status == 'PENDING' and item.requested_by_id != actor_id %}
 <form method="post" action="{% url 'equipment:request_approve' lab.id item.id %}">{% csrf_token %}<button class="button" type="submit">批准</button></form>
-<form class="card" method="post" action="{% url 'equipment:request_reject' lab.id item.id %}">{% csrf_token %}{% include "components/form_fields.html" %}<button class="button button--secondary" type="submit">驳回</button></form>
-{% endif %}{% endblock %}
+<form method="post" action="{% url 'equipment:request_reject' lab.id item.id %}">{% csrf_token %}{% include "components/form_fields.html" %}<button class="button button--secondary" type="submit">驳回</button></form>
+{% endif %}
+</section>
+{% endblock %}

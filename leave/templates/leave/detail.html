@@ -15,7 +15,6 @@
     {% if row.approval_method == "SOLE_LEADER" %}<p>唯一负责人免审批</p>{% endif %}
     {% if row.reviewed_at %}<p>处理时间 {{ row.reviewed_at|date:"Y-m-d H:i:s" }}</p>{% endif %}
     {% if row.review_reason %}<p>驳回原因</p><p>{{ row.review_reason|linebreaksbr }}</p>{% endif %}
-</section>
 {% if decide %}
     <p>批准会取消申请人在本实验室与请假重叠的整笔未执行预约。</p>
     <form method="post" action="{% url 'leave:approve' lab.id row.id %}">{% csrf_token %}<button class="button">批准</button></form>
@@ -30,6 +29,7 @@
 {% elif early %}
     <form method="post" action="{% url 'leave:early' lab.id row.id %}">{% csrf_token %}<button class="button">提前结束</button></form>
 {% endif %}
+</section>
 {% if history %}{% url 'leave:history' as back %}
 {% elif review %}{% url 'leave:reviews' lab.id as back %}
 {% else %}{% url 'leave:mine' lab.id as back %}{% endif %}

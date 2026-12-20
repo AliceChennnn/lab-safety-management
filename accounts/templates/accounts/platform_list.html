@@ -14,8 +14,8 @@
     </div>
 </form>
 
-<div class="table-scroll">
-<table class="audit-table">
+<div class="table-wrap" tabindex="0" role="region" aria-label="账号管理表格">
+<table class="data-table account-table">
     <thead>
         <tr>
             <th>账号</th>
@@ -28,8 +28,8 @@
     {% for row in page_obj %}
         <tr>
             <td>{{ row.get_username }}<span class="muted">（#{{ row.pk }}）</span></td>
-            <td>{{ row.get_account_type_display }}</td>
-            <td>{% if row.is_active %}启用{% else %}禁用{% endif %}</td>
+            <td>{% if row.account_type == "ADMIN" %}平台管理员{% elif row.account_type == "BUSINESS" %}业务账号{% else %}{{ row.get_account_type_display }}{% endif %}</td>
+            <td>{% if row.is_active %}<span class="status status--success">启用</span>{% else %}<span class="status status--danger">禁用</span>{% endif %}</td>
             <td>
                 {% if row.pk == current_user_id %}
                     <span class="muted">当前登录账号，不可自我禁用</span>

@@ -1,6 +1,6 @@
 {% extends "workspace.html" %}
-{% block title %}设备策略申请{% endblock %}
-{% block content %}<h1>{{ lab.name }} · 设备策略申请</h1>
-<p><a href="{% url 'equipment:category_list' lab.id %}">返回设备类别</a> · <a href="{% url 'equipment:policy_create' lab.id %}">提交安全策略变更</a></p>
-<ul class="card">{% for row in page_obj %}<li><a href="{% url 'equipment:request_detail' lab.id row.id %}">申请 #{{ row.id }}</a> · {{ row.request_type }} · {{ row.requested_by__username }} · {{ row.status }} · {{ row.created_at|date:"Y-m-d H:i" }}</li>
-{% empty %}<li>暂无申请。</li>{% endfor %}</ul>{% include "components/pagination.html" %}{% endblock %}
+{% block title %}设备策略审批{% endblock %}
+{% block content %}<h1>{{ lab.name }} · 设备策略审批</h1>
+<p><a href="{% url 'equipment:category_list' lab.id %}">返回设备类别</a> <a class="button" href="{% url 'equipment:policy_create' lab.id %}">提交安全策略变更</a></p>
+<ul class="card record-list">{% for row in page_obj %}<li><a href="{% url 'equipment:request_detail' lab.id row.id %}">申请 #{{ row.id }}</a>{% if row.request_type %} · {{ row.request_type }}{% endif %} · {{ row.requested_by__username }} · {% include "org/request_status.html" with item=row only %} · {{ row.created_at|date:"Y-m-d H:i" }}</li>
+{% empty %}<li class="empty-state">暂无申请。</li>{% endfor %}</ul>{% include "components/pagination.html" %}{% endblock %}

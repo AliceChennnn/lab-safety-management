@@ -127,7 +127,7 @@ class NavigationTests(SimpleTestCase):
         self.assertIn(reverse("reservation:my_detail", args=[1, 4]), html)
         for manage, detail, back, label in (
             (False, "usage:my_detail", "usage:mine", "本实验室使用记录"),
-            (True, "usage:manage_detail", "usage:manage_list", "实际占用"),
+            (True, "usage:manage_detail", "usage:manage_list", "本实验室实际占用"),
         ):
             target = reverse(detail, args=[1, 8])
             notice = render_to_string("notice/notification_detail.html", {

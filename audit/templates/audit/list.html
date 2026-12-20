@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{% if lab_name %}{{ lab_name }} · 审计日志{% else %}平台审计日志{% endif %}</h1>
 
-<form class="card audit-filters" method="get">
+<form class="card filter-bar" method="get">
     <label>开始时间
         <input type="datetime-local" name="occurred_from" value="{{ raw_filters.occurred_from }}">
     </label>
@@ -40,8 +40,8 @@
     </div>
 </form>
 
-<div class="table-scroll">
-<table class="audit-table">
+<div class="table-wrap" tabindex="0" role="region" aria-label="审计日志表格">
+<table class="data-table audit-table">
     <thead>
         <tr>
             <th>时间</th>
@@ -68,13 +68,13 @@
             </td>
             <td>{{ row.action }}</td>
             <td>{% if row.target_type %}{{ row.target_type }} #{{ row.target_id }}{% else %}—{% endif %}</td>
-            <td>{{ row.result }}</td>
+            <td><span class="status {% if row.result == 'SUCCESS' %}status--success{% elif row.result == 'DENIED' %}status--warning{% else %}status--danger{% endif %}">{{ row.result }}</span></td>
             <td>{{ row.reason_code|default:"—" }}</td>
             <td>{{ row.source_ip|default:"—" }}</td>
             <td class="audit-snapshot">
-                {% if row.before_data or row.after_data %}
-                    <div><span class="muted">前：</span><code>{{ row.before_data|default:"—" }}</code></div>
-                    <div><span class="muted">后：</span><code>{{ row.after_data|default:"—" }}</code></div>
+                {% if row.before_data != None or row.after_data != None %}
+                    <div><span class="muted">前：</span><code>{{ row.before_data|default_if_none:"—" }}</code></div>
+                    <div><span class="muted">后：</span><code>{{ row.after_data|default_if_none:"—" }}</code></div>
                 {% else %}—{% endif %}
             </td>
         </tr>

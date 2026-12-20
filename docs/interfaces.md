@@ -13,6 +13,22 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 
 ## 2 common（A）
 
+### M4 A-3 工作台（2026-12-20，IMPLEMENTED，待联合验收）
+
+沿用 `accounts:home` 的 GET / HEAD 和 `read_session`。以下为 `common.workbench` 的页面内部查询，身份取自认证会话。业务账号仅接受单个与本人有效实验室匹配的规范 `lab_id` 作为当地上下文。选择失效时仍可看本人全局事务。管理员忽略实验室选择。查询失败沿用原错误处理，不回填零。
+
+| 首页内容 | 复用接口及范围 | A 增量与跳转 |
+| --- | --- | --- |
+| 近期预约 | `list_my_labs(user_id=…)` 的当前关系主键、`visible_reservations(rows, now=…)` | 设备和类别同实验室、无使用记录。开始早于 now + 14 天，待审到开始时失效，已批准到宽限期末失效。按开始时间、主键升序取 5 条，`?recent=1&page=…` 按同条件每页 20 条，跳各自 `reservation:my_detail` |
+| 有效资格、到期、提醒 | `current_qualification_rows(now=…)` 与本人当前关系，`REMINDER_RULES` 的 7 天窗口。未读数取 `read_session`，提醒取 `list_my_notifications` | 仅展示本人未读提醒的最近 3 个标题，进入 `notice:notification_detail` 后重验目标。资格进度专页待 B |
+| 本人待审 | `list_my_creation_requests`、`list_my_join_requests`、`pending_leaves`、预约可见状态 | 创建、加入、请假、预约、本人资格和本人作为当地负责人提交的设备策略分开计数。待审总数不受近期预约窗口限制 |
+| 当前实验室 | `selected_lab`、`recent_announcements`、`require_lab_leader` | 已发布公告取最近 3 条，负责人通过当地重验后才查管理区 |
+| 待我审批 | `pending_join_count`、`list_qualification_requests_in_lab`、`visible_reservations`、`list_policy_requests_in_lab`、`pending_reviews` | 链接五个原列表，只数待审子集。交叉审批排除本人，资格按有效受益关系、培训版本及申请期限筛选，策略发起人须仍是有效负责人。审批操作仍由各模块复核 |
+| 设备、故障、使用 | `list_equipment_in_lab`、`local_fault_reports`、`my_current_usage_rows(user_id=…, now=…)`、`lab_usage_monitor_rows(lab_id=…, now=…)` | 正常且开放才计入开放设备。按状态分别统计设备，故障取 `OPEN_STATUSES`。本人跳 `usage:current`。管理统计未结束且标记匹配的设备，异常按 `needs_attention` 去重，超时为子集，跳 `usage:manage_list` |
+| 平台治理 | `pending_creation_count`、`active_lab_counts`、`require_platform_admin`、`list_platform_audit_logs`、`record_query_access` | ACTIVE 实验室用有效负责人相关子查询，账号只数启用 BUSINESS。最近 5 条审计只传时间、动作、结果，按摘要实际展示数留痕，沿用 §8 的审计写入边界 |
+
+### 事务接口
+
 | 函数候选 | 返回 | 约束 |
 |---|---|---|
 | `observed_outer_transaction(*, request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 同步 Django/MySQL 默认库。要求 autocommit 开启，独占最外层 `atomic(durable=True)`，从进入检查到退出回调均拒绝两个受管入口重入。不查询或取得 `SystemWriteLock`，由调用方取得自身需要的行锁。 |

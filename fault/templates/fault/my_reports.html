@@ -8,9 +8,14 @@
     <li>
         <a href="{% url 'fault:detail' lab.id item.pk %}">{{ item.equipment.name }}</a>
         <time datetime="{{ item.reported_at|date:'c' }}">{{ item.reported_at|date:'Y-m-d H:i' }}</time>
-        <span>{{ item.get_status_display }}</span>
+        <span class="status {% if item.status == 'REPORTED' or item.status == 'CONFIRMED' %}status--warning{% else %}status--history{% endif %}">
+            {% if item.status == 'REPORTED' %}已报告{% elif item.status == 'CONFIRMED' %}已确认
+            {% elif item.status == 'DISMISSED' %}已排除{% elif item.status == 'RESOLVED' %}已修复
+            {% elif item.status == 'SCRAPPED' %}已报废{% elif item.status == 'LAB_CLOSED' %}实验室解散关闭
+            {% else %}{{ item.get_status_display }}{% endif %}
+        </span>
     </li>
-    {% empty %}<li>暂无故障报告。</li>{% endfor %}
+    {% empty %}<li class="empty-state">暂无故障报告。</li>{% endfor %}
 </ul>
 {% include "components/pagination.html" %}
 {% endblock %}

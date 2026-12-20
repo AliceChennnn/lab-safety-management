@@ -68,6 +68,8 @@ class LabPageTests(SimpleTestCase):
         self.context.assert_not_called()
 
     def test_account_home_navigation_tracks_account_type(self):
+        business = self.enterContext(patch("accounts.views.business_home", return_value={}))
+        platform = self.enterContext(patch("accounts.views.platform_home", return_value={}))
         self.enterContext(patch("org.templatetags.navigation.list_my_labs", return_value=[]))
         count = self.enterContext(patch("accounts.views.pending_creation_count", return_value=3))
         self.enterContext(patch("accounts.views.require_authenticated", return_value=self.actor))
@@ -76,11 +78,15 @@ class LabPageTests(SimpleTestCase):
             self.assertEqual(response.status_code, 200)
             self.assertContains(self.client.get("/"), "/me/labs/")
             count.assert_not_called()
+            platform.assert_not_called()
+            self.assertEqual(business.call_count, 2)
             self.actor.account_type = User.AccountType.ADMIN
             response = self.client.get("/")
             self.assertNotContains(response, "/me/labs/")
             self.assertContains(response, 'class="pending-badge" title="待审批">3</span>', count=2)
             count.assert_called_once_with()
+            platform.assert_called_once()
+            self.assertEqual(business.call_count, 2)
             self.assertEqual(self.refresh.call_count, 2)
 
     def test_local_count_only_for_leader_and_hidden_at_zero(self):

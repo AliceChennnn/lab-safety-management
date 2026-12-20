@@ -1,5 +1,48 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 M4 A-3 阶段交付给 C（IMPLEMENTED，验收未完成）
+
+- A 已实现三类工作台、公告区并完成首轮 UI 整改。交付分支 `feature/m4-a-workbench` 基于 #76 `1aa4cf4`。交接时远端 main 为 `3a62317`，#76 已合并，#77、#78 仍开放。保持分支独立，Draft PR 面向 main。
+- 证据分版本保留。整改前 A 提供真实 MySQL **185/185 通过，468.245 秒**。整改后离线 **379/379 通过，3.949 秒**，静态浏览器抽查见下节。整改后 MySQL、真实登录人工走查及最终集成回归仍待完成。交接阶段仅更新工程记录并复核 Django 和 Git，不追加 UI 修改。
+- C 接手剩余 UI 一致性整改、B/C 新功能集成适配及最终回归。复查详情和操作按钮、侧栏名称、窄屏键盘焦点、表格横向滚动及审计快照。与 B 对齐开放设备统计和筛选，当前实现见 `common/workbench.py` 的 `bookable`，调整和边界复验待办见 PLAN。
+- #77（`86f1c16`）整合时核对账号首页与禁用确认、公共结果页返回工作台文案、故障及停用联动后的异常占用和审计留痕。#78（`0f03478`）整合时核对设备搜索筛选、列表、详情及资格申请进度，原两个设备模板未改。合并工程记录时保留各线证据，在同一提交上完成实库和人工验收后再更新状态。
+
+## 2026-12-20 M4 A-3 首轮人工验收 UI 整改（IMPLEMENTED，待复验）
+
+- A 提供的**整改前**真实 MySQL 工作台专项及相关回归 **185/185 通过，468.245 秒**。人工确认预约提交、批准可用。人工验收进行中，以下 UI 修改尚未重跑实库。
+- 保留原工作树。核对远端 main `3a62317`（#76 已合并），当前分支基点 `1aa4cf4` 未变。#77、#78 开放，均未合入。#77 与账号管理模板同文件，保留其待集成的禁用确认区，公共结果页“返回账号主页”与其修改同一行，留待集成统一。#78 设备列表和详情模板未改。
+- 复用 A-1 按钮、表格、筛选、状态与分页组件。整理实验室及个人快捷入口、五类审批名称、审计快照和账号类型展示，统一预约、请假、资格及策略申请详情操作区。统计、授权、状态机、数据库和事务未改。简介编辑待确认，周视图和预填由 B 负责。
+- 系统检查和 `git diff --check` 通过。首轮离线 374/375，导航测试仍断言旧“实际占用”文案。仅更新该展示预期，保留选中状态检查。新增 4 项页面测试，下方原 375 项同一命令复跑 **379/379 通过，3.949 秒**。定向 `python manage.py test common.test_ui_components.WorkbenchPresentationTests common.test_workbench org.test_navigation --noinput -v 1` 19/19 通过。
+- Playwright + 无头 Edge 静态渲染。320、375、768、1280 px 覆盖工作台四种场景、双范围审计、账号、实验室首页、治理、预约详情、资格、请假详情、故障及使用。无整页横向溢出，检查按钮换行、单卡片、折叠和紧急摘要。直接聚焦后模拟右键曾未滚动，改按 Tab 顺序聚焦并按右方向键，五种表格均实测局部滚动 40 px。待人工复核实际登录及长快照滚动。
+- 建议在独立测试库执行以下定向复验。
+
+```text
+python manage.py test common.test_workbench_mysql accounts.test_account_pages_mysql audit.test_query_pages_mysql org.test_lab_pages_mysql org.test_governance_mysql qualification.test_pages_mysql equipment.test_pages_mysql equipment.test_policy_pages_mysql reservation.test_m2_pages_mysql usage.test_current_pages_mysql fault.test_pages_mysql leave.test_workflows_mysql --noinput -v 2
+```
+
+## 2026-12-20 M4 A-3 工作台（IMPLEMENTED，待 MySQL 与人工验收）
+
+- 开工核对远端 main `b91c4ed`（含 #74、#75）。从 #76 `1aa4cf4` 创建 `feature/m4-a-workbench`，未接入 #77 `86f1c16`。关联 §02、UC-03～07/09/11～14/17～24、BR-ORG-10、BR-AUTH-06/12、BR-RES-24/25、BR-USAGE-23、BR-AUDIT-08/11/13、SEC-REQ-04～06/10/13～15/17/18/20/23。
+- A-3.1～3.3 统计与跳转见 [interfaces §2](interfaces.md#2-commona)。复用同一首页、原导航与业务详情。个人区和管理区默认展开，可分别折叠，保留异常、超时及待办摘要。平台独立呈现，审计查询按原接口追加访问记录。无模型、迁移、业务状态机或事务入口变动。
+- A-3.4 Windows 项目虚拟环境离线检查通过。原 294 项回归通过，工作台专项 5/5（0.102 秒），下方扩展集含上述测试共 375/375（4.039 秒，0 跳过）。导航原测试隔离新增查询，并增加两类首页分派断言。
+
+```text
+python manage.py check
+python manage.py test common.test_workbench --noinput -v 2
+python manage.py test org.test_permissions org.test_governance notice.test_announcements notice.test_announcement_workflows accounts.test_inputs equipment.test_page_forms qualification.test_page_forms org.test_navigation org.test_page_urls org.test_page_forms notice.test_page_urls common.test_ui_components common.tests common.test_context accounts.tests accounts.test_authentication notice.test_announcement_pages org.test_join_pages org.test_governance_pages usage.tests notice.tests common.test_workbench reservation.tests equipment.tests leave.tests leave.test_services leave.test_workflows audit.tests audit.test_announcement_contract audit.test_fault_closed_contract audit.test_org audit.test_qualification_contract org.test_approvals --noinput -v 1
+```
+
+- 临时内存 SQLite 仅检查只读 ORM 聚合和模板。测试数据从 1 个实验室、12 条近期预约扩到 21 个实验室、32 条近期预约，负责人查询与渲染均 22 次，未含真实会话和认证开销。核对五队列、自批排除、截止时间、异常去重及有效负责人。此项不验证 MySQL 事务、锁和约束。
+- 本地临时渲染页面由 Playwright 驱动无头 Edge 检查。负责人、成员、无实验室、管理员在 320/375/768/1280 px 均无页面横向溢出。320 px 用 Tab、Enter、空格验证跳到正文、独立折叠及异常、超时、故障摘要保留。待真实登录浏览器走查。
+- 未提供项目 MySQL 连接环境。仅完成测试发现，新专项 7 项含时间边界、授权列表、角色与关系变化、归档、提醒隔离、占用保留、治理和查询数量。下列命令含专项及相关回归，尚未执行。按 README 确认独立测试库可由 Django 创建及销毁后运行。
+
+```text
+python manage.py test common.test_workbench_mysql org.test_lab_pages_mysql org.test_creation_pages_mysql org.test_join_pages_mysql notice.test_notification_pages_mysql notice.test_announcements_mysql usage.test_current_pages_mysql reservation.test_m2_pages_mysql qualification.test_pages_mysql equipment.test_pages_mysql equipment.test_policy_pages_mysql fault.test_pages_mysql audit.test_query_pages_mysql leave.test_leave_mysql leave.test_workflows_mysql workflows.test_proactive_reminders_mysql --noinput -v 2
+```
+
+- `git diff --check` 通过。Bandit 默认插件缓存目录不可写，两次启动停在临时文件创建，已停止。将进程级 `LOCALAPPDATA` 和 `XDG_CACHE_HOME` 指向可写临时目录后，`python -m bandit -q common/workbench.py accounts/views.py org/selectors.py org/templatetags/navigation.py leave/selectors.py notice/announcement_queries.py` 退出码 0，无报告项。
+- 待 B/C 联调事项见 PLAN。#76、#77 合入后检查账号首页与侧栏切换、原业务详情操作区、账号停用、故障联动、实际占用及审计摘要。未提交、未创建 PR，未做部署或正式文档验收。
+
 ## 2026-12-20 PR #76 A-2 接入 #75（待评审）
 
 - A 提供的 MySQL 增量验收首轮 115/116 通过（178.980 秒）。归档设备预约详情测试误匹配侧栏的实验室级快速报障链接。将操作断言限定在 `main#main-content`，补查直接预约入口，保留后端拒绝测试和侧栏入口。人工复测 116/116 通过（177.164 秒，OK）。
