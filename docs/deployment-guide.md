@@ -32,7 +32,17 @@
 
 禁止将 `/opt/lab-safety/current` 指向 `releases/<SHA>/app`，否则会重复拼接 `app` 路径。
 
-SDD 中候选部署组件为 uWSGI；本方案按 M4.B01 要求改用 Gunicorn，候选依赖见 `deploy/requirements-production.txt`。该依赖和 `config/production_settings.py` 属于公共配置/依赖边界，**合并或安装前需 A 确认**。
+**A 侧设计口径确认（2026-12-20，仅原则上确认方案，不代表正式代码评审通过或云端验收通过）：**
+
+1. 同意生产数据库及账号严格限制方案：独立 `lab_safety_prod` 与最小权限应用/迁移/备份/隔离恢复账号，拒绝开发库和 Lab4 库。
+2. 同意 Gunicorn 生产部署方案；目标 Python 3.13/Linux 环境安装与运行实测仍为待执行验收项。
+3. 同意每个固定 SHA release 使用独立 `/opt/lab-safety/releases/<SHA>/venv/`，保证依赖隔离和版本回滚；切换 `/opt/lab-safety/current` 时，应用代码与 Python 依赖必须同步切换。
+4. 同意 Nginx 登录限流 `20r/m burst=10` 作为初始配置，后续根据真实流量和攻击压力实测调整。
+5. 同意 HSTS 分阶段启用，先将 HTTPS 稳定验证通过，再逐步提高 `DJANGO_SECURE_HSTS_SECONDS`。
+6. Lab4 的服务、目录、端口、Nginx 配置、数据库及账号完全隔离为强制要求。
+7. 备份及隔离恢复演练为正式上线前必须完成的验收项；真实云端预检、HTTPS 验证、隔离恢复演练和 Lab4 隔离复测均不得省略。
+
+SDD 中候选部署组件为 uWSGI；本方案按 M4.B01 要求改用 Gunicorn，候选依赖见 `deploy/requirements-production.txt`。该依赖和 `config/production_settings.py` 属于公共配置/依赖边界，**A 侧已原则上确认技术方案；正式代码评审、目标环境安装和实测仍待完成**。
 
 ## 2. 需要确认的前置条件
 
@@ -45,7 +55,7 @@ SDD 中候选部署组件为 uWSGI；本方案按 M4.B01 要求改用 Gunicorn�
 - 云安全组/主机防火墙允许维护窗口临时需要的 443 入站（以及 SSH 现有入口）；不得为应用开放 8001、3306、33060。
 - MySQL 本机管理入口（用于创建独立库和账号；不复用应用账号执行建库授权），以及现有数据库备份/恢复的维护权限。
 - 一个明确维护窗口（建议至少 90–120 分钟），允许执行只读复核、部署、回滚和 Lab4 复测；窗口外不执行变更。
-- A 对 `config/production_settings.py`、`deploy/requirements-production.txt`、Nginx 登录限流阈值、HSTS 启用策略和发布版本的确认；C/运维确认 Lab4 的服务单元、端口、URL 和只读探针。
+- A 已原则上确认 `config/production_settings.py`、`deploy/requirements-production.txt`、Gunicorn、每 release 独立 venv、Nginx 登录限流初始值和 HSTS 分阶段启用等设计口径（非正式评审、非云端验收）；正式评审、目标环境实测及发布版本确认仍待完成，C/运维确认 Lab4 的服务单元、端口、URL 和只读探针。
 
 ### 2.2 当前未知事项
 
@@ -428,7 +438,7 @@ sudo journalctl -u lab-safety-web.service -n 50 --no-pager
 
 ## 7. Nginx 反向代理与 HTTPS（Web 启动后、定时任务前）
 
-模板 `deploy/nginx/lab-safety.conf` 包含独立 80→443 跳转、443 TLS、`/static/` 别名、登录端点限流（`20r/m`，`burst=10`）和回环代理头。操作前先备份现有配置，替换 `server_name` 与证书路径后再启用：
+模板 `deploy/nginx/lab-safety.conf` 包含独立 80→443 跳转、443 TLS、`/static/` 别名、登录端点限流（A 侧已原则上同意的初始配置 `20r/m`、`burst=10`）和回环代理头。操作前先备份现有配置，替换 `server_name` 与证书路径后再启用：
 
 ```bash
 # 仅作为维护窗口参考；先确认 sites-enabled 中没有同名站点或冲突的 default_server。
@@ -454,8 +464,8 @@ curl -sS -o /dev/null -w 'http_status=%{http_code} redirect=%{redirect_url}\n' \
 
 - 不编辑或删除现有 Lab4/默认站点配置；如 80/443 已有 `default_server`，只新增独立 `server_name` 的 server 块。模板默认只监听 IPv4；若主机启用 IPv6 且确认需要，再补充 `listen [::]:80;` / `listen [::]:443 ssl http2;` 并用 `nginx -t` 验证，不得盲目 reload。
 - `X-Forwarded-Proto` 由 Nginx 用 `$scheme` 覆盖，不能透传客户端伪造值；Gunicorn 仅绑定回环，`config.production_settings` 才信任该代理头。
-- 证书 `server_name` 与 `ALLOWED_HOSTS`、`CSRF_TRUSTED_ORIGINS` 三者一致；先确认 HTTPS 证书链有效，再讨论启用 HSTS。HSTS 初始保持 `DJANGO_SECURE_HSTS_SECONDS=0`，经发布评审确认后可设置 3600 等较小值并复测。
-- 登录限流阈值 `20r/m burst=10` 是初始候选值；若校园共享出口导致误伤或攻击压力，需与 A/C 评估后调整并记录，不能为通过检查而关闭。
+- 证书 `server_name` 与 `ALLOWED_HOSTS`、`CSRF_TRUSTED_ORIGINS` 三者一致；先确认 HTTPS 证书链有效，再讨论启用 HSTS。A 侧已同意 HSTS 分阶段启用并优先确保 HTTPS 稳定：初始保持 `DJANGO_SECURE_HSTS_SECONDS=0`，经发布评审确认后先设置 3600 等较小值并复测，再逐步提高。
+- 登录限流阈值 `20r/m burst=10` 是 A 侧已原则上同意的初始配置；若校园共享出口导致误伤或攻击压力，后续按真实实测与 A/C 评估后调整并记录，不能为通过检查而关闭。
 - 若证书目录属主/权限不允许 Nginx 读取，应按证书管理规定处理，不把私钥放宽到全局可读。
 - 模板在 `/static/` 单独重复声明 `X-Content-Type-Options`、`X-Frame-Options` 和 `Referrer-Policy`，因为 location 内声明 `add_header` 不会继承 server 级响应头；同时关闭 `autoindex` 并仅使用 `expires` 生成缓存头，避免重复 `Cache-Control`。
 - `listen 443 ssl http2;` 兼容维护前历史基线的 Nginx 1.18；若实际版本为 1.25+ 出现弃用提示，经 A/C 确认后按版本改写为 `listen 443 ssl;` + `http2 on;` 并用 `nginx -t` 复测。
@@ -539,7 +549,7 @@ sudo sha256sum -c /var/backups/lab-safety/<backup>.sql.gz.sha256
 
 ### 9.2 隔离恢复演练
 
-只在维护窗口使用隔离恢复账号配置 `/etc/lab-safety/restore-admin-my.cnf`（`root:root 0600`，使用 `lab_safety_restore` 专用账号而非 root/本地 DBA，不提交），恢复目标必须以 `lab_safety_restore_` 开头且匹配日期格式；脚本强制要求同名 `.sha256` 校验文件并核对 SHA-256、gzip、拒绝已存在目标库、生产库或 Lab4 库，不自动删除临时库。成功条件包括业务表数量大于 0、非 InnoDB 表数量为 0、已应用迁移数大于 0；任何失败都会保留临时库并提示人工清理。
+A 侧已确认备份及隔离恢复演练为正式上线前必须完成的验收项，未实际执行并保存脱敏证据前不得宣称上线条件满足。只在维护窗口使用隔离恢复账号配置 `/etc/lab-safety/restore-admin-my.cnf`（`root:root 0600`，使用 `lab_safety_restore` 专用账号而非 root/本地 DBA，不提交），恢复目标必须以 `lab_safety_restore_` 开头且匹配日期格式；脚本强制要求同名 `.sha256` 校验文件并核对 SHA-256、gzip、拒绝已存在目标库、生产库或 Lab4 库，不自动删除临时库。成功条件包括业务表数量大于 0、非 InnoDB 表数量为 0、已应用迁移数大于 0；任何失败都会保留临时库并提示人工清理。
 
 ```bash
 sudo bash /opt/lab-safety/current/app/deploy/scripts/restore-verify.sh \
@@ -557,7 +567,7 @@ sudo bash /opt/lab-safety/current/app/deploy/scripts/restore-verify.sh \
 
 ## 10. Lab4 隔离与复测方案
 
-维护前、发布后、回滚后各执行一次只读复测：
+A 侧已确认 Lab4 完全隔离为强制要求。维护前、发布后、回滚后各执行一次只读复测：
 
 - 记录并对比 Lab4 的 systemd 单元状态、进程 PID/用户、监听端口、Nginx 配置摘要、网站只读探针 URL 的 HTTP 状态和响应时间、数据库名和现有数据库连接状态。
 - 确认本项目未复用 Lab4 的目录、用户、虚拟环境、数据库、MySQL 账号、systemd 单元、Nginx server 块或端口；未修改系统 Python 3.10、MySQL 全局配置、Nginx 默认站点、现有 22/80 监听。
@@ -566,7 +576,7 @@ sudo bash /opt/lab-safety/current/app/deploy/scripts/restore-verify.sh \
 
 ## 11. 部署验收清单（维护窗口逐项执行并填写）
 
-以下全部项目当前均为 **待执行，尚未执行**；不得用本地静态检查、模拟脚本或历史证据替代云端运行验收。实际结果由维护窗口负责人填写并保存脱敏证据。
+以下全部项目当前均为 **待执行，尚未执行**；不得用本地静态检查、模拟脚本或历史证据替代云端运行验收。真实云端预检、HTTPS 验证、备份及隔离恢复演练、Lab4 隔离复测均为正式部署前必需验收项；A 侧设计口径确认不代表 PR #82 已通过正式评审或云端验收。实际结果由维护窗口负责人填写并保存脱敏证据。
 
 | 序号 | 验收项 | 命令/操作 | 预期结果 | 实际结果 | 证据位置/时间 |
 | --- | --- | --- | --- | --- | --- |

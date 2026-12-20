@@ -370,6 +370,91 @@ class DeploymentTemplateTests(unittest.TestCase):
                             f"unexpected current path in {path.name}: {token}",
                         )
 
+    def test_release_venv_current_systemd_and_rollback_paths_match_contract(self):
+        guide = read_text(GUIDE)
+        self.assertIn('release_root="/opt/lab-safety/releases/${release_sha}"', guide)
+        self.assertIn(
+            'git archive --prefix=app/ "${release_sha}" | tar -x -C "${release_root}"',
+            guide,
+        )
+        self.assertIn('python3.13 -m venv "${release_root}/venv"', guide)
+        self.assertIn(
+            '-r "${release_root}/app/deploy/requirements-production.txt"',
+            guide,
+        )
+        for fragment in (
+            'ln -sfn "${release_root}" /opt/lab-safety/current.new',
+            "mv -Tf /opt/lab-safety/current.new /opt/lab-safety/current",
+        ):
+            with self.subTest(guide_fragment=fragment):
+                self.assertEqual(guide.count(fragment), 2, fragment)
+        self.assertNotIn('ln -sfn "${release_root}/app"', guide)
+        self.assertNotIn("current/app/app", guide)
+
+        rollback = section_between(
+            guide,
+            "### 9.3 版本回滚与依赖恢复",
+            "## 10. Lab4 隔离与复测方案",
+        )
+        for fragment in (
+            "将 `/opt/lab-safety/current` 原子切回旧 `/opt/lab-safety/releases/<旧SHA>`",
+            "旧的 `current/venv` 随旧 release 保持不变",
+            "旧版本 `current/app/manage.py` 与 `current/venv/bin/python`",
+        ):
+            with self.subTest(rollback_fragment=fragment):
+                self.assertIn(fragment, rollback)
+
+        requirements = read_text(DEPLOY / "requirements-production.txt")
+        self.assertIn("gunicorn==23.0.0", requirements)
+        self.assertIn("-r ../requirements.txt", requirements)
+
+        expected_python_entrypoints = {
+            "lab-safety-web.service": (
+                "ExecStart=/opt/lab-safety/current/venv/bin/gunicorn",
+                "WorkingDirectory=/opt/lab-safety/current/app",
+            ),
+            "lab-safety-due-events.service": (
+                "ExecStart=/opt/lab-safety/current/venv/bin/python "
+                "/opt/lab-safety/current/app/manage.py process_due_events",
+                "WorkingDirectory=/opt/lab-safety/current/app",
+            ),
+            "lab-safety-reminders.service": (
+                "ExecStart=/opt/lab-safety/current/venv/bin/python "
+                "/opt/lab-safety/current/app/manage.py send_business_reminders",
+                "WorkingDirectory=/opt/lab-safety/current/app",
+            ),
+            "lab-safety-backup.service": (
+                "ExecStart=/bin/bash /opt/lab-safety/current/app/deploy/scripts/backup-mysql.sh",
+                "WorkingDirectory=/opt/lab-safety/current/app",
+            ),
+        }
+        for name, fragments in expected_python_entrypoints.items():
+            text = read_text(DEPLOY / "systemd" / name)
+            for fragment in fragments:
+                with self.subTest(unit=name, fragment=fragment):
+                    self.assertIn(fragment, text)
+            with self.subTest(unit=name, path_tokens=True):
+                for match in re.finditer(r"/opt/lab-safety/current(?:/[^\s\\\"']*)?", text):
+                    token = match.group(0)
+                    self.assertTrue(
+                        token.startswith(
+                            (
+                                "/opt/lab-safety/current/app",
+                                "/opt/lab-safety/current/venv",
+                            )
+                        ),
+                        f"unexpected current path in {name}: {token}",
+                    )
+                self.assertNotIn("/opt/lab-safety/current/app/app", text)
+                self.assertNotIn("/opt/lab-safety/venv", text)
+                if name == "lab-safety-backup.service":
+                    self.assertNotIn("current/venv/bin/gunicorn", text)
+                else:
+                    self.assertIn("/opt/lab-safety/current/venv/bin/", text)
+                    self.assertIn("/opt/lab-safety/current/app", text)
+                    self.assertNotIn("current/app/app", text)
+                    self.assertNotIn("/opt/lab-safety/venv", text)
+
     def test_first_deploy_and_upgrade_order_are_static_checked(self):
         guide = read_text(GUIDE)
         section4 = section_between(
