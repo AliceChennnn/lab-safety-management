@@ -692,6 +692,38 @@ class LeaveWorkflowTests(BusinessMySQLTestCase):
         client.cookies[settings.SESSION_COOKIE_NAME] = ctx.session_key
         return client
 
+    def test_correct_leave_times_in_place_preserves_input_and_denial_audit(self):
+        mine = self.browser(self.mine)
+        url = reverse("leave:new", args=[self.lab.pk])
+        mine.get(url)
+        start = timezone.localtime(self.start).strftime("%Y-%m-%dT%H:%M")
+        end = timezone.localtime(self.end).strftime("%Y-%m-%dT%H:%M")
+        past = timezone.localtime(self.now - minutes(10)).strftime("%Y-%m-%dT%H:%M")
+        fields = {"start_at": start, "end_at": end, "reason": self.private,
+                  "csrfmiddlewaretoken": mine.cookies[settings.CSRF_COOKIE_NAME].value}
+        for changes, field, message in (
+            ({"start_at": end, "end_at": start}, "end_at", "结束时间须晚于开始时间。"),
+            ({"start_at": past}, "start_at", "开始时间已到，请选择将来的时间。"),
+        ):
+            with self.subTest(field=field):
+                submitted = fields | changes
+                response = mine.post(url, submitted)
+                self.assertEqual(response.status_code, 400)
+                self.assertTemplateUsed(response, "leave/new.html")
+                self.assertFormError(response.context["form"], field, message)
+                for name in ("start_at", "end_at"):
+                    self.assertContains(response, f'value="{submitted[name]}"', status_code=400)
+                self.assertContains(response, "&lt;script&gt;private()&lt;/script&gt;", status_code=400)
+        self.assertFalse(LeaveRequest.objects.exists())
+        self.assertEqual(AuditLog.objects.filter(
+            action="LEAVE_SUBMITTED", result="DENIED", reason_code="INVALID_INPUT",
+        ).count(), 2)
+        self.assertEqual(mine.post(url, fields).status_code, 302)
+        overlap = mine.post(url, fields)
+        self.assertEqual(overlap.status_code, 409)
+        self.assertFormError(overlap.context["form"], "start_at", "这段时间与本人待审批或已批准的请假重叠，请调整时段。")
+        self.assertEqual(LeaveRequest.objects.count(), 1)
+
     def test_pages_csrf_strict_fields_escaped_reason_and_target_revocation(self):
         mine, reviewer = self.browser(self.mine), self.browser(self.review)
         url = self.path + "new/"

@@ -1,5 +1,26 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 用户流程走查整改
+
+基于 #79 合并后的 `9e6ff78`，本地分支 `fix/user-flow-feedback` 已完成以下定向验收。
+
+| 场景 | 实际验证 |
+| --- | --- |
+| 查询时段后预约 | 在 Chrome 查询次日 08:00–09:00，点击“提交预约”后设备和两端时间均保留。另一个账号先占用该时段后，原提交返回 409，可改时段或选同类设备，备用设备也带入原时段。 |
+| 对同一设备重复报障 | 两位成员先后描述不同现象，第二人看到新描述未追加、未发送以及现场联系途径。实库断言原单描述、首报审计和通知数量保持一致。结束使用时报告故障也分别说明停止登记和报障结果。 |
+| 查询资格进度 | 从需资格设备进入对应类别，提交后可从“我的资格”或设备详情打开同一张待审单。另测旧表单重复提交、退出后重入、已有历史资格需重新授予、申请表改错时继续显示本人进度。 |
+| 新用户首页与请假纠错 | 未入组业务账号从工作台正文进入找实验室和申请创建页面。请假起止填反后，错误落在结束字段，时间和原因保留，纠正后成功进入详情。 |
+
+独立 MySQL 8.0.46/InnoDB、Python 3.13.12 联合定向 **155/155 通过，28.794 秒，0 失败、0 错误、0 跳过**。Django 系统检查、迁移一致性、变更生产代码 Bandit 及 Git 差异检查通过。使用独立账号经 Chrome 桌面和真实 HTTP 走查上述五个流程，19 项断言通过；临时测试服务和数据库已清理。
+
+```shell
+python manage.py test --noinput --verbosity 1 \
+  reservation.test_m2_pages_mysql reservation.test_recommendations_mysql \
+  fault.test_pages_mysql fault.test_first_report_results_mysql usage.test_start_pages_mysql \
+  qualification.test_pages_mysql qualification.test_services_mysql qualification.test_mysql qualification.test_page_forms \
+  equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests common.test_workbench common.test_workbench_mysql leave.test_workflows_mysql
+```
+
 ## 2026-12-20 C 线设备发现与预约入口联验（Draft #79）
 
 - 在 #78 原提交 `f0f2f8e` 的独立检出上执行 `python manage.py test --noinput --verbosity 1 equipment.test_discovery_mysql`。MySQL 8.0.46/InnoDB 上 25/25 通过，14.980 秒，0 跳过。以下联验对应 #79 的集成提交 `2ef4316`。

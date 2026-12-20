@@ -10,9 +10,10 @@ from common.exceptions import ResourceNotFound, ServiceUnavailable, StateConflic
 from common.page_responses import business_read_page, protected_page
 from common.safety_results import render_safety_result
 from equipment.models import Equipment
-from fault.presentation import first_report_facts
+from fault.presentation import DUPLICATE_REPORT_MESSAGE, FAULT_ESCALATION_HINT, first_report_facts
 from fault.services import FaultReportResult
 from org.permissions import require_lab_leader, require_lab_member
+from qualification.selectors import qualification_application_action
 from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
 from reservation.validation import START_GRACE_PERIOD
@@ -21,7 +22,7 @@ from workflows import usage as workflow
 from .models import UsageAnomaly, UsageRecord
 from .page_forms import FinishForm, StartForm
 from .selectors import current_usage_detail, current_usage_rows, lab_usage_monitor_rows, my_current_usage_rows
-from .services import FAULT_CONDITION, UsageStartBlocked, require_normal_usage_start
+from .services import FAULT_CONDITION, QualificationBlockedForStart, UsageStartBlocked, require_normal_usage_start
 
 
 def _list(request, rows, *, lab=None, history=False):
@@ -115,25 +116,32 @@ def _start_scope(*, user_id, lab_id, reservation_id):
     ).first()
     if reservation is None:
         raise ResourceNotFound()
-    return {"lab": member.lab, "reservation": reservation}
+    return {"lab": member.lab, "reservation": reservation, "membership": member}
 
 
-def _start_form_context(scope, form):
+def _start_form_context(scope, form, *, blocked=None):
     context = {**scope, "form": form}
     reservation = scope["reservation"]
     if reservation.equipment.status == Equipment.Status.ARCHIVED:
         return {**context, "equipment_archived": True}
     if reservation.status == Reservation.Status.APPROVED:
         context["start_deadline"] = reservation.start_at + START_GRACE_PERIOD
-    try:
-        require_normal_usage_start(reservation=reservation, now=timezone.now())
-    except (StateConflict, ServiceUnavailable) as error:
+    if blocked is None:
+        try:
+            require_normal_usage_start(reservation=reservation, now=timezone.now())
+        except (StateConflict, ServiceUnavailable) as error:
+            blocked = error
+    if blocked is not None:
         # This is only a display-time restriction. POST still validates all start conditions under lock.
         field = form.fields["fault_found"]
         field.choices = [choice for choice in field.choices if choice[0] == "on"]
-        context["start_blocked"] = error.safe_message
-        if isinstance(error, UsageStartBlocked):
-            context["start_suggestion"] = error.suggestion
+        context["start_blocked"] = blocked.safe_message
+        if isinstance(blocked, UsageStartBlocked):
+            context["start_suggestion"] = blocked.suggestion
+        if isinstance(blocked, QualificationBlockedForStart):
+            context["qualification_action"] = qualification_application_action(
+                user_id=scope["membership"].user_id, lab_id=scope["lab"].pk, category_id=blocked.category_id,
+            )
     return context
 
 
@@ -150,10 +158,13 @@ def start(request, *, lab_id, reservation_id, user_id=None, request_ctx=None, sc
     form = StartForm(request.POST)
     if not form.is_valid():
         return render(request, "usage/start.html", _start_form_context(scope, form), status=400)
-    result = workflow.start_usage(
-        request_ctx=request_ctx, lab_id=lab_id, reservation_id=reservation_id,
-        fault_description=form.cleaned_data["fault_description"] if form.cleaned_data["fault_found"] else None,
-    )
+    try:
+        result = workflow.start_usage(
+            request_ctx=request_ctx, lab_id=lab_id, reservation_id=reservation_id,
+            fault_description=form.cleaned_data["fault_description"] if form.cleaned_data["fault_found"] else None,
+        )
+    except QualificationBlockedForStart as error:
+        return render(request, "usage/start.html", _start_form_context(scope, form, blocked=error), status=409)
     if isinstance(result, FaultReportResult):
         if request.GET.get("show_result") == "1":
             return render_safety_result(
@@ -164,7 +175,7 @@ def start(request, *, lab_id, reservation_id, user_id=None, request_ctx=None, sc
         if result.created:
             messages.success(request, "故障已记录并停止预约开放。请停止操作并联系实验室负责人。")
         else:
-            messages.info(request, "设备已有开放故障。请停止操作并联系实验室负责人。")
+            messages.warning(request, DUPLICATE_REPORT_MESSAGE + FAULT_ESCALATION_HINT)
         return redirect("reservation:my_detail", lab_id=lab_id, reservation_id=reservation_id)
     return redirect("usage:my_detail", lab_id=lab_id, usage_id=result.pk)
 
@@ -175,15 +186,19 @@ def _finish_page(request, request_ctx, lab_id, usage_id, scope):
         return render(request, "usage/detail.html", {**scope, "form": form}, status=400)
     kwargs = dict(form.cleaned_data)
     kwargs["fault_description"] = kwargs["fault_description"] or None
-    if request.GET.get("show_result") == "1" and kwargs["condition"] == FAULT_CONDITION:
+    if kwargs["condition"] == FAULT_CONDITION:
         outcome = workflow.finish_usage_with_result(request_ctx=request_ctx, lab_id=lab_id, usage_id=usage_id, **kwargs)
-        detail = "usage:manage_detail" if scope["manage"] else "usage:my_detail"
-        return render_safety_result(
-            request, title="已结束使用并登记故障" if outcome.fault.created else "已结束使用，设备已有故障报告",
-            facts=first_report_facts(outcome.fault, usage_finished=True),
-            return_url=reverse(detail, args=(lab_id, outcome.usage.pk)), return_label="查看使用记录",
-        )
-    workflow.finish_usage(request_ctx=request_ctx, lab_id=lab_id, usage_id=usage_id, **kwargs)
+        if request.GET.get("show_result") == "1":
+            detail = "usage:manage_detail" if scope["manage"] else "usage:my_detail"
+            return render_safety_result(
+                request, title="已结束使用并登记故障" if outcome.fault.created else "已结束使用，设备已有故障报告",
+                facts=first_report_facts(outcome.fault, usage_finished=True),
+                return_url=reverse(detail, args=(lab_id, outcome.usage.pk)), return_label="查看使用记录",
+            )
+        if not outcome.fault.created:
+            messages.warning(request, DUPLICATE_REPORT_MESSAGE + FAULT_ESCALATION_HINT)
+    else:
+        workflow.finish_usage(request_ctx=request_ctx, lab_id=lab_id, usage_id=usage_id, **kwargs)
     messages.success(request, "使用结束已登记。")
     if scope["manage"]:
         return redirect("usage:manage_detail", lab_id=lab_id, usage_id=usage_id)

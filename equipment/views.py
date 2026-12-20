@@ -18,7 +18,7 @@ from .forms import (
 )
 from .models import Equipment, EquipmentPolicyRequest
 from qualification.models import QualificationRequest
-from qualification.selectors import current_qualification_rows
+from qualification.selectors import current_qualification_rows, qualification_application_action
 from usage.selectors import equipment_occupation_for_viewer
 from .occupation import occupation_by_equipment
 
@@ -138,11 +138,14 @@ def equipment_detail(request, *, user_id, lab_id, equipment_id):
     ).order_by("-created_at", "-pk")
     pending = requests.filter(status=QualificationRequest.Status.PENDING).values("id", "status").first()
     latest_request = pending or requests.values("id", "status").first()
+    action = None
+    if category["requires_qualification"] and not grant and not pending and item["status"] != Equipment.Status.ARCHIVED:
+        action = qualification_application_action(user_id=user_id, lab_id=lab_id, category_id=item["category_id"])
     open_for_booking = selectors.booking_open_for_display(lab_id=lab_id, equipment_id=equipment_id)
     occupation = equipment_occupation_for_viewer(user_id=user_id, lab_id=lab_id, equipment_id=equipment_id)
     return {**scope, "item": item, "category": category, "grant": grant,
             "pending_qualification": pending, "latest_qualification_request": latest_request,
-            "open_for_booking": open_for_booking, "occupation": occupation}
+            "open_for_booking": open_for_booking, "occupation": occupation, "qualification_action": action}
 
 
 def _form_result(request, scope, form, title):

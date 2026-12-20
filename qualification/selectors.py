@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from django.db.models import F, Q, QuerySet
+from django.urls import reverse
 from django.utils.timezone import is_aware
 
 from accounts.models import User
@@ -70,6 +71,12 @@ def _current_qualifications(membership_id: int, now: datetime) -> QuerySet[Quali
     return current_qualification_rows(now=now).filter(membership_id=membership_id)
 
 
+class QualificationIntervalNotCovered(StateConflict):
+    def __init__(self, category_id: int):
+        super().__init__("当前资格未覆盖完整预约时段。")
+        self.category_id = category_id
+
+
 def require_qualification_for_interval(
     *, membership_id: int, equipment_id: int, start_at: datetime, end_at: datetime, now: datetime,
 ) -> None:
@@ -84,7 +91,7 @@ def require_qualification_for_interval(
         Q(expires_at__isnull=True) | Q(expires_at__gte=end_at),
         category_id=policy.category_id, valid_from__lte=start_at,
     ).exists():
-        raise StateConflict("当前资格未覆盖完整预约时段。")
+        raise QualificationIntervalNotCovered(policy.category_id)
 
 
 def is_qualification_requirement_satisfied(*, membership_id: int, equipment_id: int, now: datetime) -> bool:
@@ -235,6 +242,38 @@ _REQUEST_DETAIL_FIELDS = (
     "expected_training_version", "reviewed_at", "reviewed_by_id", "review_reason",
     "granted_qualification_id",
 )
+
+
+def own_pending_requests(*, lab_id: int, membership_id: int):
+    """Project the applicant's pending rows for a verified current membership."""
+    return QualificationRequest.objects.filter(
+        beneficiary_membership_id=membership_id,
+        beneficiary_membership__in=_effective_lab_memberships(lab_id),
+        category__lab_id=lab_id,
+        status=QualificationRequest.Status.PENDING,
+    ).order_by("-created_at", "-pk").values("id", "category_id", "category__name", "created_at")
+
+
+def qualification_application_action(*, user_id: int, lab_id: int, category_id: int) -> dict:
+    """Resolve the next step against the current category and the viewer's own records."""
+    member = require_lab_member(user_id, lab_id)
+    try:
+        category = EquipmentCategory.objects.get(pk=category_id, lab_id=lab_id)
+    except EquipmentCategory.DoesNotExist:
+        raise ResourceNotFound() from None
+    if not category.requires_qualification:
+        return {"url": reverse("qualification:mine", args=[lab_id]), "label": "查看我的资格"}
+    pending_id = own_pending_requests(lab_id=lab_id, membership_id=member.pk).filter(
+        category_id=category_id,
+    ).values_list("id", flat=True).first()
+    if pending_id is not None:
+        return {"url": reverse("qualification:request_detail", args=[lab_id, pending_id]),
+                "label": "查看待审资格申请"}
+    if Qualification.objects.filter(membership_id=member.pk, category_id=category_id).exists():
+        return {"url": reverse("qualification:my_history"),
+                "label": "查看本人资格历史", "hint": "如需重新授予或延长资格，请联系本实验室负责人。"}
+    return {"url": reverse("qualification:request_create", args=[lab_id], query={"category": category_id}),
+            "label": "申请该类别资格"}
 
 
 def list_qualification_requests_in_lab(*, lab_id: int):

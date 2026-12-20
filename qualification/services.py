@@ -62,9 +62,14 @@ def _training(*, trainer, training_date, training_evidence, expires_at, now):
     )
 
 
+class ExistingQualificationRecord(StateConflict):
+    def __init__(self):
+        super().__init__("该成员已有资格记录，请使用重新授予流程。")
+
+
 def _require_first_grant(membership_id: int, category_id: int) -> None:
     if Qualification.objects.filter(membership_id=membership_id, category_id=category_id).exists():
-        raise StateConflict("该成员已有资格记录，请使用重新授予流程。")
+        raise ExistingQualificationRecord()
 
 
 def _create_grant(*, member, category, training, ctx):
@@ -75,6 +80,12 @@ def _create_grant(*, member, category, training, ctx):
         category_name_snapshot=category.name, lab_name_snapshot=member.lab.name,
         **training,
     )
+
+
+class PendingQualificationRequest(StateConflict):
+    def __init__(self, request_id: int):
+        super().__init__("已有同类别待审资格申请。")
+        self.request_id = request_id
 
 
 def submit_qualification_request(
@@ -90,10 +101,11 @@ def submit_qualification_request(
             trainer=trainer, training_date=training_date, training_evidence=training_evidence,
             expires_at=requested_expires_at, now=ctx.now,
         )
-        if QualificationRequest.objects.filter(
+        pending_id = QualificationRequest.objects.filter(
             beneficiary_membership=member, category=category, status=QualificationRequest.Status.PENDING,
-        ).exists():
-            raise StateConflict("已有同类别待审资格申请。")
+        ).values_list("pk", flat=True).first()
+        if pending_id is not None:
+            raise PendingQualificationRequest(pending_id)
         expires_at = training.pop("expires_at")
         return QualificationRequest.objects.create(
             requested_by_id=ctx.actor_id, beneficiary_membership=member, category=category,

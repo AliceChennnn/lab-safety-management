@@ -2,13 +2,26 @@
 {% block title %}首次资格申请{% endblock %}
 {% block content %}
 <h1>{{ lab.name }} · 首次资格申请</h1>
+{% include "qualification/pending_requests.html" %}
+{% if show_history %}
+<p>已取得过的资格如需重新授予或延长，请联系本实验室负责人。<a href="{% url 'qualification:my_history' %}">查看本人资格历史</a></p>
+{% endif %}
+{% if form %}
 <p>资格申请提交后须由其他有效负责人人工审批；线下培训证明不会作为附件上传。</p>
 <form method="post" class="card">
     {% csrf_token %}
     {% include "components/form_fields.html" %}
     <div class="form-actions">
-        <button class="button" type="submit">提交申请</button>
+        {% if has_categories %}<button class="button" type="submit">提交申请</button>{% endif %}
         <a class="button button--secondary" href="{% url 'qualification:mine' lab.id %}">返回我的资格</a>
     </div>
 </form>
+{% else %}
+{% if other_categories %}
+<p><a class="button" href="{% url 'qualification:request_create' lab.id %}">申请其他类别</a></p>
+{% elif not pending_requests and not show_history %}
+<p>当前实验室没有可申请的设备类别。</p>
+{% endif %}
+<p><a class="button button--secondary" href="{% url 'qualification:mine' lab.id %}">返回我的资格</a></p>
+{% endif %}
 {% endblock %}
