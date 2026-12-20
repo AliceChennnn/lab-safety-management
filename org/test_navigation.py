@@ -140,7 +140,7 @@ class NavigationTests(SimpleTestCase):
                 "manage": manage, "form": FinishForm(delegated=manage),
             }, self.request(target))
             self.assertIn('aria-current="page">' + label, html)
-            self.assertIn(f'href="{reverse(back, args=[1])}">返回使用记录', html)
+            self.assertInHTML(f'<a href="{reverse(back, args=[1])}">{label}</a>', html)
             for field in ("confirmed_stopped", "condition", "csrfmiddlewaretoken"):
                 self.assertIn(f'name="{field}"', html)
             self.assertIn('<option value="" selected>请选择现场检查结果</option>', html)

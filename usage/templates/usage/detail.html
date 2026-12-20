@@ -1,8 +1,13 @@
 {% extends "workspace.html" %}
 {% block title %}使用记录{% endblock %}
 {% block content %}
-{% if manage %}{% url 'usage:manage_list' lab.id as parent_url %}{% else %}{% url 'usage:mine' lab.id as parent_url %}{% endif %}
-{% include "components/page_header.html" with heading="使用记录" parent_url=parent_url parent_label="使用记录" only %}
+{% if manage %}
+    {% url 'usage:manage_list' lab.id as parent_url %}
+    {% include "components/page_header.html" with heading="使用详情" parent_url=parent_url parent_label="本实验室实际占用" only %}
+{% else %}
+    {% url 'usage:mine' lab.id as parent_url %}
+    {% include "components/page_header.html" with heading="使用详情" parent_url=parent_url parent_label="本实验室使用记录" only %}
+{% endif %}
 <section class="card">
     <h2>{{ item.reservation.equipment_name_snapshot }}</h2>
     <p>开始于 {{ item.started_at|date:"Y-m-d H:i" }}</p>
