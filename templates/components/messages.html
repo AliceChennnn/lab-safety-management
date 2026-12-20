@@ -1,5 +1,5 @@
 {% if messages %}
-    <ul class="messages" aria-label="系统消息">
+    <ul class="messages" aria-label="系统消息" aria-live="polite">
         {% for message in messages %}
             {% if message.level == DEFAULT_MESSAGE_LEVELS.ERROR %}
                 <li class="message message--danger"><strong>错误</strong><span>{{ message|force_escape }}</span></li>

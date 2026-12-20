@@ -1,18 +1,41 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}{{ title }}{% endblock %}
+{% block extra_head %}
+    <link rel="stylesheet" href="{% static 'css/account-form.css' %}?v=m4-a1">
+{% endblock %}
 {% block content %}
-<h1>{{ title }}</h1>
-{% if error %}<p role="alert">{% if error_code %}<code>{{ error_code }}</code> {% endif %}{{ error }}</p>{% endif %}
-{% if form %}
-<form method="post">
-    {% csrf_token %}
-    {{ form.as_p }}
-    <button type="submit">提交</button>
-</form>
-{% endif %}
-<nav aria-label="账号入口">
-    <a href="{% url 'accounts:login' %}">业务登录</a>
-    <a href="{% url 'accounts:platform_login' %}">平台登录</a>
-    <a href="{% url 'accounts:register' %}">注册业务账号</a>
-</nav>
+<div class="account-panel{% if not form %} account-panel--error{% endif %}">
+    {% if form %}
+        <div class="account-intro">
+            <strong>实验室安全<br>与设备预约</strong>
+            <p>管理实验室成员、设备资格与预约，记录设备使用情况和故障。</p>
+            <svg aria-hidden="true" viewBox="0 0 300 164" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path opacity=".4" d="M8 150h284M21 158h258M45 34h16m-8-8v16m163-14h12m-6-6v12"/>
+                <path d="M110 14h54m-47 0v52l-39 66q-8 14 8 14h102q16 0 8-14l-39-66V14"/>
+                <path fill="currentColor" fill-opacity=".18" d="M100 96q19-10 37 0t37 0l21 36q9 14-7 14H86q-16 0-8-14Z"/>
+                <path d="M35 77h44m-39 0v60q0 9 9 9h16q9 0 9-9V77m-34 15h12m-12 12h8m-8 12h12m166-60h34m-29 0v78a12 12 0 0 0 24 0V56m-24 46h24"/>
+                <circle cx="122" cy="119" r="5"/><circle cx="151" cy="83" r="4"/><circle cx="139" cy="49" r="6"/>
+            </svg>
+        </div>
+    {% endif %}
+    <div class="account-body">
+        <h1>{{ title }}</h1>
+        {% if error %}
+            <p class="message message--danger" role="alert"><span>{% if error_code %}<code>{{ error_code }}</code> {% endif %}{{ error }}</span></p>
+        {% endif %}
+        {% if form %}
+            <form method="post">
+                {% csrf_token %}
+                {{ form.as_p }}
+                <button class="button" type="submit">{{ title }}</button>
+            </form>
+        {% endif %}
+        <nav aria-label="账号入口">
+            <a href="{% url 'accounts:login' %}">业务登录</a>
+            <a href="{% url 'accounts:platform_login' %}">平台登录</a>
+            <a href="{% url 'accounts:register' %}">注册业务账号</a>
+        </nav>
+    </div>
+</div>
 {% endblock %}

@@ -34,6 +34,20 @@ python manage.py test --noinput workflows.test_proactive_reminders_mysql notice.
 
 `manage.py check --database default` 和 `manage.py makemigrations --check --dry-run` 通过。Bandit 1.9.4 扫描本批变更的 8 个生产 Python 文件，0 发现、0 文件跳过。完整发布回归、人工浏览器走查和云端验收留在冻结批次。
 
+## 2026-12-20 M4 A-1 认证模板增量（TESTED，已收到人工复测结果）
+
+- A 提供的人工评审复测结果为 `Ran 161 tests in 2.709s OK`。下方单独记录开发阶段测试结果。
+
+- B 确认后更新 `accounts/templates/accounts/form.html`，新增 `static/css/account-form.css`。关联 §1.1、UC-01、SEC-REQ-02/03/13/14/19。保留 Django 原生表单、错误页参数、POST 和 CSRF，未改认证后端。
+- 下方同一组测试增加 5 项认证模板测试后复跑，161/161 通过，2.399 秒。覆盖四类表单、缺失 CSRF、隐藏字段、错误转义、统一登录失败提示及无表单页面。使用 Django 测试客户端和测试替身，无数据库连接。
+- Chrome 使用 Django 模板及示例上下文生成桌面 1280×850 与移动 390×844 预览，覆盖两种登录、注册、改密、登录失败和无表单错误。未验证真实账号、MySQL、跨浏览器及云端会话。
+
+## 2026-12-20 M4 A-1 公共界面初版（IN_PROGRESS）
+
+- 基于 `94812df` 的 `feature/m4-a-ui-foundation`，对应 §1.1、§09 展示部分，关联 UC-01、20、21 和 SEC-REQ-13～15。更新公共布局、样式、消息与访问提示，增加标题、面包屑及确认说明。认证专用模板等待 B 确认，未修改业务接口或写入逻辑。
+- Windows 项目虚拟环境，使用进程临时配置，无需数据库。`python manage.py check` 通过。`python manage.py test common.test_ui_components common.tests common.test_context accounts.tests accounts.test_authentication notice.test_announcement_pages org.test_join_pages org.test_governance_pages --noinput` 共 156/156 通过，含 7 项新增测试。未运行 MySQL 集成及全量回归。
+- Chrome 无头模式使用示例数据渲染公告列表（1280×960、390×844）及访问提示（390×844）。修正公告类型换行，窄屏检查侧栏折叠、展开与 Escape 恢复焦点。尚未验证真实登录会话、生产部署及跨浏览器表现。
+
 ## 2026-12-20 M3 完成，M4 待实施
 
 - 主线合入 [PR #72](https://github.com/AliceChennnn/lab-safety-management/pull/72)（`d4e07dd`，MERGED），完成 M3 集成。A 的组织、请假与通知，B 的账号、设备、资格与审计，C 的预约到期、使用异常、故障及统一调度进入同一主线。
