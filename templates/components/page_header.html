@@ -1,0 +1,9 @@
+{# heading 必填。父级链接由调用方按权限提供，使用站内反向解析地址。 #}
+{% if parent_url and parent_label %}
+    <nav class="breadcrumbs" aria-label="面包屑">
+        <a href="{{ parent_url }}">{{ parent_label }}</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{{ heading }}</span>
+    </nav>
+{% endif %}
+<h1>{{ heading }}</h1>
