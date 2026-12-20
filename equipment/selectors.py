@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 
-from django.db.models import F
+from django.db.models import Exists, F, OuterRef
 
 from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
+from fault.models import ActiveFault, FaultReport
 from org.models import Lab
 
 from .models import Equipment, EquipmentCategory, EquipmentPolicyRequest
@@ -86,13 +87,20 @@ def get_category_in_lab(*, lab_id, category_id):
 
 def list_equipment_in_lab(*, lab_id, category_id=None):
     _validate_id(lab_id)
-    rows = Equipment.objects.filter(lab_id=lab_id, category__lab_id=lab_id)
+    rows = Equipment.objects.filter(lab_id=lab_id, category__lab_id=lab_id).annotate(
+        has_open_fault=(
+            Exists(ActiveFault.objects.filter(equipment_id=OuterRef("pk")))
+            | Exists(FaultReport.objects.filter(
+                equipment_id=OuterRef("pk"), status__in=FaultReport.OPEN_STATUSES,
+            ))
+        ),
+    )
     if category_id is not None:
         _validate_id(category_id)
         rows = rows.filter(category_id=category_id)
     return rows.order_by("name", "pk").values(
         "id", "name", "asset_code", "model", "location", "description", "status", "booking_open",
-        "category_id", "category__name",
+        "category_id", "category__name", "has_open_fault",
     )
 
 

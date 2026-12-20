@@ -1,7 +1,6 @@
 from django.core.paginator import Paginator
 from django import forms
 from django.db.models import Q
-from django.db import DatabaseError, transaction
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
@@ -20,10 +19,7 @@ from .forms import (
 from .models import Equipment, EquipmentPolicyRequest
 from qualification.models import QualificationRequest
 from qualification.selectors import current_qualification_rows
-from usage.models import UsageRecord
-from usage.selectors import get_active_usage
-from common.exceptions import ServiceUnavailable
-from reservation.models import Reservation
+from .occupation import occupation_by_equipment
 
 
 def _member(user_id, lab_id):
@@ -50,6 +46,14 @@ def _page(request, rows):
     page = Paginator(rows, 20).get_page(request.GET.get("page"))
     page.object_list = list(page.object_list)
     return page
+
+
+def _booking_open_effective(row):
+    return bool(
+        row["status"] == Equipment.Status.AVAILABLE
+        and row["booking_open"]
+        and not row["has_open_fault"]
+    )
 
 
 @business_read_page("equipment/categories.html")
@@ -87,9 +91,24 @@ def equipment_list(request, *, user_id, lab_id):
         rows = rows.filter(category_id=data["category"])
     status = data.get("status")
     rows = rows.filter(status=status) if status else rows.exclude(status=Equipment.Status.ARCHIVED)
-    if data.get("booking"):
-        rows = rows.filter(booking_open=data["booking"] == "open")
-    return {**scope, "form": form, "page_obj": _page(request, rows)}
+    if data.get("booking") == "open":
+        rows = rows.filter(status=Equipment.Status.AVAILABLE, booking_open=True, has_open_fault=False)
+    elif data.get("booking") == "closed":
+        rows = rows.exclude(status=Equipment.Status.AVAILABLE, booking_open=True, has_open_fault=False)
+    page = _page(request, rows)
+    category_ids = {row["category_id"] for row in page.object_list}
+    requires = {row["id"]: row["requires_qualification"] for row in categories if row["id"] in category_ids}
+    qualified = set(current_qualification_rows(now=timezone.now()).filter(
+        membership_id=scope["membership_id"], category_id__in=category_ids,
+    ).values_list("category_id", flat=True))
+    occupations = occupation_by_equipment(lab_id=lab_id, equipment_ids=[row["id"] for row in page.object_list],
+                                          user_id=user_id, leader=False)
+    for row in page.object_list:
+        row["qualification"] = ("exempt" if not requires[row["category_id"]] else
+                                "valid" if row["category_id"] in qualified else "missing")
+        row["occupation"] = occupations[row["id"]]
+        row["booking_open_effective"] = _booking_open_effective(row)
+    return {**scope, "form": form, "page_obj": page}
 
 
 class EquipmentFilterForm(forms.Form):
@@ -124,25 +143,9 @@ def equipment_detail(request, *, user_id, lab_id, equipment_id):
     ).order_by("-created_at", "-pk")
     pending = requests.filter(status=QualificationRequest.Status.PENDING).values("id", "status").first()
     latest_request = pending or requests.values("id", "status").first()
-    occupation = {"state": "unknown"}
-    try:
-        with transaction.atomic():
-            usage = get_active_usage(equipment_id)
-            inconsistent = UsageRecord.objects.filter(reservation__equipment_id=equipment_id, ended_at__isnull=True)
-            if usage is None:
-                if not inconsistent.exists() and not Reservation.objects.filter(
-                    equipment_id=equipment_id, status=Reservation.Status.IN_USE,
-                ).exists():
-                    occupation = {"state": "free"}
-            elif (usage.reservation.status == "IN_USE" and usage.reservation.membership.lab_id == lab_id
-                  and inconsistent.count() == 1):
-                occupation = {"state": "occupied"}
-                if scope["leader"]:
-                    occupation.update(username=usage.reservation.membership.user.get_username(), usage_id=usage.pk)
-                elif usage.reservation.membership.user_id == user_id:
-                    occupation["own"] = True
-    except (ServiceUnavailable, DatabaseError):
-        occupation = {"state": "unknown"}
+    occupation = occupation_by_equipment(lab_id=lab_id, equipment_ids=[equipment_id],
+                                         user_id=user_id, leader=scope["leader"])[equipment_id]
+    item["booking_open_effective"] = _booking_open_effective(item)
     return {**scope, "item": item, "category": category, "grant": grant,
             "pending_qualification": pending, "latest_qualification_request": latest_request,
             "occupation": occupation}
