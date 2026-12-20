@@ -4,6 +4,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from django.conf import settings
+from django.db import OperationalError
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -74,6 +75,45 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
         history = self.owner_client.get(reverse("reservation:my_history"))
         self.assertContains(history, "&lt;Equipment&gt;")
         self.assertNotContains(history, url)
+
+    def test_open_report_without_marker_prevents_availability_booking_and_start(self):
+        EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)
+        FaultReport.objects.create(
+            equipment=self.equipment, reporter=self.member, occurrence_stage="BEFORE", description="仪器异常",
+        )
+        dates = {"start_at": timezone.localtime(self.begin).strftime("%Y-%m-%dT%H:%M"),
+                 "end_at": timezone.localtime(self.end).strftime("%Y-%m-%dT%H:%M")}
+        device_args = (self.lab.pk, self.equipment.pk)
+        availability = self.owner_client.get(reverse("reservation:availability", args=device_args), dates)
+        self.assertContains(availability, "当前设备未开放预约")
+        self.assertIsNone(availability.context["result"])
+        self.assertNotContains(availability, reverse("reservation:create", args=device_args))
+        self.assertContains(availability, reverse("fault:device_status", args=device_args))
+        submit = self._post(self.owner_client, reverse("reservation:create", args=device_args), **dates)
+        self.assertEqual(submit.status_code, 503)
+        self.assertEqual(Reservation.objects.filter(equipment=self.equipment).count(), 1)
+
+        now = timezone.now()
+        Reservation.objects.filter(pk=self.reservation.pk).update(
+            start_at=now - timedelta(minutes=1), end_at=now + timedelta(minutes=29),
+            effective_end_at=now + timedelta(minutes=29),
+        )
+        start = reverse("usage:start", args=(self.lab.pk, self.reservation.pk))
+        self.assertEqual(self._post(self.owner_client, start, fault_found="normal").status_code, 503)
+        self.reservation.refresh_from_db()
+        self.assertEqual(self.reservation.status, Reservation.Status.APPROVED)
+        self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+
+    def test_unknown_booking_state_does_not_offer_submission_or_claim_an_empty_slot(self):
+        device_args = (self.lab.pk, self.equipment.pk)
+        url = reverse("reservation:availability", args=device_args)
+        create_url = reverse("reservation:create", args=device_args)
+        self.assertContains(self.owner_client.get(url), create_url)
+        with patch("equipment.selectors.booking_open_equipment_in_lab", side_effect=OperationalError("test")):
+            page = self.owner_client.get(url)
+        self.assertContains(page, "预约开放状态暂无法确认")
+        self.assertNotContains(page, create_url)
+        self.assertNotContains(page, "该时段无预约占用")
 
     def test_start_action_uses_visible_status_and_half_open_window(self):
         EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)

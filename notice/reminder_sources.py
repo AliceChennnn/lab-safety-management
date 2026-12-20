@@ -9,6 +9,7 @@ from django.utils.timezone import is_aware
 
 from common.exceptions import InvalidInput
 from equipment.models import Equipment
+from equipment.selectors import equipment_is_healthy_without_open_fault
 from leave.models import LeaveRequest
 from org.selectors import _effective_memberships
 from qualification.selectors import current_qualification_rows
@@ -53,8 +54,8 @@ def _reservation_reminders(now, deadline, memberships):
         start_at__gt=now, start_at__lte=deadline, effective_end_at=F("end_at"),
         slots__equipment_id=F("equipment_id"), slots__slot_start=F("start_at"),
         equipment__lab_id=F("membership__lab_id"), equipment__category__lab_id=F("membership__lab_id"),
-        equipment__status=Equipment.Status.AVAILABLE, equipment__booking_open=True,
-        equipment__active_fault__isnull=True, usagerecord__isnull=True,
+        equipment_id__in=Equipment.objects.filter(equipment_is_healthy_without_open_fault(), booking_open=True),
+        usagerecord__isnull=True,
     )
 
 
@@ -68,8 +69,7 @@ def _usage_reminders(now, deadline, memberships):
         reservation__membership_id__in=memberships, started_at__lte=now,
         reservation__end_at__gt=now, reservation__end_at__lte=deadline,
         reservation__effective_end_at=F("reservation__end_at"),
-        reservation__equipment__status=Equipment.Status.AVAILABLE,
-        reservation__equipment__active_fault__isnull=True,
+        reservation__equipment_id__in=Equipment.objects.filter(equipment_is_healthy_without_open_fault()),
         authorization_ended_at__isnull=True, usageanomaly__isnull=True,
     )
 

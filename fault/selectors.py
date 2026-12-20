@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils.timezone import is_aware
 
 from accounts.models import User
@@ -11,7 +11,7 @@ from reservation.models import Reservation
 from reservation.validation import START_GRACE_PERIOD
 from usage.models import UsageAnomaly, UsageRecord
 
-from .models import ActiveFault, FaultBookingRecovery, FaultReport
+from .models import FaultBookingRecovery, FaultReport
 
 
 def local_fault_reports(lab_id):
@@ -38,14 +38,19 @@ def get_open_fault(equipment_id: int) -> FaultReport | None:
     if type(equipment_id) is not int or not 0 < equipment_id < 2**63:
         raise InvalidInput()
 
-    try:
-        marker = ActiveFault.objects.select_related("fault").get(equipment_id=equipment_id)
-    except ActiveFault.DoesNotExist:
+    # Observe both ends in one query. A missing marker must not hide an open
+    # report, and a marker on the wrong device makes both sides unreliable.
+    relevant = FaultReport.objects.filter(
+        Q(active_marker__equipment_id=equipment_id)
+        | Q(equipment_id=equipment_id, status__in=FaultReport.OPEN_STATUSES)
+        | Q(equipment_id=equipment_id, active_marker__isnull=False),
+    ).annotate(marked_equipment_id=F("active_marker__equipment_id"))
+    reports = list(relevant[:2])
+    if not reports:
         return None
-
-    fault = marker.fault
-    if fault.equipment_id != equipment_id or fault.status not in FaultReport.OPEN_STATUSES:
-        # An inconsistent marker must not be treated as permission to open another fault.
+    fault = reports[0]
+    if (len(reports) != 1 or fault.equipment_id != equipment_id
+            or fault.marked_equipment_id != equipment_id or fault.status not in FaultReport.OPEN_STATUSES):
         raise ServiceUnavailable()
     return fault
 

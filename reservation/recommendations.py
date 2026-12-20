@@ -6,16 +6,15 @@ from datetime import datetime
 from django.db.models import Exists, OuterRef
 
 from common.exceptions import InvalidInput, StateConflict
-from equipment.models import Equipment, EquipmentCategory
-from equipment.selectors import get_equipment_in_lab, list_equipment_in_lab
+from equipment.models import EquipmentCategory
+from equipment.selectors import booking_open_equipment_in_lab, get_equipment_in_lab
 from leave.selectors import has_approved_leave_conflict
 from org.permissions import SoleLeaderAction, is_sole_leader_exception_applicable, require_lab_member
 from org.selectors import get_effective_leader_user_ids
 from qualification.selectors import require_qualification_for_interval
-from usage.models import UsageRecord
+from usage.selectors import equipment_is_confirmed_free
 from usage.services import OccupiedForStart, require_normal_usage_start
 
-from .models import Reservation
 from .selectors import _conflicting_slots, current_reservation_detail, has_reservation_conflict
 from .validation import _normalize_time, validate_reservation_interval
 
@@ -53,15 +52,13 @@ def _alternatives(member, source, *, start_at, end_at, now, for_blocked_start=Fa
     conflicts = _conflicting_slots(start_at=start_at, end_at=end_at, now=now).filter(equipment_id=OuterRef("pk"))
     # A concurrent category reassignment must not qualify the member against one
     # policy and then display devices belonging to another.
-    candidates = list_equipment_in_lab(lab_id=member.lab_id, category_id=source.category_id).filter(
-        ~Exists(conflicts), status=Equipment.Status.AVAILABLE, booking_open=True, active_fault__isnull=True,
+    candidates = booking_open_equipment_in_lab(lab_id=member.lab_id).filter(
+        ~Exists(conflicts), category_id=source.category_id,
         category__policy_version=category.policy_version, category__equipment__pk=source.pk,
         category__equipment__policy_version=source.policy_version, category__equipment__lab_id=member.lab_id,
     ).exclude(pk=source.pk)
     if for_blocked_start:
-        in_use = Reservation.objects.filter(equipment_id=OuterRef("pk"), status=Reservation.Status.IN_USE)
-        unfinished = UsageRecord.objects.filter(reservation__equipment_id=OuterRef("pk"), ended_at__isnull=True)
-        candidates = candidates.filter(~Exists(in_use), ~Exists(unfinished), activeusage__isnull=True)
+        candidates = candidates.filter(equipment_is_confirmed_free())
     return [
         EquipmentRecommendation(pk, name, location, approval_mode, start_at, end_at)
         for pk, name, location in candidates.values_list("pk", "name", "location")[:5]
