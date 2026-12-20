@@ -14,6 +14,8 @@
     {% if equipment_faulted %}<p class="message message--danger">设备状态为疑似故障或故障，请停止相关操作并联系负责人。</p>{% endif %}
     {% if start_message %}<p class="message message--warning">{{ start_message }}</p>{% endif %}
     {% if start_suggestion %}<p>{{ start_suggestion }} 请在开始截止前刷新状态，也可主动取消预约。</p>{% endif %}
+    {% if qualification_action %}<p class="form-actions"><a class="button" href="{{ qualification_action.url }}">{{ qualification_action.label }}</a></p>{% endif %}
+    {% if qualification_action.hint %}<p>{{ qualification_action.hint }}</p>{% endif %}
     {% if can_start %}<p class="form-actions"><a class="button" href="{% url 'usage:start' lab.id item.id %}">开始登记</a> · 提交时将重新校验当前条件。</p>{% endif %}
     {% if can_find_slot %}<p>{% if item.equipment.booking_open %}<a class="button button--secondary" href="{% url 'reservation:availability' lab.id item.equipment_id %}">查询其他时段</a> {% endif %}<a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">选择其他设备</a></p>{% endif %}
     {% if item.usagerecord %}<p class="form-actions"><a class="button button--secondary" href="{% url 'usage:my_detail' lab.id item.usagerecord.id %}">查看使用记录</a></p>{% endif %}

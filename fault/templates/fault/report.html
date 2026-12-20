@@ -2,7 +2,7 @@
 {% block title %}快速报告设备故障{% endblock %}
 {% block content %}
 <h1>快速报告设备故障</h1>
-<p>请描述观察到的现象。如有安全风险，请按实验室现场规程处理并联系负责人。</p>
+<p>请描述观察到的现象。设备已有故障单时，新描述不会追加。若现场情况升级，请按现场规程直接联系负责人。</p>
 <form method="post" action="{% url 'fault:report' lab.id %}?show_result=1" class="card">
     {% csrf_token %}
     {% include "components/form_fields.html" %}

@@ -245,7 +245,11 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
         category.save(update_fields=["training_version"])
         grant.expires_at = now - timedelta(seconds=1)
         grant.save(update_fields=["expires_at"])
-        self.assertContains(self.member_client.get(url), "当前无有效资格")
+        expired_page = self.member_client.get(url)
+        self.assertContains(expired_page, "当前无有效资格")
+        self.assertContains(expired_page, reverse("qualification:my_history"))
+        self.assertContains(expired_page, "请联系本实验室负责人")
+        self.assertNotContains(expired_page, "申请该类别资格")
         self.assertContains(self.member_client.get(list_url), "当前无有效资格")
         self.assertNotContains(self.member_client.get(list_url), "当前有效")
 

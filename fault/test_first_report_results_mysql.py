@@ -27,9 +27,9 @@ class FirstReportResultsMySQLTests(_FaultFixtures):
     def result_url(self, name, *ids):
         return reverse(name, args=[self.lab.pk, *ids]) + "?show_result=1"
 
-    def post_report(self, ctx):
+    def post_report(self, ctx, description="private vibration detail"):
         return self.client_for(ctx).post(self.result_url("fault:report"), {
-            "equipment_id": self.equipment.pk, "description": "private vibration detail", "occurrence_stage": "DURING",
+            "equipment_id": self.equipment.pk, "description": description, "occurrence_stage": "DURING",
         })
 
     def test_first_report_and_duplicate_keep_anonymous_occupation_and_original_deliveries(self):
@@ -54,11 +54,16 @@ class FirstReportResultsMySQLTests(_FaultFixtures):
         self.assertEqual(Notification.objects.filter(read_at__isnull=True).count(), 3)
 
         viewer = self.make_member("other-reporter", "MEMBER")
-        repeat = self.post_report(self.login(viewer.user))
+        repeat = self.post_report(self.login(viewer.user), "a different observation")
         self.assertContains(repeat, "本次沿用原记录")
+        self.assertContains(repeat, "未追加或发送新的故障描述")
+        self.assertContains(repeat, "未向负责人发送新的故障通知")
+        self.assertContains(repeat, "当面告知值守人员")
         self.assertContains(repeat, reverse("fault:device_status", args=[self.lab.pk, self.equipment.pk]))
-        for private in (detail, "private vibration detail", "已记录故障首报审计", "使用异常站内通知"):
+        for private in (detail, "private vibration detail", "a different observation", "已记录故障首报审计", "使用异常站内通知"):
             self.assertNotContains(repeat, private)
+        report.refresh_from_db()
+        self.assertEqual(report.description, "private vibration detail")
         self.assertEqual(FaultReport.objects.count(), 1)
         self.assertEqual(AuditLog.objects.filter(action=Action.FAULT_REPORTED, result=Result.SUCCESS).count(), 1)
         self.assertEqual(Notification.objects.count(), 3)
@@ -114,6 +119,13 @@ class FirstReportResultsMySQLTests(_FaultFixtures):
         self.assertContains(response, "本次检查未开始使用设备")
         self.assertContains(response, reverse("reservation:my_detail", args=[self.lab.pk, booking.pk]))
         self.assertEqual(FaultReport.objects.get().occurrence_stage, "BEFORE")
+        notice_count = Notification.objects.count()
+        repeat = client.post(reverse("usage:start", args=[self.lab.pk, booking.pk]), {
+            "fault_found": "on", "fault_description": "changed before use",
+        }, follow=True)
+        self.assertContains(repeat, "未追加或发送新的故障描述")
+        self.assertNotContains(repeat, "changed before use")
+        self.assertEqual(Notification.objects.count(), notice_count)
         booking.refresh_from_db()
         self.assertEqual(booking.status, Reservation.Status.APPROVED)
         self.assertFalse(UsageRecord.objects.exists())
@@ -143,9 +155,26 @@ class FirstReportResultsMySQLTests(_FaultFixtures):
                                                   {"confirmed_stopped": "on", "condition": "FAULT"})
         self.assertContains(response, "本次沿用原记录")
         self.assertContains(response, "实际占用已释放")
+        self.assertContains(response, "未向负责人发送新的故障通知")
         self.assertNotContains(response, "已写入实验室负责人的首报站内通知")
         self.assertFalse(ActiveUsage.objects.exists())
         self.assertEqual(Notification.objects.count(), count)
+
+    def test_delegated_finish_redirect_separates_stop_from_unsent_fault_description(self):
+        usage = self.make_active_usage(self.member)
+        self.report()
+        notices = Notification.objects.count()
+        client = self.client_for(self.login(self.leader.user))
+        response = client.post(reverse("usage:manage_finish", args=[self.lab.pk, usage.pk]), {
+            "confirmed_stopped": "on", "condition": "FAULT",
+            "fault_description": "new observation at shutdown", "reason": "operator left",
+        }, follow=True)
+        self.assertContains(response, "使用结束已登记")
+        self.assertContains(response, "未追加或发送新的故障描述")
+        self.assertContains(response, "直接联系负责人")
+        self.assertNotContains(response, "new observation at shutdown")
+        self.assertFalse(ActiveUsage.objects.filter(usage=usage).exists())
+        self.assertEqual(Notification.objects.count(), notices)
 
     def test_required_write_failure_returns_no_success_facts(self):
         with patch("workflows.fault.audit.record_event", side_effect=ServiceUnavailable()):

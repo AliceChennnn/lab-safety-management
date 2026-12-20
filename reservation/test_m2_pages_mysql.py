@@ -8,6 +8,7 @@ from django.db import OperationalError
 from django.test import Client, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
 
 from accounts.models import User
 from common.exceptions import ResourceConflict
@@ -15,10 +16,11 @@ from equipment.models import Equipment, EquipmentCategory
 from fault.models import FaultReport
 from leave.models import LeaveRequest
 from org.models import Lab, LabMembership
+from qualification.models import QualificationRequest
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageRecord
 
-from .models import Reservation
+from .models import Reservation, ReservationSlot
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -290,6 +292,80 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
             response = self._post(self.owner_client, url, **data)
         self.assertContains(response, "预约发生冲突", status_code=409)
         self.assertContains(response, reverse("reservation:mine", args=(self.lab.pk,)), status_code=409)
+        self.assertContains(response, "改时段并查询", status_code=409)
+        self.assertNotContains(response, "看同类设备", status_code=409)
+        with patch("reservation.views.workflow.submit_reservation", side_effect=ResourceConflict()), patch(
+            "reservation.views.recommend_for_reservation_conflict", side_effect=OperationalError("lookup unavailable"),
+        ):
+            unavailable = self._post(self.owner_client, url, **data)
+        self.assertContains(unavailable, "暂时无法查询同类设备", status_code=409)
+        self.assertContains(unavailable, f'value="{data["start_at"]}"', status_code=409)
+
+    def test_available_slot_survives_navigation_and_later_conflict_offers_same_interval(self):
+        EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)
+        spare = Equipment.objects.create(lab=self.lab, category=self.equipment.category, name="备用仪器", asset_code="SP")
+        dates = {key: timezone.localtime(value).strftime("%Y-%m-%dT%H:%M")
+                 for key, value in (("start_at", self.begin), ("end_at", self.end))}
+        scope = (self.lab.pk, self.equipment.pk)
+        search = reverse("reservation:availability", args=scope)
+        submit = reverse("reservation:create", args=scope)
+        selected = reverse("reservation:create", args=scope, query=dates)
+        available = self.owner_client.get(search, dates)
+        self.assertContains(available, f'form="availability-interval" formaction="{submit}"')
+        self.assertContains(available, '<form id="availability-interval" method="get"')
+        for value in dates.values():
+            self.assertContains(available, f'value="{value}"')
+        prefilled = self.owner_client.get(selected)
+        for value in dates.values():
+            self.assertContains(prefilled, f'value="{value}"')
+        self.assertEqual(Reservation.objects.count(), 1)
+
+        # The interval was available during lookup; it is taken before confirmation.
+        ReservationSlot.objects.create(reservation=self.reservation, equipment=self.equipment, slot_start=self.begin)
+        conflict = self._post(self.owner_client, submit, **dates)
+        alternative = reverse("reservation:create", args=(self.lab.pk, spare.pk), query=dates)
+        for page, status in ((conflict, 409), (self.owner_client.get(search, dates), 200)):
+            self.assertContains(page, "改时段", status_code=status)
+            self.assertContains(page, "看同类设备", status_code=status)
+            self.assertContains(page, f'href="{escape(alternative)}"', status_code=status)
+            for value in dates.values():
+                self.assertContains(page, f'value="{value}"', status_code=status)
+        self.assertEqual(self.outside_client.get(alternative).status_code, 404)
+        spare_form = self.owner_client.get(alternative)
+        self.assertContains(spare_form, spare.name)
+        for value in dates.values():
+            self.assertContains(spare_form, f'value="{value}"')
+        self.assertEqual(Reservation.objects.count(), 1)
+        accepted = self._post(self.owner_client, reverse("reservation:create", args=(self.lab.pk, spare.pk)), **dates)
+        spare_reservation = Reservation.objects.get(equipment=spare)
+        self.assertRedirects(accepted, reverse("reservation:my_detail", args=(self.lab.pk, spare_reservation.pk)))
+        self.assertEqual((spare_reservation.start_at, spare_reservation.end_at), (self.begin, self.end))
+        self.assertEqual(self.reservation.slots.count(), 1)
+
+    def test_missing_qualification_points_to_own_existing_request_or_scoped_form(self):
+        scope = (self.lab.pk, self.equipment.pk)
+        submit = reverse("reservation:create", args=scope)
+        dates = {key: timezone.localtime(value).strftime("%Y-%m-%dT%H:%M")
+                 for key, value in (("start_at", self.begin), ("end_at", self.end))}
+        application = reverse("qualification:request_create", args=[self.lab.pk],
+                              query={"category": self.equipment.category_id})
+        denied = self._post(self.owner_client, submit, **dates)
+        self.assertContains(denied, f'href="{escape(application)}"', status_code=409)
+        for value in dates.values():
+            self.assertContains(denied, f'value="{value}"', status_code=409)
+
+        pending = QualificationRequest.objects.create(
+            requested_by=self.member.user, beneficiary_membership=self.member, category=self.equipment.category,
+            trainer="Trainer", training_date=self.begin.date(), training_evidence="private", expected_training_version=1,
+        )
+        progress = reverse("qualification:request_detail", args=[self.lab.pk, pending.pk])
+        self.assertContains(self._post(self.owner_client, submit, **dates), f'href="{progress}"', status_code=409)
+        detail = reverse("reservation:my_detail", args=[self.lab.pk, self.reservation.pk])
+        with patch("reservation.views.timezone", wraps=timezone) as clock:
+            clock.now.return_value = self.begin
+            self.assertContains(self.owner_client.get(detail), f'href="{progress}"')
+            self.assertNotContains(self.outside_client.get(detail), progress, status_code=404)
+        self.assertEqual(Reservation.objects.count(), 1)
 
     def test_leader_requires_cancellation_reason(self):
         url = reverse("reservation:manage_cancel", args=(self.lab.pk, self.reservation.pk))

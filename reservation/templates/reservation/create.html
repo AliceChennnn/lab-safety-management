@@ -4,10 +4,18 @@
 <h1>提交预约</h1>
 <p>{{ equipment.name }} · {{ equipment.asset_code }}</p>
 <p>请选择未来 14 天内的整点或半点，单次 30 分钟至 4 小时。</p>
-<form method="post" class="card">
-    {% csrf_token %}
+{% if slot_conflict %}<p class="message message--warning" role="alert">{{ slot_conflict }} 已保留所选时段。</p>{% endif %}
+<form {% if slot_conflict %}method="get" action="{% url 'reservation:availability' lab.id equipment.id %}"{% else %}method="post" action="{% url 'reservation:create' lab.id equipment.id %}"{% endif %} class="card">
+    {% if not slot_conflict %}{% csrf_token %}{% endif %}
     {% include "components/form_fields.html" %}
-    <button class="button" type="submit">提交预约</button>
+    <button class="button" type="submit">{% if slot_conflict %}改时段并查询{% else %}提交预约{% endif %}</button>
 </form>
-<p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:availability' lab.id equipment.id %}">返回时段查询</a></p>
+{% if qualification_action %}<p class="form-actions"><a class="button" href="{{ qualification_action.url }}">{{ qualification_action.label }}</a></p>{% endif %}
+{% if qualification_action.hint %}<p>{{ qualification_action.hint }}</p>{% endif %}
+{% if slot_conflict %}
+    {% include "reservation/alternatives.html" %}
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:mine' lab.id %}">我的预约</a></p>
+{% else %}
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:availability' lab.id equipment.id %}{% if form.interval_query %}?{{ form.interval_query }}{% endif %}">返回时段查询</a></p>
+{% endif %}
 {% endblock %}

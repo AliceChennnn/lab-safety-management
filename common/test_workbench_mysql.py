@@ -236,6 +236,21 @@ class WorkbenchMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(page.context["waiting"], 1)
         self.assertContains(page, reverse("org:my_join_requests"))
 
+    def test_new_business_account_can_find_and_create_labs_from_home(self):
+        _, newcomer = self.login("newcomer")
+        home = newcomer.get(reverse("accounts:home"))
+        self.assertContains(home, "尚未加入实验室")
+        content = home.content.decode().split('id="main-content"', 1)[1]
+        first_card = content.split('<details class="card"', 1)[0]
+        for route, label in (("org:lab_discovery", "找实验室"),
+                             ("org:creation_request_create", "申请创建实验室")):
+            url = reverse(route)
+            self.assertIn(f'href="{url}">{label}</a>', first_card)
+            self.assertEqual(newcomer.get(url).status_code, 200)
+        self.assertNotContains(self.client.get(reverse("accounts:home")), "尚未加入实验室")
+        _, admin = self.login("onboarding-admin", admin=True)
+        self.assertNotContains(admin.get(reverse("accounts:home")), "尚未加入实验室")
+
     def test_grants_notifications_and_archived_scope(self):
         for n, days in enumerate((7, 8, -1, None)):
             category = EquipmentCategory.objects.create(lab=self.b, name=f"类别{n}")

@@ -10,7 +10,7 @@ from equipment.selectors import require_booking_open
 from fault.selectors import get_open_fault
 from leave.selectors import has_approved_leave_conflict
 from org.permissions import require_lab_member
-from qualification.selectors import require_qualification_for_interval
+from qualification.selectors import QualificationIntervalNotCovered, require_qualification_for_interval
 from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
 from reservation.services import _completion_cutoff, release_reservation_slots
@@ -156,6 +156,12 @@ class OccupiedForStart(UsageStartBlocked):
     """The device has a verified, unfinished actual use."""
 
 
+class QualificationBlockedForStart(UsageStartBlocked):
+    def __init__(self, error: QualificationIntervalNotCovered):
+        super().__init__(error.safe_message, "请查看本人资格或申请进度。")
+        self.category_id = error.category_id
+
+
 def require_normal_usage_start(*, reservation: Reservation, now: datetime) -> None:
     """Read start conditions for an already authorized reservation, without changing state."""
     require_usage_start_window(reservation=reservation, now=now)
@@ -171,8 +177,8 @@ def require_normal_usage_start(*, reservation: Reservation, now: datetime) -> No
             membership_id=reservation.membership_id, equipment_id=device_id,
             start_at=reservation.start_at, end_at=reservation.end_at, now=now,
         )
-    except StateConflict as error:
-        raise UsageStartBlocked(error.safe_message, "请查看本人资格或联系负责人。") from error
+    except QualificationIntervalNotCovered as error:
+        raise QualificationBlockedForStart(error) from error
     if has_approved_leave_conflict(
         membership_id=reservation.membership_id,
         start_at=reservation.start_at, end_at=reservation.end_at, now=now,

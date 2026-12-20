@@ -1,14 +1,15 @@
 {% extends "workspace.html" %}
-{% block title %}{% if equipment_archived %}设备已归档{% elif start_blocked %}报告设备故障{% else %}开始使用登记{% endif %}{% endblock %}
+{% block title %}{% if equipment_archived %}设备已归档{% elif qualification_action %}开始使用所需资格{% elif start_blocked %}报告设备故障{% else %}开始使用登记{% endif %}{% endblock %}
 {% block content %}
-<h1>{% if equipment_archived %}设备已归档{% elif start_blocked %}报告设备故障{% else %}开始使用登记{% endif %}</h1>
+<h1>{% if equipment_archived %}设备已归档{% elif qualification_action %}开始使用所需资格{% elif start_blocked %}报告设备故障{% else %}开始使用登记{% endif %}</h1>
 <p>{{ reservation.equipment_name_snapshot }} · {{ reservation.start_at|date:"Y-m-d H:i" }} 至 {{ reservation.end_at|date:"H:i" }}</p>
 {% if equipment_archived %}
 <p>该设备已归档。请联系负责人处理现场异常。</p>
 {% else %}
 {% if start_deadline %}<p>开始截止时间：{{ start_deadline|date:"Y-m-d H:i" }}（不含该时刻）</p>{% endif %}
 {% if start_blocked %}
-<p class="message message--warning">{{ start_blocked }} {{ start_suggestion }} 请返回预约详情核实状态。</p>
+<p class="message message--warning">{{ start_blocked }} {{ start_suggestion }}{% if not qualification_action %} 请返回预约详情核实状态。{% endif %}</p>
+{% if qualification_action %}<p class="form-actions"><a class="button button--secondary" href="{{ qualification_action.url }}">{{ qualification_action.label }}</a> {{ qualification_action.hint }}</p>{% endif %}
 <p>发现故障时请停止操作并提交报告。本次报告不会开始使用设备。</p>
 {% else %}
 <p>请在现场检查设备后选择状态。确认正常后提交开始登记。发现故障时停止操作并提交故障报告。</p>

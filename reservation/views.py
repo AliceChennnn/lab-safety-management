@@ -1,18 +1,22 @@
 from django.core.paginator import Paginator
+from django.db import DatabaseError, transaction
+from django.db.transaction import TransactionManagementError
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
-from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
+from common.exceptions import InvalidInput, ResourceConflict, ResourceNotFound, ServiceUnavailable, StateConflict
 from common.page_responses import business_read_page, protected_page
 from equipment.forms import StrictForm
 from equipment.models import Equipment
 from equipment.selectors import booking_open_for_display, get_equipment_in_lab
 from org.permissions import require_lab_leader, require_lab_member
-from usage.services import UsageStartBlocked, require_normal_usage_start
+from qualification.selectors import QualificationIntervalNotCovered, qualification_application_action
+from usage.services import QualificationBlockedForStart, UsageStartBlocked, require_normal_usage_start
 from workflows import reservation as workflow
 
 from .models import Reservation
 from .page_forms import CancellationForm, IntervalForm, ReviewForm
+from .recommendations import recommend_for_reservation_conflict
 from .selectors import (
     _reservations_in_lab, current_reservation_detail, has_reservation_conflict, visible_reservations,
 )
@@ -35,12 +39,29 @@ def _list(request, rows, *, lab=None, manage=False, history=False):
     return {"lab": lab, "page_obj": page, "manage": manage, "history": history}
 
 
+def _conflict_alternatives(*, user_id, lab_id, equipment_id, form, now):
+    try:
+        with transaction.atomic():
+            devices = recommend_for_reservation_conflict(
+                user_id=user_id, lab_id=lab_id, equipment_id=equipment_id, now=now, **form.cleaned_data,
+            )
+    except InvalidInput:
+        # A previously valid interval can elapse before the post-conflict read.
+        return {}
+    except TransactionManagementError:
+        raise
+    except (DatabaseError, ServiceUnavailable):
+        # A failure of the optional lookup does not change the known submission outcome.
+        return {"alternatives_unavailable": True}
+    return {"alternatives": devices}
+
+
 @business_read_page("reservation/availability.html")
 def availability(request, *, user_id, lab_id, equipment_id):
     member = require_lab_member(user_id, lab_id)
     equipment = get_equipment_in_lab(lab_id, equipment_id)
     form = IntervalForm(request.GET or None)
-    result = None
+    result, conflict, recommendations = None, False, {}
     open_for_booking = booking_open_for_display(lab_id=lab_id, equipment_id=equipment.pk)
     if open_for_booking and form.is_bound and form.is_valid():
         start_at, end_at = form.cleaned_data["start_at"], form.cleaned_data["end_at"]
@@ -50,11 +71,19 @@ def availability(request, *, user_id, lab_id, equipment_id):
         except InvalidInput as error:
             form.add_error(None, error.safe_message)
         else:
-            result = "该时段已有预约占用。" if has_reservation_conflict(
+            conflict = has_reservation_conflict(
                 equipment_id=equipment.pk, start_at=start_at, end_at=end_at, now=now,
-            ) else "该时段无预约占用。提交时将重新校验。"
+            )
+            if conflict:
+                result = "该时段已有预约占用。"
+                recommendations = _conflict_alternatives(
+                    user_id=user_id, lab_id=lab_id, equipment_id=equipment.pk,
+                    form=form, now=now,
+                )
+            else:
+                result = "该时段无预约占用。提交时将重新校验。"
     return {"lab": member.lab, "equipment": equipment, "form": form, "result": result,
-            "open_for_booking": open_for_booking}
+            "open_for_booking": open_for_booking, "slot_conflict": conflict, **recommendations}
 
 
 def _equipment_scope(*, user_id, lab_id, equipment_id):
@@ -69,13 +98,31 @@ def _equipment_scope(*, user_id, lab_id, equipment_id):
 def create(request, *, lab_id, equipment_id, user_id=None, request_ctx=None, scope=None):
     if request.method != "POST":
         return {**_equipment_scope(user_id=user_id, lab_id=lab_id, equipment_id=equipment_id),
-                "form": IntervalForm()}
+                "form": IntervalForm(request.GET or None)}
     form = IntervalForm(request.POST)
     if not form.is_valid():
         return render(request, "reservation/create.html", {**scope, "form": form}, status=400)
-    result = workflow.submit_reservation(
-        request_ctx=request_ctx, lab_id=lab_id, equipment_id=equipment_id, **form.cleaned_data,
-    )
+    try:
+        result = workflow.submit_reservation(
+            request_ctx=request_ctx, lab_id=lab_id, equipment_id=equipment_id, **form.cleaned_data,
+        )
+    except ResourceConflict as error:
+        recommendations = _conflict_alternatives(
+            user_id=request_ctx.actor_id, lab_id=lab_id, equipment_id=equipment_id, form=form, now=timezone.now(),
+        )
+        return render(request, "reservation/create.html", {
+            **scope, "form": form, "slot_conflict": error.safe_message, **recommendations,
+        }, status=409)
+    except QualificationIntervalNotCovered as error:
+        form.add_error(None, error.safe_message)
+        return render(request, "reservation/create.html", {
+            **scope, "form": form, "qualification_action": qualification_application_action(
+                user_id=request_ctx.actor_id, lab_id=lab_id, category_id=error.category_id,
+            ),
+        }, status=409)
+    except InvalidInput as error:
+        form.add_error(None, error.safe_message)
+        return render(request, "reservation/create.html", {**scope, "form": form}, status=400)
     return redirect("reservation:my_detail", lab_id=lab_id, reservation_id=result.pk)
 
 
@@ -105,10 +152,10 @@ def my_detail(request, *, user_id, lab_id, reservation_id):
     member = require_lab_member(user_id, lab_id)
     now = timezone.now()
     item = current_reservation_detail(member, reservation_id, now=now)
-    return {"lab": member.lab, "item": item, **_start_guidance(item, now=now)}
+    return {"lab": member.lab, "item": item, **_start_guidance(item, user_id=user_id, now=now)}
 
 
-def _start_guidance(item, *, now):
+def _start_guidance(item, *, user_id, now):
     """Present the next action using the same time as the visible status projection."""
     status = item.visible_status
     if status == Reservation.Status.PENDING:
@@ -131,8 +178,13 @@ def _start_guidance(item, *, now):
     try:
         require_normal_usage_start(reservation=item, now=now)
     except UsageStartBlocked as error:
-        return {**guidance, "start_message": error.safe_message, "start_suggestion": error.suggestion,
-                "equipment_faulted": equipment_faulted, "can_find_slot": True}
+        guidance.update(start_message=error.safe_message, start_suggestion=error.suggestion,
+                        equipment_faulted=equipment_faulted, can_find_slot=True)
+        if isinstance(error, QualificationBlockedForStart):
+            guidance["qualification_action"] = qualification_application_action(
+                user_id=user_id, lab_id=item.equipment.lab_id, category_id=error.category_id,
+            )
+        return guidance
     except ServiceUnavailable:
         return {**guidance, "start_message": "暂时无法核实设备使用条件。",
                 "start_suggestion": "请联系负责人，切勿直接操作设备。", "can_find_slot": True}

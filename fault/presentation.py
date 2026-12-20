@@ -1,10 +1,17 @@
 from .services import FaultReportResult
 
 
+DUPLICATE_REPORT_MESSAGE = (
+    "设备已有未关闭的故障报告，本次沿用原记录。"
+    "本次未追加或发送新的故障描述，也未向负责人发送新的故障通知。"
+)
+FAULT_ESCALATION_HINT = "如果现场情况有变化，请当面告知值守人员，或按实验室公布的联系方式直接联系负责人。"
+
+
 def first_report_facts(result: FaultReportResult, *, usage_finished=False) -> list[str]:
     """Expose only the effects of this submission, without another member's report details."""
     if not result.created:
-        facts = ["设备已有未关闭的故障报告，本次沿用原记录。"]
+        facts = [DUPLICATE_REPORT_MESSAGE, FAULT_ESCALATION_HINT]
     elif result.effects is None:
         facts = ["故障报告已登记。"]
     else:
