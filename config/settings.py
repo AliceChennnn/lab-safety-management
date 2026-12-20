@@ -21,6 +21,9 @@ ALLOWED_HOSTS = [
     if host.strip()
 ]
 
+# 仅当直接连接来源在此明确列表中时，才解析由单层 Nginx 覆盖的客户端 IP 头。
+TRUSTED_PROXY_IPS = []
+
 INSTALLED_APPS = [
     # Earlier commands override commands with the same name in later apps.
     "accounts.apps.AccountsConfig",

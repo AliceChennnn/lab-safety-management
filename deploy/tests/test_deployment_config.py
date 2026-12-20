@@ -242,6 +242,60 @@ class ProductionSettingsTests(unittest.TestCase):
                 self.assert_rejected({"MYSQL_PASSWORD": value})
 
 
+
+    def test_trusted_proxy_setting_rejects_invalid_addresses(self):
+        result = self.run_settings({"DJANGO_TRUSTED_PROXY_IPS": "127.0.0.1,not-an-ip"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ImproperlyConfigured", result.stderr)
+        result = self.run_settings({"DJANGO_TRUSTED_PROXY_IPS": "127.0.0.1,::1"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_settings({"DJANGO_TRUSTED_PROXY_IPS": ""})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_restore_validation_settings_are_isolated(self):
+        base = self.base_env()
+        restore_env = {
+            "DJANGO_SETTINGS_MODULE": "config.restore_validation_settings",
+            **base,
+            "MYSQL_DATABASE": "lab_safety_restore_20261220_1230",
+            "MYSQL_USER": "lab_safety_restore_verify",
+            "MYSQL_PASSWORD": "not-a-real-password-1234",
+        }
+        code = (
+            "import config.restore_validation_settings as s; "
+            "print(s.RESTORE_VALIDATION_ONLY, s.DATABASES['default']['NAME'])"
+        )
+
+        def run(overrides=None):
+            env = dict(restore_env)
+            if overrides:
+                env.update(overrides)
+            return subprocess.run(
+                [sys.executable, "-c", code], cwd=REPO, env=env,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            )
+
+        accepted = run()
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("True lab_safety_restore_20261220_1230", accepted.stdout)
+        for overrides in (
+            {"MYSQL_DATABASE": "lab_safety_prod"},
+            {"MYSQL_DATABASE": "lab4_prod"},
+            {"MYSQL_DATABASE": "lab4"},
+            {"MYSQL_DATABASE": "lab_safety_restore_bad"},
+            {"MYSQL_DATABASE": "lab_safety_restore_2026122"},
+            {"MYSQL_USER": "lab_safety_app"},
+            {"MYSQL_USER": "lab_safety_restore"},
+            {"MYSQL_HOST": "10.0.0.5"},
+            {"MYSQL_PASSWORD": "CHANGE_ME_PLACEHOLDER_PASSWORD"},
+            {"MYSQL_PASSWORD": "short"},
+        ):
+            with self.subTest(overrides=overrides):
+                rejected = run(overrides)
+                self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                self.assertIn("ImproperlyConfigured", rejected.stderr)
+
+
 class DeploymentTemplateTests(unittest.TestCase):
     def test_systemd_services_are_non_root_hardened_and_use_real_commands(self):
         services = [
@@ -510,7 +564,7 @@ class DeploymentTemplateTests(unittest.TestCase):
 
         # 后续升级：先验证新 release，再停服务 -> 备份旧库 -> 新版本迁移/检查/静态 -> 最后切 current。
         upgrade_check = upgrade.index("check --deploy")
-        upgrade_stop = upgrade.index("systemctl disable --now")
+        upgrade_stop = upgrade.index("stop-services-safe.sh")
         upgrade_backup = upgrade.index("backup-mysql.sh")
         upgrade_migrate = upgrade.index("migrate --noinput")
         upgrade_db_check = upgrade.index("check --database default", upgrade_migrate)
@@ -576,7 +630,8 @@ class DeploymentTemplateTests(unittest.TestCase):
             "DJANGO_ALLOWED_HOSTS": "lab-safety.example.com",
             "DJANGO_CSRF_TRUSTED_ORIGINS": "https://lab-safety.example.com",
             "DJANGO_SECURE_SSL_REDIRECT": "1",
-            "DJANGO_STATIC_ROOT": "/var/lib/lab-safety/static",
+            "DJANGO_STATIC_ROOT": "/opt/lab-safety/current/staticfiles",
+            "DJANGO_TRUSTED_PROXY_IPS": "127.0.0.1,::1",
             "MYSQL_DATABASE": "lab_safety_prod",
             "MYSQL_USER": "lab_safety_app",
             "MYSQL_HOST": "127.0.0.1",
@@ -599,6 +654,37 @@ class DeploymentTemplateTests(unittest.TestCase):
             self.assertEqual(values.get(key), expected, key)
         self.assertIn("CHANGE_ME", values["DJANGO_SECRET_KEY"])
         self.assertIn("CHANGE_ME", values["MYSQL_PASSWORD"])
+        self.assertEqual(values["DJANGO_TRUSTED_PROXY_IPS"], "127.0.0.1,::1")
+
+    def test_trusted_proxy_ip_resolution_security_cases(self):
+        sys.path.insert(0, str(REPO))
+        from common.client_ip import resolve_client_ip
+
+        trusted = ("127.0.0.1", "::1")
+        self.assertEqual(resolve_client_ip("127.0.0.1", "203.0.113.9", trusted), "203.0.113.9")
+        self.assertEqual(resolve_client_ip("::1", "2001:db8::1", trusted), "2001:db8::1")
+        self.assertEqual(resolve_client_ip("198.51.100.7", "203.0.113.9", trusted), "198.51.100.7")
+        self.assertEqual(resolve_client_ip("198.51.100.7", "203.0.113.9", ()), "198.51.100.7")
+        for bad in ("", "not-an-ip", "203.0.113.9, 198.51.100.1", "203.0.113.9 198.51.100.1", None, "fe80::1%eth0"):
+            with self.subTest(bad=bad):
+                self.assertEqual(resolve_client_ip("127.0.0.1", bad, trusted), "127.0.0.1")
+        self.assertIsNone(resolve_client_ip("invalid", "203.0.113.9", trusted))
+
+    def test_versioned_static_and_background_quiesce_contract(self):
+        guide = read_text(GUIDE)
+        nginx = read_text(DEPLOY / "nginx" / "lab-safety.conf")
+        env_template = read_text(DEPLOY / "env" / "lab-safety.env.example")
+        self.assertNotIn("/var/lib/lab-safety/static", guide)
+        self.assertNotIn("/var/lib/lab-safety/static", nginx)
+        self.assertNotIn("/var/lib/lab-safety/static", env_template)
+        self.assertIn('export DJANGO_STATIC_ROOT="${RELEASE_ROOT}/staticfiles"', guide)
+        self.assertIn('alias /opt/lab-safety/current/staticfiles/;', nginx)
+        self.assertIn("旧 `current/staticfiles/` 随旧 release 一并恢复", guide)
+        self.assertIn("stop-services-safe.sh", guide)
+        self.assertIn("不得继续备份或迁移", guide)
+        self.assertIn("config.restore_validation_settings", guide)
+        self.assertIn("lab_safety_restore_verify", guide)
+        self.assertNotIn("showmigrations（显式加载 `/etc/lab-safety/lab-safety.env` 与 `--settings=config.production_settings`）", guide)
 
     def test_guide_contains_pending_deployment_acceptance_checklist(self):
         guide = read_text(GUIDE)
@@ -650,8 +736,11 @@ class DeploymentTemplateTests(unittest.TestCase):
         self.assertGreaterEqual(text.count("limit_req zone=lab_safety_login burst=10 nodelay;"), 2)
         self.assertGreaterEqual(text.count("proxy_set_header X-Forwarded-Proto $scheme;"), 3)
         self.assertIn("proxy_pass http://127.0.0.1:8001;", text)
-        self.assertIn("alias /var/lib/lab-safety/static/;", text)
+        self.assertIn("alias /opt/lab-safety/current/staticfiles/;", text)
         self.assertIn("autoindex off;", text)
+        self.assertGreaterEqual(text.count("proxy_set_header X-Lab-Safety-Client-IP $remote_addr;"), 3)
+        self.assertGreaterEqual(text.count("proxy_set_header X-Forwarded-For $remote_addr;"), 3)
+        self.assertNotIn("$proxy_add_x_forwarded_for", text)
 
         static_block = text.split("location /static/ {", 1)[1].split("}", 1)[0]
         for header in (
@@ -668,8 +757,10 @@ class DeploymentTemplateTests(unittest.TestCase):
             "'lab_safety_migrator'@'127.0.0.1'",
             "'lab_safety_backup'@'127.0.0.1'",
             "'lab_safety_restore'@'127.0.0.1'",
+            "'lab_safety_restore_verify'@'127.0.0.1'",
         ):
             self.assertIn(account, sql)
+        self.assertIn("GRANT SELECT, SHOW VIEW\n  ON `lab\\_safety\\_restore\\_%`.* TO 'lab_safety_restore_verify'", sql)
         self.assertIn("ON `lab\\_safety\\_restore\\_%`.*", sql)
         grant_lines = [line for line in sql.splitlines() if "GRANT " in line.upper()]
         for line in grant_lines:
@@ -695,6 +786,8 @@ class DeploymentTemplateTests(unittest.TestCase):
                 for path in DEPLOY.rglob("*")
                 if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
             ),
+            REPO / "config" / "restore_validation_settings.py",
+            REPO / "common" / "client_ip.py",
         ]
         forbidden = [
             re.compile(r"BEGIN [A-Z ]*PRIVATE KEY"),

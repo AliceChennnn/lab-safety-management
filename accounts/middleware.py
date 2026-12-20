@@ -1,4 +1,3 @@
-from ipaddress import ip_address
 from uuid import uuid4
 
 from django.conf import settings
@@ -8,6 +7,7 @@ from django.utils.cache import patch_vary_headers
 from django.utils.functional import SimpleLazyObject
 from django.views.decorators.debug import sensitive_variables
 
+from common.client_ip import resolve_client_ip
 from common.context import RequestContext
 from common.exceptions import AuthRequired
 
@@ -46,10 +46,11 @@ class AuthenticationSessionMiddleware:
 
     @sensitive_variables("key", "metadata")
     def __call__(self, request):
-        try:
-            source_ip = str(ip_address(ip_address(request.META.get("REMOTE_ADDR", "")).packed))
-        except ValueError:
-            source_ip = None
+        source_ip = resolve_client_ip(
+            request.META.get("REMOTE_ADDR", ""),
+            request.META.get("HTTP_X_LAB_SAFETY_CLIENT_IP"),
+            getattr(settings, "TRUSTED_PROXY_IPS", ()),
+        )
         key = request.COOKIES.get(settings.SESSION_COOKIE_NAME)
         metadata = LoginRequest(uuid4().hex, source_ip, key)
         request.auth_metadata = metadata

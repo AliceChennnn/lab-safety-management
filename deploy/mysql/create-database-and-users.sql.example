@@ -32,4 +32,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX, REFERENCES,
       CREATE TEMPORARY TABLES, LOCK TABLES, TRIGGER, CREATE VIEW, SHOW VIEW
   ON `lab\_safety\_restore\_%`.* TO 'lab_safety_restore'@'127.0.0.1';
 
+-- 恢复库只读核验账号（showmigrations / 数据完整性查询）；仅 SELECT/SHOW VIEW，
+-- 不授予任何写入或 DDL 权限，也不允许访问生产库或 Lab4 库。
+CREATE USER IF NOT EXISTS 'lab_safety_restore_verify'@'127.0.0.1'
+  IDENTIFIED BY 'CHANGE_ME_RESTORE_VERIFY_PASSWORD';
+GRANT SELECT, SHOW VIEW
+  ON `lab\_safety\_restore\_%`.* TO 'lab_safety_restore_verify'@'127.0.0.1';
+
 FLUSH PRIVILEGES;

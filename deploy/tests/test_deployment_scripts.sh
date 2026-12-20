@@ -262,6 +262,32 @@ cp "$valid_backup" "$TMP/bad-checksum.sql.gz"
 printf '%064d  bad-checksum.sql.gz\n' 0 > "$TMP/bad-checksum.sql.gz.sha256"
 expect_restore_rejected_without_mysql --create "$TMP/bad-checksum.sql.gz" lab_safety_restore_20261220
 
+# 校验文件与实际恢复文件绑定：另一份备份的 checksum、文件名/路径不匹配、格式异常、内容被修改均拒绝且不创建库/不导入。
+cp "$valid_backup" "$TMP/other.sql.gz"
+( cd "$TMP" && sha256sum "other.sql.gz" > "other.sql.gz.sha256" )
+cp "$TMP/other.sql.gz.sha256" "$TMP/bound-other.sql.gz.sha256"
+cp "$valid_backup" "$TMP/bound-other.sql.gz"
+expect_restore_rejected_without_mysql --create "$TMP/bound-other.sql.gz" lab_safety_restore_20261220
+grep -q '绑定不匹配\|校验失败' "$TMP/last.err" || fail "另一备份 checksum 未因绑定不匹配被拒绝"
+
+cp "$valid_backup" "$TMP/tampered.sql.gz"
+( cd "$TMP" && sha256sum "tampered.sql.gz" > "tampered.sql.gz.sha256" )
+printf 'tampered\n' >> "$TMP/tampered.sql.gz"
+expect_restore_rejected_without_mysql --create "$TMP/tampered.sql.gz" lab_safety_restore_20261220
+
+cp "$valid_backup" "$TMP/path-mismatch.sql.gz"
+printf '%s  ../valid.sql.gz\n' "$(sha256sum "$valid_backup" | awk '{print $1}')" > "$TMP/path-mismatch.sql.gz.sha256"
+expect_restore_rejected_without_mysql --create "$TMP/path-mismatch.sql.gz" lab_safety_restore_20261220
+
+cp "$valid_backup" "$TMP/malformed.sql.gz"
+printf 'not-a-sha256  malformed.sql.gz\n' > "$TMP/malformed.sql.gz.sha256"
+expect_restore_rejected_without_mysql --create "$TMP/malformed.sql.gz" lab_safety_restore_20261220
+
+cp "$valid_backup" "$TMP/multi-line.sql.gz"
+( printf '%s  multi-line.sql.gz\n' "$(sha256sum "$valid_backup" | awk '{print $1}')"; printf '%s  valid.sql.gz\n' "$(sha256sum "$valid_backup" | awk '{print $1}')" ) > "$TMP/multi-line.sql.gz.sha256"
+expect_restore_rejected_without_mysql --create "$TMP/multi-line.sql.gz" lab_safety_restore_20261220
+echo "ok: 恢复校验文件与恢复文件严格绑定"
+
 printf 'not a gzip file\n' > "$TMP/bad-gzip.sql.gz"
 ( cd "$TMP" && sha256sum "bad-gzip.sql.gz" > "bad-gzip.sql.gz.sha256" )
 expect_restore_rejected_without_mysql --create "$TMP/bad-gzip.sql.gz" lab_safety_restore_20261220
@@ -309,6 +335,75 @@ grep -q '临时库' "$TMP/last.err" || fail "恢复失败未提示临时库未�
 FAKE_RESTORE_FAIL=0
 echo "ok: 恢复验证成功路径及失败保留现场"
 
+# --- 后台写入停止顺序：先 Web、再 timer、等待 oneshot，超时/残留进程拒绝 ---
+STOP_SCRIPT="$REPO_ROOT/deploy/scripts/stop-services-safe.sh"
+cat > "$BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >> "$FAKE_SYSTEMCTL_LOG"
+action="${1:-}"
+shift || true
+if [[ "$action" == "is-active" ]]; then
+  unit="${1:-}"
+  if [[ "${FAKE_ALWAYS_ACTIVE:-0}" == "1" ]]; then
+    echo active
+    exit 0
+  fi
+  if [[ "$unit" == "lab-safety-due-events.service" ]]; then
+    count="$(cat "$FAKE_ACTIVE_COUNT" 2>/dev/null || echo 0)"
+    if [[ "$count" -lt 2 ]]; then
+      echo $((count + 1)) > "$FAKE_ACTIVE_COUNT"
+      echo activating
+      exit 0
+    fi
+  fi
+  echo inactive
+  exit 3
+fi
+exit 0
+EOF
+cat > "$BIN/pgrep" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${FAKE_LINGERING_PROC:-0}" == "1" && "$*" == *"/opt/lab-safety/"* ]]; then
+  echo "123 /opt/lab-safety/releases/old/app/manage.py process_due_events"
+  exit 0
+fi
+if [[ "${FAKE_LINGERING_GUNICORN:-0}" == "1" && "$*" == *"config.wsgi:application"* ]]; then
+  echo "124 gunicorn config.wsgi:application"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$BIN/systemctl" "$BIN/pgrep"
+
+run_stop() {
+  env PATH="$TEST_PATH" \
+      FAKE_SYSTEMCTL_LOG="$TMP/fake-systemctl.log" \
+      FAKE_ACTIVE_COUNT="$TMP/fake-active-count" \
+      FAKE_ALWAYS_ACTIVE="${FAKE_ALWAYS_ACTIVE:-0}" \
+      FAKE_LINGERING_PROC="${FAKE_LINGERING_PROC:-0}" \
+      FAKE_LINGERING_GUNICORN="${FAKE_LINGERING_GUNICORN:-0}" \
+      LAB_SAFETY_STOP_TIMEOUT="${LAB_SAFETY_STOP_TIMEOUT:-5}" \
+      LAB_SAFETY_STOP_SLEEP=0 \
+      bash "$STOP_SCRIPT"
+}
+: > "$TMP/fake-systemctl.log"; rm -f "$TMP/fake-active-count"
+expect_ok run_stop
+[[ "$(head -n 1 "$TMP/fake-systemctl.log")" == "systemctl stop lab-safety-web.service" ]] || fail "未先停止 Web 服务"
+grep -q 'systemctl stop lab-safety-due-events.timer lab-safety-reminders.timer lab-safety-backup.timer' "$TMP/fake-systemctl.log" || fail "未先停止相关 timer"
+grep -q 'systemctl is-active lab-safety-due-events.service' "$TMP/fake-systemctl.log" || fail "未检查 oneshot 服务状态"
+[[ "$(cat "$TMP/fake-active-count")" == "2" ]] || fail "未等待 oneshot 由 activating 转为 inactive"
+
+: > "$TMP/fake-systemctl.log"; rm -f "$TMP/fake-active-count"
+FAKE_ALWAYS_ACTIVE=1 LAB_SAFETY_STOP_TIMEOUT=1 expect_fail run_stop
+grep -q '停止发布流程' "$TMP/last.err" || fail "oneshot 超时未明确停止发布"
+FAKE_ALWAYS_ACTIVE=0
+
+: > "$TMP/fake-systemctl.log"; rm -f "$TMP/fake-active-count"
+FAKE_LINGERING_PROC=1 expect_fail run_stop
+grep -q '残留的本项目业务进程' "$TMP/last.err" || fail "残留业务进程未明确拒绝"
+FAKE_LINGERING_PROC=0
+echo "ok: 后台写入停止顺序、oneshot 等待超时及残留进程检查"
+
 # --- 环境变量模板：POSIX shell/systemd EnvironmentFile 兼容格式解析 ---
 ENV_TEMPLATE="$REPO_ROOT/deploy/env/lab-safety.env.example"
 env_check="$(env -i PATH="$PATH" bash -c '
@@ -319,7 +414,7 @@ env_check="$(env -i PATH="$PATH" bash -c '
   printf "%s|%s|%s|%s\n" \
     "$DJANGO_SETTINGS_MODULE" "$MYSQL_DATABASE" "$MYSQL_USER" "$DJANGO_STATIC_ROOT"
 ' _ "$ENV_TEMPLATE")"
-[[ "$env_check" == "config.production_settings|lab_safety_prod|lab_safety_app|/var/lib/lab-safety/static" ]] || \
+[[ "$env_check" == "config.production_settings|lab_safety_prod|lab_safety_app|/opt/lab-safety/current/staticfiles" ]] || \
   fail "环境变量模板无法被 shell 正确解析：$env_check"
 echo "ok: 环境变量模板可由 POSIX shell 解析且关键变量正确"
 

@@ -18,7 +18,7 @@
 | Nginx | 独立 `sites-available/lab-safety.conf`，独立 `server_name` 和证书 | 不改默认站点/Lab4 站点；HTTPS 使用独立 `server_name` |
 | MySQL | 独立数据库 `lab_safety_prod`，InnoDB/utf8mb4 | 不复用 Lab4 数据库；不改变 MySQL 全局配置 |
 | MySQL 账号 | `lab_safety_app`（DML）、`lab_safety_migrator`（DDL）、`lab_safety_backup`（只读备份）、`lab_safety_restore`（仅 `lab_safety_restore_*` 临时库） | 均为本机 `127.0.0.1` 最小权限账号，不使用 root |
-| 静态文件 | `/var/lib/lab-safety/static` | 由 `collectstatic` 生成，目录 `lab-safety:www-data 2750`，不入库 |
+| 静态文件 | `/opt/lab-safety/releases/<SHA>/staticfiles/`，Nginx 读取 `/opt/lab-safety/current/staticfiles/` | 随 release 版本化的独立静态资源目录，`lab-safety:www-data 2750`；切换/回滚 `current` 时代码、venv 与静态资源同步切换；不影响 Lab4 静态目录 |
 | 备份 | `/var/backups/lab-safety`，权限 0700 | 属主/组 `lab-safety:lab-safety`；备份与校验文件 0600，仅服务账号可读，不提交仓库 |
 
 **路径契约（全手册、systemd 和脚本共用）：**
@@ -28,7 +28,11 @@
     == /opt/lab-safety/current/app/manage.py
 /opt/lab-safety/releases/<SHA>/venv/bin/python
     == /opt/lab-safety/current/venv/bin/python
+/opt/lab-safety/releases/<SHA>/staticfiles/
+    == /opt/lab-safety/current/staticfiles/
 ```
+
+每个 release 的 `app/`、`venv/` 与 `staticfiles/` 一起保留；`current` 是唯一原子切换点，不得只替换 `app` 或单独覆盖共享静态目录。Nginx 只被允许穿过 `/opt/lab-safety`、`/opt/lab-safety/releases`、release 根目录和 `staticfiles/` 读取静态文件；`app/` 和 `venv/` 仍为 `root:lab-safety 0750`，Nginx 不可读取。
 
 禁止将 `/opt/lab-safety/current` 指向 `releases/<SHA>/app`，否则会重复拼接 `app` 路径。
 
@@ -134,10 +138,8 @@ getent group lab-safety >/dev/null || groupadd --system lab-safety
 id -u lab-safety >/dev/null 2>&1 || useradd --system \
   --gid lab-safety --home-dir /opt/lab-safety --shell /usr/sbin/nologin lab-safety
 
-install -d -o root -g lab-safety -m 0750 /opt/lab-safety /opt/lab-safety/releases
+install -d -o root -g lab-safety -m 0755 /opt/lab-safety /opt/lab-safety/releases
 install -d -o root -g lab-safety -m 0750 /etc/lab-safety
-install -d -o root -g root -m 0755 /var/lib/lab-safety
-install -d -o lab-safety -g www-data -m 2750 /var/lib/lab-safety/static
 install -d -o lab-safety -g lab-safety -m 0700 /var/backups/lab-safety
 ```
 
@@ -147,13 +149,14 @@ install -d -o lab-safety -g lab-safety -m 0700 /var/backups/lab-safety
 # 从已评审合并的固定 SHA 导出；必须使用完整 SHA，不使用未提交工作区
 test -n "${release_sha}"
 test ! -e "${release_root}"
-install -d -o root -g lab-safety -m 0750 "${release_root}"
+install -d -o root -g lab-safety -m 0755 "${release_root}"
 git archive --prefix=app/ "${release_sha}" | tar -x -C "${release_root}"
 test -f "${release_root}/app/manage.py"
 test -f "${release_root}/app/deploy/requirements-production.txt"
 
 chown -R root:lab-safety "${release_root}/app"
 chmod -R g+rX,o-rwx "${release_root}/app"
+install -d -o lab-safety -g www-data -m 2750 "${release_root}/staticfiles"
 ```
 
 系统 Python 3.10 保留给 Lab4，**不要**修改 `/usr/bin/python3`、alternatives 或 Lab4 venv。先检查是否已有 `python3.13`：
@@ -202,12 +205,12 @@ install -o root -g root -m 0600 /dev/null /etc/lab-safety/restore-admin-my.cnf
 - 文件权限为 `0640 root:lab-safety`，普通用户和 Web 进程不可写。
 - 真实密码、密钥不进命令行参数、聊天记录、仓库或日志；检查时只输出变量名/状态，不输出值。
 
-`DJANGO_ALLOWED_HOSTS` 只填实际域名；`DJANGO_CSRF_TRUSTED_ORIGINS` 必须是 `https://域名`（不带末尾 `/`、路径或通配符）。首次证书验证前 `DJANGO_SECURE_HSTS_SECONDS=0`。`config/production_settings.py` 会拒绝：
+`DJANGO_ALLOWED_HOSTS` 只填实际域名；`DJANGO_CSRF_TRUSTED_ORIGINS` 必须是 `https://域名`（不带末尾 `/`、路径或通配符）。`DJANGO_TRUSTED_PROXY_IPS=127.0.0.1,::1` 显式声明单层本机 Nginx 代理地址；默认空列表时不信任任何转发客户端 IP 头，非可信直连请求即使伪造 `X-Lab-Safety-Client-IP` 也只按 `REMOTE_ADDR` 记录审计来源 IP。`DJANGO_STATIC_ROOT=/opt/lab-safety/current/staticfiles` 仅作为共享环境文件的默认值；所有 `collectstatic` 命令必须在进程中显式覆盖为 `DJANGO_STATIC_ROOT="${release_root}/staticfiles"`，让静态资源在切换 `current` 前生成到目标 release 目录。首次证书验证前 `DJANGO_SECURE_HSTS_SECONDS=0`。`config/production_settings.py` 会拒绝：
 
 - `DEBUG=1/true/yes/on` 等任意启用写法、过短或占位 `DJANGO_SECRET_KEY`；
 - 空/通配 `ALLOWED_HOSTS`、不安全或非精确的 `CSRF_TRUSTED_ORIGINS`、关闭 HTTPS 重定向、非法 HSTS 组合；
 - 相对路径、根目录、`..` 或项目源码树内的 `DJANGO_STATIC_ROOT`；
-- 缺失或不安全的数据库配置：`MYSQL_DATABASE` 必须为 `lab_safety_prod`，`MYSQL_USER` 仅允许 `lab_safety_app`（迁移时显式覆盖为 `lab_safety_migrator`），`MYSQL_HOST` 必须是本机回环地址，端口必须合法，密码必须达到最小长度且不能是占位值。任何缺失或错误配置都会在执行命令前以 `ImproperlyConfigured` 明确失败，不会静默回退到开发配置。
+- 缺失或不安全的数据库配置：`MYSQL_DATABASE` 必须为 `lab_safety_prod`，`MYSQL_USER` 仅允许 `lab_safety_app`（迁移时显式覆盖为 `lab_safety_migrator`），`MYSQL_HOST` 必须是本机回环地址，端口必须合法，密码必须达到最小长度且不能是占位值；`DJANGO_TRUSTED_PROXY_IPS` 中任一项不是合法 IPv4/IPv6 地址也会明确拒绝。任何缺失或错误配置都会在执行命令前以 `ImproperlyConfigured` 明确失败，不会静默回退到开发配置。
 
 环境文件可在不输出值的条件下做 shell/systemd 解析预检：
 
@@ -315,22 +318,28 @@ sudo -u lab-safety env -i \
   '
 ```
 
-7. 迁移与检查通过后收集静态资源（使用应用账号、`lab-safety` 身份，写入共享静态目录，不写入代码目录）：
+7. 迁移与检查通过后收集静态资源到**当前 release 自己的 `staticfiles/`**（显式覆盖 `DJANGO_STATIC_ROOT`，不写入代码目录或共享目录）：
 
 ```bash
 sudo -u lab-safety env -i \
+  RELEASE_ROOT="${release_root}" \
   PATH=/opt/lab-safety/current/venv/bin:/usr/local/bin:/usr/bin:/bin \
   HOME=/tmp LANG=C.UTF-8 \
   bash -c '
     set -euo pipefail
     set -a; . /etc/lab-safety/lab-safety.env; set +a
+    export DJANGO_STATIC_ROOT="${RELEASE_ROOT}/staticfiles"
     exec /opt/lab-safety/current/venv/bin/python \
       /opt/lab-safety/current/app/manage.py collectstatic --noinput --clear \
       --settings=config.production_settings
   '
+sudo chgrp -R www-data "${release_root}/staticfiles"
+sudo chmod -R g+rX,o-rwx "${release_root}/staticfiles"
+sudo find "${release_root}/staticfiles" -type d -exec chmod 2750 {} +
+sudo find "${release_root}/staticfiles" -type f -exec chmod 0640 {} +
 ```
 
-确认 `/var/lib/lab-safety/static` 属主 `lab-safety:www-data`、目录 `2750`（setgid 便于新文件归组）、文件 `0640` 或 `0644`（允许 www-data 读取），且不存在目录列表泄露。然后进入第 6 节启动 Web，Nginx 验证通过后才启用定时任务。
+确认 `${release_root}/staticfiles` 属主 `lab-safety:www-data`、目录 `2750`（setgid 便于新文件归组）、文件 `0640`（允许 www-data 读取）且无目录列表；`collectstatic` 失败必须停止，不得切换 `current`。确认 `/opt/lab-safety/current/staticfiles/` 与 Nginx 读取路径一致后再进入第 6 节启动 Web，Nginx 验证通过后才启用定时任务。
 
 ### 5.4 后续升级操作顺序
 
@@ -348,11 +357,10 @@ sudo env RELEASE_ROOT="${release_root}" bash -c '
 '
 ```
 
-3. 确认无写入后，停止旧版本的定时任务和 Web（保留旧版本 release 和 venv）：
+3. 进入维护静默状态：先停止 Web 接收新写入，再停止三个 timer，并等待已启动的 due-events/reminders/backup oneshot 自然结束；确认无 active/activating 状态且无残留业务进程后才进入备份。必须使用静默脚本并设置等待超时（默认 90s）：若后台任务超时未结束，脚本非零退出并停止发布，由维护负责人人工处理，**不得继续备份或迁移**（保留旧版本 release 和 venv）：
 
 ```bash
-sudo systemctl disable --now lab-safety-due-events.timer lab-safety-reminders.timer lab-safety-backup.timer
-sudo systemctl stop lab-safety-web.service
+sudo bash "${release_root}/app/deploy/scripts/stop-services-safe.sh"
 ```
 
 4. 按 5.2 使用**旧版本 `current/app/deploy/scripts/backup-mysql.sh`**完成生产库备份并校验 `.sha256`；失败立即停止并恢复旧服务。
@@ -381,7 +389,7 @@ sudo -u lab-safety env -i \
   '
 ```
 
-6. 使用**新 release 显式路径**执行 `collectstatic --noinput --clear`；确认权限后，再原子切换 `current` 到新 release 根目录（`readlink -f` 验证指向 `/opt/lab-safety/releases/<SHA>`），并保留旧 release 目录及旧 venv：
+6. 使用**新 release 显式路径**收集版本化静态资源到 `${release_root}/staticfiles/`（进程环境覆盖 `DJANGO_STATIC_ROOT`，先不切 `current`，不写共享/旧版本静态目录）；确认权限后，再原子切换 `current` 到新 release 根目录（`readlink -f` 验证指向 `/opt/lab-safety/releases/<SHA>`），并保留旧 release 目录、旧 venv 与旧 `staticfiles/`：
 
 ```bash
 sudo -u lab-safety env -i \
@@ -391,15 +399,21 @@ sudo -u lab-safety env -i \
   bash -c '
     set -euo pipefail
     set -a; . /etc/lab-safety/lab-safety.env; set +a
+    export DJANGO_STATIC_ROOT="${RELEASE_ROOT}/staticfiles"
     exec "$RELEASE_ROOT/venv/bin/python" "$RELEASE_ROOT/app/manage.py" \
       collectstatic --noinput --clear --settings=config.production_settings
   '
+sudo chgrp -R www-data "${release_root}/staticfiles"
+sudo chmod -R g+rX,o-rwx "${release_root}/staticfiles"
+sudo find "${release_root}/staticfiles" -type d -exec chmod 2750 {} +
+sudo find "${release_root}/staticfiles" -type f -exec chmod 0640 {} +
+# 静态资源收集/权限任一步失败：停止发布，不切换 current，保留旧版本继续服务。
 ln -sfn "${release_root}" /opt/lab-safety/current.new
 mv -Tf /opt/lab-safety/current.new /opt/lab-safety/current
 readlink -f /opt/lab-safety/current
 ```
 
-7. 按第 6、7、8 节启动新 Web、验证 Nginx/HTTPS，再启用定时任务。需要回滚时按 9.3 将 `current` 原子切回旧 release，旧依赖环境随旧 venv 一并恢复，无需重新安装旧版依赖。
+7. 按第 6、7、8 节启动新 Web、验证 Nginx/HTTPS（含新版本静态资源）后再启用定时任务。`current` 原子切换同时切换 `app`、`venv` 与 `staticfiles`；需要回滚时按 9.3 将 `current` 原子切回旧 release，旧代码、旧依赖和旧静态资源随旧目录一并恢复，无需重新安装旧版依赖或重新生成静态资源。若旧版本静态资源恢复验证失败，保持 Web 与定时器停止，不得继续强推。
 
 ### 5.5 环境变量加载与 settings 约定
 
@@ -463,7 +477,8 @@ curl -sS -o /dev/null -w 'http_status=%{http_code} redirect=%{redirect_url}\n' \
 确认 HTTPS 登录页返回 200、HTTP 返回 301 跳转 HTTPS、响应头含安全项；失败则停止，不启用定时任务。注意：
 
 - 不编辑或删除现有 Lab4/默认站点配置；如 80/443 已有 `default_server`，只新增独立 `server_name` 的 server 块。模板默认只监听 IPv4；若主机启用 IPv6 且确认需要，再补充 `listen [::]:80;` / `listen [::]:443 ssl http2;` 并用 `nginx -t` 验证，不得盲目 reload。
-- `X-Forwarded-Proto` 由 Nginx 用 `$scheme` 覆盖，不能透传客户端伪造值；Gunicorn 仅绑定回环，`config.production_settings` 才信任该代理头。
+- `X-Forwarded-Proto` 与 `X-Lab-Safety-Client-IP` 均由 Nginx 用 `$scheme`/`$remote_addr` 覆盖，不能透传客户端伪造值；Nginx 不再使用 `$proxy_add_x_forwarded_for` 透传用户提供的链。Django 仅在直接连接来源 `REMOTE_ADDR` 属于 `DJANGO_TRUSTED_PROXY_IPS` 时解析单值合法 IPv4/IPv6 的 `X-Lab-Safety-Client-IP`；非可信来源或缺失/非法/多值头部时回退为经过校验的 `REMOTE_ADDR`（非法则 `None`），伪造头不能改变审计来源 IP。Gunicorn 仅绑定回环，`config.production_settings` 才信任代理头。
+- 静态资源通过 `/opt/lab-safety/current/staticfiles/` 读取，代码、独立 venv 与静态资源随同一个 `current` 软链接同步切换；回滚切回旧 release 即恢复旧静态资源。旧版本静态资源保留策略：保留旧 release 目录（含 `staticfiles/`）直至确认不再需要回滚；回滚后若静态资源 404、权限异常或与新版本不兼容，立即停止 Web/定时任务并保留现场，不得以新版本静态目录临时拼凑。
 - 证书 `server_name` 与 `ALLOWED_HOSTS`、`CSRF_TRUSTED_ORIGINS` 三者一致；先确认 HTTPS 证书链有效，再讨论启用 HSTS。A 侧已同意 HSTS 分阶段启用并优先确保 HTTPS 稳定：初始保持 `DJANGO_SECURE_HSTS_SECONDS=0`，经发布评审确认后先设置 3600 等较小值并复测，再逐步提高。
 - 登录限流阈值 `20r/m burst=10` 是 A 侧已原则上同意的初始配置；若校园共享出口导致误伤或攻击压力，后续按真实实测与 A/C 评估后调整并记录，不能为通过检查而关闭。
 - 若证书目录属主/权限不允许 Nginx 读取，应按证书管理规定处理，不把私钥放宽到全局可读。
@@ -549,18 +564,31 @@ sudo sha256sum -c /var/backups/lab-safety/<backup>.sql.gz.sha256
 
 ### 9.2 隔离恢复演练
 
-A 侧已确认备份及隔离恢复演练为正式上线前必须完成的验收项，未实际执行并保存脱敏证据前不得宣称上线条件满足。只在维护窗口使用隔离恢复账号配置 `/etc/lab-safety/restore-admin-my.cnf`（`root:root 0600`，使用 `lab_safety_restore` 专用账号而非 root/本地 DBA，不提交），恢复目标必须以 `lab_safety_restore_` 开头且匹配日期格式；脚本强制要求同名 `.sha256` 校验文件并核对 SHA-256、gzip、拒绝已存在目标库、生产库或 Lab4 库，不自动删除临时库。成功条件包括业务表数量大于 0、非 InnoDB 表数量为 0、已应用迁移数大于 0；任何失败都会保留临时库并提示人工清理。
+A 侧已确认备份及隔离恢复演练为正式上线前必须完成的验收项，未实际执行并保存脱敏证据前不得宣称上线条件满足。只在维护窗口使用隔离恢复账号配置 `/etc/lab-safety/restore-admin-my.cnf`（`root:root 0600`，使用 `lab_safety_restore` 专用账号而非 root/本地 DBA，不提交），恢复目标必须以 `lab_safety_restore_` 开头且匹配日期格式；脚本强制要求同名 `.sha256` 校验文件，且**校验文件必须恰好一条记录、记录的 basename 与实际恢复文件完全一致、SHA-256 与实际文件内容一致**，拒绝符号链接、组/其他用户可写、内容被篡改、另一份备份的 checksum、文件名/路径指向无关文件或格式异常的校验文件；校验失败不创建恢复库、不执行导入。脚本还会核对 gzip、拒绝已存在目标库、生产库或 Lab4 库，不自动删除临时库。成功条件包括业务表数量大于 0、非 InnoDB 表数量为 0、已应用迁移数大于 0；任何失败都会保留临时库并提示人工清理。
 
 ```bash
 sudo bash /opt/lab-safety/current/app/deploy/scripts/restore-verify.sh \
   --create /var/backups/lab-safety/<backup>.sql.gz lab_safety_restore_YYYYMMDD
 ```
 
-核对脚本输出的表数量、`非 InnoDB 表数量=0`、`已应用迁移数`；再用只读查询抽查关键表与 `django_migrations`，并可用独立只读连接/临时设置核验 `manage.py showmigrations`（显式加载 `/etc/lab-safety/lab-safety.env` 与 `--settings=config.production_settings`）。确认恢复库与生产库隔离、原生产服务未受影响后，才在维护窗口手动执行 `DROP DATABASE \`lab_safety_restore_YYYYMMDD\`;` 清理临时库。不得把恢复演练写成“已通过”直到实际执行并保存脱敏输出。
+核对脚本输出的表数量、`非 InnoDB 表数量=0`、`已应用迁移数`；再用只读查询抽查关键表与 `django_migrations`。恢复库的 Django 迁移记录核验必须使用独立的恢复验证配置 `/etc/lab-safety/restore-verify.env`（`root:root 0600`，见 `deploy/env/restore-verify.env.example`）和只读验证账号 `lab_safety_restore_verify`（仅 `SELECT/SHOW VIEW` 于 `lab_safety_restore_*`，不授予写入/DDL），**不得使用生产 settings 或放宽生产数据库/账号限制来核验恢复库**：
+
+```bash
+sudo bash -c '
+  set -euo pipefail
+  set -a; . /etc/lab-safety/restore-verify.env; set +a
+  exec runuser -u lab-safety --preserve-environment -- \
+    /opt/lab-safety/current/venv/bin/python \
+    /opt/lab-safety/current/app/manage.py showmigrations \
+    --settings=config.restore_validation_settings
+'
+```
+
+`config/restore_validation_settings.py` 仅接受 `lab_safety_restore_YYYYMMDD(_HHMM)` 临时库名和 `lab_safety_restore_verify` 账号，明确拒绝 `lab_safety_prod`、开发库、含 `lab4` 的库名、其他账号、非回环地址以及弱/占位密码；该配置只用于只读 `showmigrations`/迁移记录查询，不用于启动 Web、定时任务或执行迁移。确认恢复库与生产库隔离、原生产服务未受影响后，才在维护窗口手动执行 `DROP DATABASE \`lab_safety_restore_YYYYMMDD\`;` 清理临时库。不得把恢复演练写成“已通过”直到实际执行并保存脱敏输出。
 
 ### 9.3 版本回滚与依赖恢复
 
-1. **代码与依赖回滚（首选）**：保留每个 release 目录和其独立 `venv`。停止 Web 与定时器后，将 `/opt/lab-safety/current` 原子切回旧 `/opt/lab-safety/releases/<旧SHA>`（不能只替换 app 子目录）；旧的 `current/venv` 随旧 release 保持不变，因此依赖版本随切换一并恢复，无需重新安装或猜测旧依赖。验证 `readlink -f /opt/lab-safety/current`、旧版本 `current/app/manage.py` 与 `current/venv/bin/python`，重启 `lab-safety-web.service`；确认 Nginx/HTTPS 冒烟通过后，按第 8 节重新启用定时任务并复测 Lab4。记录回滚前后 SHA 和备份路径。
+1. **代码、依赖与静态资源回滚（首选）**：保留每个 release 目录及其独立 `venv`、`staticfiles/`。回滚前使用已有版本的静默脚本停止 Web 与定时器并等待 oneshot 结束（`stop-services-safe.sh`；超时则人工处理、不得继续切换），将 `/opt/lab-safety/current` 原子切回旧 `/opt/lab-safety/releases/<旧SHA>`（不能只替换 app 子目录或继续使用共享静态目录）；旧的 `current/venv` 随旧 release 保持不变，旧 `current/staticfiles/` 随旧 release 一并恢复，无需重新安装依赖或重新生成静态资源。切换顺序：停止 Web → 停止 timer → 等待 oneshot → 备份/数据库兼容性确认（如需要）→ 原子切 `current` → 启动 Web → 验证旧版本静态资源与 Nginx/HTTPS 冒烟 → 按第 8 节重新启用定时任务并复测 Lab4。验证 `readlink -f /opt/lab-safety/current`、旧版本 `current/app/manage.py` 与 `current/venv/bin/python`、以及 `current/staticfiles/` 均存在且静态资源可读；若任一步失败或静态资源恢复失败，保持 Web 与定时器停止并保留现场，等待负责人确认。记录回滚前后 SHA、静态资源版本和备份路径。
 2. **数据库兼容性**：迁移按向前兼容设计使用；回滚代码前先判断旧版本是否兼容当前表结构。不兼容时不得直接反向执行破坏性 SQL，也不得用新 venv 运行旧代码或反之。
 3. **数据库回滚（需 A/C/负责人确认）**：先停止新应用写入并保留当前库完整备份；把已验证备份恢复到新的隔离库 `lab_safety_restore_*`，核对迁移版本、业务数据和权限，再经明确发布审批切回旧库或按恢复方案重建；不删除/覆盖原生产库，必须先有备份和回滚窗口。整个演练需记录环境、SHA、命令、结果和遗留风险。
 4. **回滚失败停损**：若旧版本与新迁移不兼容、恢复演练未通过或旧服务启动异常，保持 Web/定时器停止，恢复 Nginx 备份配置，保留数据库/备份/日志，不继续强行发布，等待负责人确认。
@@ -585,7 +613,7 @@ A 侧已确认 Lab4 完全隔离为强制要求。维护前、发布后、回滚
 | 3 | 数据库权限与迁移 | `SHOW GRANTS`、迁移账号 `migrate --noinput`、应用账号 `check --database default` | 独立库/最小权限/InnoDB/迁移数已记录 | 待执行 | 待填写 |
 | 4 | 生产配置检查 | `check --deploy --settings=config.production_settings` | 关键安全项通过，warning 已审阅 | 待执行 | 待填写 |
 | 5 | systemd/Gunicorn | `systemctl status`、`journalctl`、`ss -ltnp` | 非 root、回环 8001、日志正常 | 待执行 | 待填写 |
-| 6 | Nginx/HTTPS 与静态资源 | `nginx -t`、HTTPS 响应头、HTTP 301、`verify-deployment.sh` | 独立域名/证书，安全响应头、静态资源 200 | 待执行 | 待填写 |
+| 6 | Nginx/HTTPS 与版本化静态资源 | `nginx -t`、HTTPS 响应头、HTTP 301、`verify-deployment.sh`、`current/staticfiles/` 权限与版本核对、伪造 `X-Lab-Safety-Client-IP` 审计来源 IP 验证 | 独立域名/证书，安全响应头、静态资源 200 且随 release 切换；仅可信 Nginx 可提供客户端 IP，非可信伪造头不改变审计来源 IP | 待执行 | 待填写 |
 | 7 | 注册、登录、退出及 Session | 浏览器/HTTP 冒烟，检查 Cookie 与失效 | 注册/登录/退出正常；Cookie Secure/HttpOnly/SameSite=Lax | 待执行 | 待填写 |
 | 8 | 角色权限隔离 | 普通成员、实验室负责人、平台管理员分别访问 | 页面入口和服务端权限按角色隔离，越权被拒绝 | 待执行 | 待填写 |
 | 9 | 核心业务 | EQUIP、QUAL、RES、USAGE、FAULT 核心流程 | 关键流程成功，冲突/校验/审计保持服务端约束 | 待执行 | 待填写 |
@@ -594,8 +622,8 @@ A 侧已确认 Lab4 完全隔离为强制要求。维护前、发布后、回滚
 | 12 | 定时任务幂等性 | 重复执行 `process_due_events`、`send_business_reminders` | 不重复产生到期事实/提醒，不覆盖已读或业务状态 | 待执行 | 待填写 |
 | 13 | 资源与数据库连接 | `free -h`、`df -h`、MySQL 连接/锁等待、`systemctl show` | CPU/内存/磁盘/连接数稳定；Lab4 无异常 | 待执行 | 待填写 |
 | 14 | Lab4 隔离复测 | 维护前/后只读探针、systemd、Nginx、数据库账户 | 网站/服务/数据库无回归，目录/用户/端口/库隔离 | 待执行 | 待填写 |
-| 15 | 备份与隔离恢复 | `backup-mysql.sh`、`restore-verify.sh` | 备份可解压校验；恢复库 InnoDB 且不影响生产 | 待执行 | 待填写 |
-| 16 | 应用版本回滚及数据库恢复条件 | 固定旧 SHA/旧 venv、迁移兼容性、数据库恢复演练 | 能按 9.3 回滚并验证；数据库恢复条件明确；不兼容时停止待确认 | 待执行 | 待填写 |
+| 15 | 备份与隔离恢复 | `backup-mysql.sh`、`restore-verify.sh`、恢复验证配置 `showmigrations` | 备份可解压校验；校验文件与恢复文件绑定；恢复库 InnoDB 且不影响生产；只读验证账号可核验迁移记录 | 待执行 | 待填写 |
+| 16 | 应用版本回滚、依赖与静态资源回滚及数据库恢复条件 | 固定旧 SHA/旧 venv/旧 staticfiles、静默脚本超时行为、迁移兼容性、数据库恢复演练 | 能按 9.3 回滚并验证代码/依赖/静态同步恢复；后台任务未结束时停止发布；不兼容时停止待确认 | 待执行 | 待填写 |
 
 目前以上云端项均 **未执行**；在获得连接条件和维护窗口前，本手册及模板只作为准备成果，不构成云端验收结论。
 
@@ -609,6 +637,6 @@ A 侧已确认 Lab4 完全隔离为强制要求。维护前、发布后、回滚
 bash deploy/tests/test_deployment_scripts.sh
 ```
 
-- `test_deployment_config.py` 覆盖：生产设置拒绝不安全 DEBUG/密钥/ALLOWED_HOSTS/CSRF/HTTPS 重定向/HSTS/静态路径/缺失或错误数据库环境；发布目录与 `current` 路径契约；首次部署/升级及备份-迁移-静态-启动-Nginx-定时任务顺序静态核查；systemd 非 root、真实管理命令及生产 settings 加载；Nginx 隔离、代理头、安全头和登录限流；MySQL 最小权限模板；环境文件 systemd/shell 兼容格式；部署文件 LF 与敏感信息扫描。
-- `test_deployment_scripts.sh` 使用模拟 `mysql`/`mysqldump` 覆盖备份成功、权限/数据库名/保留期拒绝、管道失败清理、校验失败清理、恢复目标/生产库/Lab4/已存在库拒绝、校验和与 gzip 校验、成功恢复输出及非 InnoDB/空库/空迁移/恢复中断失败保留现场，并检查环境模板可被 shell 解析；非 Linux 主机跳过文件权限位断言。
+- `test_deployment_config.py` 覆盖：生产设置拒绝不安全 DEBUG/密钥/ALLOWED_HOSTS/CSRF/HTTPS 重定向/HSTS/静态路径/缺失或错误数据库/非法可信代理配置；发布目录、独立 venv、版本化静态资源与 `current` 路径契约；首次部署/升级/回滚及备份-迁移-静态-启动-Nginx-定时任务顺序静态核查；systemd 非 root、真实管理命令及生产 settings 加载；Nginx 隔离、客户端 IP 头清洗/代理解析、安全头和登录限流；MySQL 最小权限模板（含只读恢复验证账号）；生产配置与恢复验证配置隔离；环境文件 systemd/shell 兼容格式；部署文件 LF 与敏感信息扫描。
+- `test_deployment_scripts.sh` 使用模拟 `mysql`/`mysqldump`/`systemctl`/`pgrep` 覆盖备份成功、权限/数据库名/保留期拒绝、管道失败清理、校验失败清理、恢复目标/生产库/Lab4/已存在库拒绝、校验文件与实际恢复文件绑定（正确/另一份 checksum/篡改内容/文件名或路径不匹配/格式异常/失败不创建恢复库不导入）、gzip 校验、成功恢复输出及非 InnoDB/空库/空迁移/恢复中断失败保留现场，`stop-services-safe.sh` 的后台 oneshot 等待、超时停止发布和残留进程拒绝，并检查环境模板可被 shell 解析；非 Linux 主机跳过文件权限位断言。
 - 上述检查 **不是** systemd、Nginx、Gunicorn、真实 MySQL 或 HTTPS 的运行验收；这些云端项仍待维护窗口实际执行。

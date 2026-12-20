@@ -6,6 +6,7 @@
 """
 
 import os
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -110,6 +111,17 @@ for _origin in CSRF_TRUSTED_ORIGINS:
 
 # Nginx 在回环代理层清洗并设置 X-Forwarded-Proto；Gunicorn 只监听回环地址。
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# 只信任显式配置的单层代理地址；默认空列表表示不解析任何转发客户端 IP 头。
+TRUSTED_PROXY_IPS = []
+for _proxy in _env_list("DJANGO_TRUSTED_PROXY_IPS"):
+    try:
+        TRUSTED_PROXY_IPS.append(str(ip_address(_proxy)))
+    except ValueError as error:
+        raise ImproperlyConfigured(
+            "DJANGO_TRUSTED_PROXY_IPS must contain only valid IPv4/IPv6 addresses."
+        ) from error
+TRUSTED_PROXY_IPS = tuple(TRUSTED_PROXY_IPS)
 if not _env_bool("DJANGO_SECURE_SSL_REDIRECT", True):
     raise ImproperlyConfigured("DJANGO_SECURE_SSL_REDIRECT must remain enabled in production.")
 SECURE_SSL_REDIRECT = True
