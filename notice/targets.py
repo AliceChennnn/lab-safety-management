@@ -20,9 +20,9 @@ from .selectors import _inbox
 
 _RESERVATION_EVENTS = {
     "MANUAL_RESERVATION_SUBMITTED", "MANUAL_RESERVATION_APPROVED", "MANUAL_RESERVATION_REJECTED",
-    "RESERVATION_CANCELLED", "RESERVATION_CANCELLED_BY_FAULT", "RESERVATION_EXPIRED",
+    "RESERVATION_CANCELLED", "RESERVATION_CANCELLED_BY_FAULT", "RESERVATION_EXPIRED", "RESERVATION_STARTING_SOON",
 }
-_USAGE_EVENTS = {"USAGE_ANOMALY_USER", "USAGE_ANOMALY_LEADER"}
+_USAGE_EVENTS = {"USAGE_ANOMALY_USER", "USAGE_ANOMALY_LEADER", "USAGE_ENDING_SOON"}
 _FAULT_EVENTS = {"FAULT_SUSPECTED", "FAULT_DISMISSED"}
 _C_LEADER_EVENTS = {"MANUAL_RESERVATION_SUBMITTED", "USAGE_ANOMALY_LEADER", "FAULT_SUSPECTED"}
 
@@ -92,7 +92,7 @@ def resolve_notification_target(*, account, notification_id):
                         or item["beneficiary_membership__user_id"] != account.pk):
                     return None
             return reverse("qualification:request_detail", kwargs={"lab_id": lab_id, "request_id": target})
-        if lab_id and event == "QUALIFICATION_GRANTED":
+        if lab_id and event in ("QUALIFICATION_GRANTED", "QUALIFICATION_EXPIRING_WEEK", "QUALIFICATION_EXPIRING_DAY"):
             get_own_current_qualification_detail(
                 user_id=account.pk, lab_id=lab_id, qualification_id=target, now=timezone.now(),
             )

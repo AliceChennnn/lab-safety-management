@@ -1,23 +1,30 @@
+from math import ceil
+
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.shortcuts import redirect, render
+from django.utils import timezone
 
-from common.exceptions import ResourceNotFound
+from common.exceptions import ResourceNotFound, ServiceUnavailable, StateConflict
 from common.page_responses import business_read_page, protected_page
+from equipment.models import Equipment
 from fault.services import FaultReportResult
 from org.permissions import require_lab_leader, require_lab_member
+from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
+from reservation.validation import START_GRACE_PERIOD
 from workflows import usage as workflow
 
-from .models import UsageRecord
+from .models import UsageAnomaly, UsageRecord
 from .page_forms import FinishForm, StartForm
-from .selectors import current_usage_detail, current_usage_rows
+from .selectors import current_usage_detail, current_usage_rows, lab_usage_monitor_rows, my_current_usage_rows
+from .services import UsageStartBlocked, require_normal_usage_start
 
 
-def _list(request, rows, *, lab=None, manage=False, history=False):
+def _list(request, rows, *, lab=None, history=False):
     page = Paginator(rows.order_by("-started_at", "-pk"), 20).get_page(request.GET.get("page"))
     page.object_list = list(page.object_list)
-    return {"lab": lab, "page_obj": page, "manage": manage, "history": history}
+    return {"lab": lab, "page_obj": page, "history": history}
 
 
 @business_read_page("usage/list.html")
@@ -26,10 +33,39 @@ def mine(request, *, user_id, lab_id):
     return _list(request, current_usage_rows(member), lab=member.lab)
 
 
-@business_read_page("usage/list.html")
+_ANOMALY_LABELS = {
+    UsageAnomaly.Type.OVERDUE: "使用超时",
+    UsageAnomaly.Type.QUALIFICATION_LOST: "资格失效",
+    UsageAnomaly.Type.ACCOUNT_DISABLED: "账号已停用",
+    UsageAnomaly.Type.EQUIPMENT_FAULT: "设备故障",
+    UsageAnomaly.Type.POLICY_CHANGED: "设备策略变更",
+    UsageAnomaly.Type.MEMBERSHIP_LOST: "成员关系已终止",
+}
+
+
+def _monitor_page(request, rows, now):
+    page = Paginator(rows, 20).get_page(request.GET.get("page"))
+    page.object_list = list(page.object_list)
+    for item in page.object_list:
+        seconds = (item.reservation.end_at - now).total_seconds()
+        item.remaining_minutes = max(0, ceil(seconds / 60))
+        item.anomaly_labels = [_ANOMALY_LABELS[event.anomaly_type] for event in item.anomalies]
+    return page
+
+
+@business_read_page("usage/current.html")
+def current(request, *, user_id):
+    now = timezone.now()
+    rows = my_current_usage_rows(user_id=user_id, now=now)
+    return {"page_obj": _monitor_page(request, rows, now)}
+
+
+@business_read_page("usage/current.html")
 def manage_list(request, *, user_id, lab_id):
     leader = require_lab_leader(user_id, lab_id)
-    return _list(request, current_usage_rows(leader, manage=True), lab=leader.lab, manage=True)
+    now = timezone.now()
+    rows = lab_usage_monitor_rows(lab_id=leader.lab_id, now=now)
+    return {"page_obj": _monitor_page(request, rows, now), "lab": leader.lab, "manage": True}
 
 
 @business_read_page("usage/list.html")
@@ -71,10 +107,31 @@ def _start_scope(*, user_id, lab_id, reservation_id):
     member = require_lab_member(user_id, lab_id)
     if not 0 < reservation_id < 2**63:
         raise ResourceNotFound()
-    reservation = _reservations_in_lab(lab_id).filter(pk=reservation_id, membership_id=member.pk).first()
+    reservation = _reservations_in_lab(lab_id).select_related("equipment").filter(
+        pk=reservation_id, membership_id=member.pk,
+    ).first()
     if reservation is None:
         raise ResourceNotFound()
     return {"lab": member.lab, "reservation": reservation}
+
+
+def _start_form_context(scope, form):
+    context = {**scope, "form": form}
+    reservation = scope["reservation"]
+    if reservation.equipment.status == Equipment.Status.ARCHIVED:
+        return {**context, "equipment_archived": True}
+    if reservation.status == Reservation.Status.APPROVED:
+        context["start_deadline"] = reservation.start_at + START_GRACE_PERIOD
+    try:
+        require_normal_usage_start(reservation=reservation, now=timezone.now())
+    except (StateConflict, ServiceUnavailable) as error:
+        # This is only a display-time restriction. POST still validates all start conditions under lock.
+        field = form.fields["fault_found"]
+        field.choices = [choice for choice in field.choices if choice[0] == "on"]
+        context["start_blocked"] = error.safe_message
+        if isinstance(error, UsageStartBlocked):
+            context["start_suggestion"] = error.suggestion
+    return context
 
 
 @protected_page(
@@ -85,10 +142,11 @@ def _start_scope(*, user_id, lab_id, reservation_id):
 )
 def start(request, *, lab_id, reservation_id, user_id=None, request_ctx=None, scope=None):
     if request.method != "POST":
-        return {**_start_scope(user_id=user_id, lab_id=lab_id, reservation_id=reservation_id), "form": StartForm()}
+        scope = _start_scope(user_id=user_id, lab_id=lab_id, reservation_id=reservation_id)
+        return _start_form_context(scope, StartForm())
     form = StartForm(request.POST)
     if not form.is_valid():
-        return render(request, "usage/start.html", {**scope, "form": form}, status=400)
+        return render(request, "usage/start.html", _start_form_context(scope, form), status=400)
     result = workflow.start_usage(
         request_ctx=request_ctx, lab_id=lab_id, reservation_id=reservation_id,
         fault_description=form.cleaned_data["fault_description"] if form.cleaned_data["fault_found"] else None,

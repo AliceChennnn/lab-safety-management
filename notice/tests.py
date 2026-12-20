@@ -42,6 +42,8 @@ EXPECTED_EVENT_CONTRACTS = {
     "QUALIFICATION_GRANTED": (RecipientKind.LAB_MEMBER, Scope.LAB, "QUALIFICATION"),
     "QUALIFICATION_REVOKED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION"),
     "QUALIFICATION_EXPIRED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION"),
+    "QUALIFICATION_EXPIRING_WEEK": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION"),
+    "QUALIFICATION_EXPIRING_DAY": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION"),
     "QUALIFICATION_INVALIDATED": (RecipientKind.SUBJECT, Scope.LAB, "QUALIFICATION"),
     "MANUAL_RESERVATION_SUBMITTED": (RecipientKind.LAB_LEADER, Scope.LAB, "RESERVATION"),
     "MANUAL_RESERVATION_APPROVED": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
@@ -49,6 +51,7 @@ EXPECTED_EVENT_CONTRACTS = {
     "RESERVATION_CANCELLED": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
     "RESERVATION_CANCELLED_BY_FAULT": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
     "RESERVATION_EXPIRED": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
+    "RESERVATION_STARTING_SOON": (RecipientKind.SUBJECT, Scope.LAB, "RESERVATION"),
     "LAB_LEADER_APPOINTED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_MEMBERSHIP"),
     "LAB_LEADER_REMOVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB_MEMBERSHIP"),
     "LAB_DISSOLVED": (RecipientKind.SUBJECT, Scope.LAB, "LAB"),
@@ -63,6 +66,7 @@ EXPECTED_EVENT_CONTRACTS = {
     "FAULT_SUSPECTED": (RecipientKind.LAB_LEADER, Scope.LAB, "FAULT_REPORT"),
     "FAULT_DISMISSED": (RecipientKind.SUBJECT, Scope.LAB, "FAULT_REPORT"),
     "USAGE_ANOMALY_USER": (RecipientKind.SUBJECT, Scope.LAB, "USAGE_RECORD"),
+    "USAGE_ENDING_SOON": (RecipientKind.SUBJECT, Scope.LAB, "USAGE_RECORD"),
     "USAGE_ANOMALY_LEADER": (RecipientKind.LAB_LEADER, Scope.LAB, "USAGE_RECORD"),
 }
 
@@ -133,7 +137,7 @@ class NotificationContractTests(SimpleTestCase):
             return create_notifications(**(self.params | overrides))
 
     def test_all_templates_use_bounded_fixed_plain_text_and_no_data(self):
-        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 42)
+        self.assertEqual(len(EXPECTED_EVENT_CONTRACTS), 46)
         self.assertEqual(EVENTS.keys(), EXPECTED_EVENT_CONTRACTS.keys())
         for event_type, (recipient_kind, scope, target_type) in EXPECTED_EVENT_CONTRACTS.items():
             with self.subTest(event_type=event_type):
@@ -198,6 +202,18 @@ class NotificationContractTests(SimpleTestCase):
                     "QUALIFICATION_EXPIRED": "qualification:3:2:expired",
                     "QUALIFICATION_REVOKED": "qualification:3:2:revoked",
                 }
+                reminder_keys = {
+                    "QUALIFICATION_EXPIRING_WEEK": "qualification:3:1:expires_week",
+                    "QUALIFICATION_EXPIRING_DAY": "qualification:3:1:expires_day",
+                    "RESERVATION_STARTING_SOON": "reservation:3:1:starting_soon",
+                    "USAGE_ENDING_SOON": "usage_record:3:1:ending_soon",
+                }
+                if event_type in reminder_keys:
+                    key = reminder_keys[event_type]
+                    with self.assertRaisesRegex(NotificationContractError, "exactly one subject"):
+                        self.call_without_database(event_type=event_type, ctx=replace(ctx, event_key=key),
+                                                   target_type=target_type, event_key=key)
+                    continue
                 if event_type in {"FAULT_DISMISSED", "RESERVATION_CANCELLED_BY_FAULT", "RESERVATION_CANCELLED"}:
                     continue  # Cancellation uses the persisted reason. See test_m3_effects_mysql.
                 if event_type in terminal_keys:

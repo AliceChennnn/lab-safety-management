@@ -104,10 +104,23 @@ class M2IntegrationMySQLTests(BusinessMySQLTestCase):
 
         # Advance the business clock into the real start window without waiting for wall time.
         with patch("django.utils.timezone.now", return_value=start + timedelta(minutes=1)):
-            self.post(member, "usage:start", (lab_id, reservation.pk))
+            start_page = member.get(reverse("usage:start", args=(lab_id, reservation.pk)))
+            self.assertContains(start_page, 'value="normal"')
+            self.assertContains(start_page, 'value="on"')
+            self.assertContains(start_page, "开始截止时间")
+            self.post(member, "usage:start", (lab_id, reservation.pk), status=400)
+            self.assertFalse(UsageRecord.objects.filter(reservation=reservation).exists())
+            self.assertFalse(ActiveUsage.objects.filter(equipment=device).exists())
+            reservation.refresh_from_db()
+            self.assertEqual(reservation.status, Reservation.Status.APPROVED)
+
+            self.post(member, "usage:start", (lab_id, reservation.pk), fault_found="normal")
             actual = UsageRecord.objects.get(reservation=reservation)
             self.assertTrue(ActiveUsage.objects.filter(equipment=device, usage=actual).exists())
-            self.post(member, "usage:start", (lab_id, reservation.pk), status=409)
+            self.assertContains(member.get(reverse("usage:current")), device.name)
+            self.assertNotContains(reviewer.get(reverse("usage:current")), device.name)
+            self.assertContains(reviewer.get(reverse("usage:manage_list", args=(lab_id,))), device.name)
+            self.post(member, "usage:start", (lab_id, reservation.pk), status=409, fault_found="normal")
             self.assertEqual(UsageRecord.objects.filter(reservation=reservation).count(), 1)
 
         with patch("django.utils.timezone.now", return_value=start + timedelta(minutes=2)):
@@ -115,6 +128,8 @@ class M2IntegrationMySQLTests(BusinessMySQLTestCase):
             self.assertTrue(ActiveUsage.objects.filter(equipment=device, usage=actual).exists())
             self.post(member, "usage:finish", (lab_id, actual.pk), condition="NORMAL", confirmed_stopped="on")
             self.assertFalse(ActiveUsage.objects.filter(equipment=device).exists())
+            self.assertNotContains(member.get(reverse("usage:current")), device.name)
+            self.assertNotContains(reviewer.get(reverse("usage:manage_list", args=(lab_id,))), device.name)
             reservation.refresh_from_db()
             actual.refresh_from_db()
             self.assertEqual(reservation.status, Reservation.Status.COMPLETED)

@@ -23,6 +23,7 @@ from usage.models import UsageAnomaly
 
 from .events import EVENTS, Event, RecipientKind
 from .models import Notification
+from .reminder_sources import REMINDER_RULES, reminder_rows
 
 
 class NotificationContractError(RuntimeError):
@@ -157,7 +158,11 @@ def _event_fields(event_type, event_key, data, ctx, target_type, target_id) -> t
         version = 1 if action == "submitted" else 2
         if event_key != f"equipment_policy_request:{target_id}:{version}:{action}":
             raise NotificationContractError("Equipment policy key does not match event and request.")
-    if target_type in {"QUALIFICATION", "QUALIFICATION_REQUEST"}:
+    if event_type in REMINDER_RULES:
+        if (ctx.actor_role is not ActorRole.SYSTEM or ctx.event_key != event_key
+                or event_key != REMINDER_RULES[event_type].key(target_id)):
+            raise NotificationContractError("Reminder requires SYSTEM and the target's canonical event key.")
+    elif target_type in {"QUALIFICATION", "QUALIFICATION_REQUEST"}:
         action = event_type.rsplit("_", 1)[1].lower()
         if event_type == "QUALIFICATION_EXPIRED" and ctx.actor_role is not ActorRole.SYSTEM:
             raise NotificationContractError("Qualification expiry requires SYSTEM.")
@@ -614,6 +619,13 @@ def _validate_loss_anomaly(fields, event_key, ctx):
 
 
 def _validate_new_recipients(ids, event, fields, event_key, ctx):
+    if fields["event_type"] in REMINDER_RULES:
+        eligible = reminder_rows(fields["event_type"], now=ctx.now).filter(
+            pk=fields["target_id"], reminder_lab_id=ctx.lab_id, reminder_owner_id=ids[0],
+        )
+        if not eligible.exists():
+            raise NotificationContractError("Reminder target is not due for this recipient and lab.")
+        return
     if fields["event_type"] in _GOVERNANCE:
         return _validate_governance(ids, fields, ctx)
     if event.target_type == "USER":
@@ -721,6 +733,8 @@ def create_notifications(
     with business_savepoint():
         ids = _recipient_ids(recipient_ids)
         event, fields = _event_fields(event_type, event_key, data, ctx, target_type, target_id)
+        if event_type in REMINDER_RULES and len(ids) != 1:
+            raise NotificationContractError("A reminder requires exactly one subject.")
         if (event_type in _QUAL_TERMINAL_STATES or event_type == "QUALIFICATION_GRANTED") and len(ids) != 1:
             raise NotificationContractError("A qualification change requires exactly one subject.")
         if target_type == "USER" and (ids != [target_id] or ctx.event_key != event_key):

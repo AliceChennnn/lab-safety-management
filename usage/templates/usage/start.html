@@ -1,11 +1,33 @@
 {% extends "workspace.html" %}
-{% block title %}开始使用登记{% endblock %}
+{% block title %}{% if equipment_archived %}设备已归档{% elif start_blocked %}报告设备故障{% else %}开始使用登记{% endif %}{% endblock %}
 {% block content %}
-<h1>开始使用登记</h1>
+<h1>{% if equipment_archived %}设备已归档{% elif start_blocked %}报告设备故障{% else %}开始使用登记{% endif %}</h1>
 <p>{{ reservation.equipment_name_snapshot }} · {{ reservation.start_at|date:"Y-m-d H:i" }} 至 {{ reservation.end_at|date:"H:i" }}</p>
-<p>请先确认设备状态。发现故障时停止操作并报告。</p>
+{% if equipment_archived %}
+<p>该设备已归档。请联系负责人处理现场异常。</p>
+{% else %}
+{% if start_deadline %}<p>开始截止时间：{{ start_deadline|date:"Y-m-d H:i" }}（不含该时刻）</p>{% endif %}
+{% if start_blocked %}
+<p>{{ start_blocked }} {{ start_suggestion }} 请返回预约详情核实状态。</p>
+<p>发现故障时请停止操作并提交报告。本次报告不会开始使用设备。</p>
+{% else %}
+<p>请在现场检查设备后选择状态。确认正常后提交开始登记。发现故障时停止操作并提交故障报告。</p>
+{% endif %}
 <form method="post" class="card">
-    {% csrf_token %}{% include "components/form_fields.html" %}<button class="button" type="submit">提交登记</button>
+    {% csrf_token %}
+    {{ form.non_field_errors }}
+    <fieldset class="form-field">
+        {{ form.fault_found.legend_tag }}
+        {{ form.fault_found }}
+        {{ form.fault_found.errors }}
+    </fieldset>
+    <div class="form-field">
+        {{ form.fault_description.label_tag }}
+        {{ form.fault_description }}
+        {{ form.fault_description.errors }}
+    </div>
+    <button class="button" type="submit">{% if start_blocked %}提交故障报告{% else %}确认并提交{% endif %}</button>
 </form>
+{% endif %}
 <p><a href="{% url 'reservation:my_detail' lab.id reservation.id %}">返回预约</a></p>
 {% endblock %}

@@ -9,7 +9,7 @@ from accounts.services import LoginRequest, authenticate_login
 from audit.models import AuditLog
 from common.context import OperationContext, RequestContext
 from common.enums import ActorRole, Scope
-from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
+from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
 from common.transactions import business_transaction
 from equipment.models import Equipment, EquipmentCategory
 from fault.models import FaultReport
@@ -23,7 +23,7 @@ from tests.mysql import BusinessMySQLTestCase
 from workflows.usage import start_usage
 
 from .models import ActiveUsage, UsageAnomaly, UsageRecord
-from .services import finish_usage_state, start_usage_state
+from .services import OccupiedForStart, finish_usage_state, start_usage_state
 
 
 class UsageLifecycleMySQLTests(BusinessMySQLTestCase):
@@ -95,10 +95,33 @@ class UsageLifecycleMySQLTests(BusinessMySQLTestCase):
         earlier = self.reserve(earlier_start, self.start)
         with business_transaction():
             prior_usage = start_usage_state(reservation_id=earlier.pk, ctx=replace(self.ctx, now=earlier_start))
-        with self.assertRaisesRegex(StateConflict, "实际使用"):
+        with self.assertRaisesRegex(OccupiedForStart, "实际使用"):
             self.start_at(self.start)
         self.assertEqual(ActiveUsage.objects.get(equipment=self.device).usage_id, prior_usage.pk)
         self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+
+    def test_inconsistent_previous_occupation_without_marker_fails_closed(self):
+        earlier = self.reserve(self.start - timedelta(hours=1), self.start)
+        Reservation.objects.filter(pk=earlier.pk).update(status=Reservation.Status.IN_USE)
+        # Missing both the usage and its marker is inconsistent with an IN_USE reservation.
+        with self.assertRaises(ServiceUnavailable):
+            self.start_at(self.start)
+        self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+
+        prior_usage = UsageRecord.objects.create(
+            reservation=earlier, started_at=earlier.start_at, start_condition="NORMAL",
+        )
+        # Even a stale terminal reservation status cannot hide an unfinished actual use.
+        Reservation.objects.filter(pk=earlier.pk).update(status=Reservation.Status.COMPLETED)
+        with self.assertRaises(ServiceUnavailable):
+            self.start_at(self.start)
+        prior_usage.refresh_from_db()
+        self.assertIsNone(prior_usage.ended_at)
+        self.assertFalse(ActiveUsage.objects.exists())
+        self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+        ActiveUsage.objects.create(equipment=self.device, usage=prior_usage)
+        with self.assertRaises(ServiceUnavailable):
+            self.start_at(self.start)
 
     def test_start_uses_full_qualification_and_only_remaining_approved_leave(self):
         now = self.start + timedelta(minutes=5)
