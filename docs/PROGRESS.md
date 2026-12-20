@@ -1,5 +1,18 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 M4 设备发现（开发中，待评审）
+
+- 基于 main `b91c4ed`，设备列表增加实验室内名称、编号、型号、位置搜索及类别、健康状态、预约开放筛选；默认隐藏归档，归档筛选和历史详情保留。详情区分安全策略、本人资格和实际占用；普通成员不显示他人身份，负责人链接既有使用管理。查询异常显示暂无法确认；预约与实际使用依旧分别由原服务校验。
+- 独立临时 MySQL 8.0.46/InnoDB、Python 3.13、Django 5.2.20。初版设备页面及新增测试 `equipment.test_discovery_mysql` 20/20 通过（59.690 秒）。之后新增资格和隐私测试，首轮 3 项中 1 项因测试用户名与 HTML 路径重合导致断言失败；修正测试数据及占用查询异常降级后，最终以下 3 项 3/3 通过（9.207 秒，0 失败、0 错误、0 跳过）。各轮有重叠，不累加；未执行全量。Django check、迁移一致性通过。测试库正常创建和销毁，未连接开发库。
+
+```powershell
+python manage.py test equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_search_filter_and_archived_detail equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_occupation_privacy_pending_and_unknown equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_current_qualification_is_scoped_by_membership_time_and_version --noinput -v 1
+```
+
+- 待 A/C 评审；实际占用和设备开放数供工作台复用时须确认读取范围、异常降级和统计时点。预约周视图、推荐预填与页面联调另批交付；尚未做浏览器人工走查。
+
+- 之后补充筛选分页测试，MySQL 定向 4/4 通过（11.927 秒）。再调整资格申请进度及按当前类别预选申请表单；首次最终联合回归因环境自动审批未完成而未执行。后续在同一独立 MySQL 8.0.46/InnoDB 测试实例复验：`python manage.py test equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests qualification.test_pages_mysql.QualificationPagesMySQLTests --noinput -v 1`，23/23 通过（82.086 秒，0 失败、0 错误、0 跳过），包含既有设备页面和资格页面测试。测试数据库正常销毁；未连接开发库。上述结果各轮有重叠，不累加。
+
 ## 2026-12-20 M4 §06 主动提醒（C，本地定向 TESTED）
 
 首批使用流程及推荐查询已单独提交为 `e5c44ef`。本批在其上实现三个业务提醒、四个时间节点，沿用站内收件箱及原业务详情权限。B 可按 [README 调度说明](../README.md#主动提醒调度m4) 每分钟运行 `python manage.py send_business_reminders`，四类稳定键与窗口见 [公共接口](interfaces.md#7-reservation--usage--faultc)。

@@ -1,5 +1,9 @@
 from django.core.paginator import Paginator
+from django import forms
+from django.db.models import Q
+from django.db import DatabaseError, transaction
 from django.shortcuts import redirect, render
+from django.utils import timezone
 
 from common.exceptions import InvalidInput, StateConflict
 from common.page_responses import ObjectAccessDenied, business_read_page, protected_page
@@ -13,7 +17,13 @@ from .forms import (
     ArchiveEquipmentForm, CategoryCreateForm, CategoryEditForm, EquipmentCreateForm,
     EquipmentEditForm, PolicyChangeForm, RejectionForm, StrictForm,
 )
-from .models import EquipmentPolicyRequest
+from .models import Equipment, EquipmentPolicyRequest
+from qualification.models import QualificationRequest
+from qualification.selectors import current_qualification_rows
+from usage.models import UsageRecord
+from usage.selectors import get_active_usage
+from common.exceptions import ServiceUnavailable
+from reservation.models import Reservation
 
 
 def _member(user_id, lab_id):
@@ -21,7 +31,7 @@ def _member(user_id, lab_id):
     if not lab["is_member"]:
         raise ObjectAccessDenied()
     member = require_lab_member(user_id, lab_id)
-    return {"lab": lab, "role": member.role, "leader": member.role == "LEADER"}
+    return {"lab": lab, "role": member.role, "leader": member.role == "LEADER", "membership_id": member.pk}
 
 
 def _leader_scope(*, user_id, lab_id, category_id=None, equipment_id=None, request_id=None):
@@ -53,19 +63,89 @@ def category_detail(request, *, user_id, lab_id, category_id):
     scope = _member(user_id, lab_id)
     category = selectors.get_category_in_lab(lab_id=lab_id, category_id=category_id)
     return {**scope, "category": category,
-            "page_obj": _page(request, selectors.list_equipment_in_lab(lab_id=lab_id, category_id=category_id))}
+            "page_obj": _page(request, selectors.list_equipment_in_lab(lab_id=lab_id, category_id=category_id)
+                              .exclude(status=Equipment.Status.ARCHIVED))}
 
 
 @business_read_page("equipment/equipment_list.html")
 def equipment_list(request, *, user_id, lab_id):
     scope = _member(user_id, lab_id)
-    return {**scope, "page_obj": _page(request, selectors.list_equipment_in_lab(lab_id=lab_id))}
+    categories = list(selectors.list_categories_in_lab(lab_id=lab_id))
+    form = EquipmentFilterForm(request.GET or None, categories=categories)
+    rows = selectors.list_equipment_in_lab(lab_id=lab_id)
+    if not form.is_valid():
+        if request.GET:
+            raise InvalidInput()
+        data = {}
+    else:
+        data = form.cleaned_data
+    query = data.get("q", "")
+    if query:
+        rows = rows.filter(Q(name__icontains=query) | Q(asset_code__icontains=query)
+                           | Q(model__icontains=query) | Q(location__icontains=query))
+    if data.get("category"):
+        rows = rows.filter(category_id=data["category"])
+    status = data.get("status")
+    rows = rows.filter(status=status) if status else rows.exclude(status=Equipment.Status.ARCHIVED)
+    if data.get("booking"):
+        rows = rows.filter(booking_open=data["booking"] == "open")
+    return {**scope, "form": form, "page_obj": _page(request, rows)}
+
+
+class EquipmentFilterForm(forms.Form):
+    q = forms.CharField(label="搜索设备", required=False, max_length=100, strip=True)
+    category = forms.ChoiceField(label="类别", required=False)
+    status = forms.ChoiceField(label="设备状态", required=False, choices=(
+        ("", "未归档"), ("AVAILABLE", "健康"), ("SUSPECTED_FAULT", "疑似故障"),
+        ("FAULTED", "故障"), ("ARCHIVED", "已归档"),
+    ))
+    booking = forms.ChoiceField(label="预约开放", required=False, choices=(
+        ("", "全部"), ("open", "已开放"), ("closed", "未开放"),
+    ))
+
+    def __init__(self, *args, categories=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["category"].choices = [("", "全部类别")] + [
+            (str(row["id"]), row["name"]) for row in categories
+        ]
 
 
 @business_read_page("equipment/equipment_detail.html")
 def equipment_detail(request, *, user_id, lab_id, equipment_id):
-    return {**_member(user_id, lab_id),
-            "item": selectors.get_equipment_details(lab_id=lab_id, equipment_id=equipment_id)}
+    scope = _member(user_id, lab_id)
+    item = selectors.get_equipment_details(lab_id=lab_id, equipment_id=equipment_id)
+    category = selectors.get_category_in_lab(lab_id=lab_id, category_id=item["category_id"])
+    now = timezone.now()
+    grant = current_qualification_rows(now=now).filter(
+        membership_id=scope["membership_id"], category_id=item["category_id"],
+    ).values("id", "expires_at").first()
+    requests = QualificationRequest.objects.filter(
+        beneficiary_membership_id=scope["membership_id"], category_id=item["category_id"],
+    ).order_by("-created_at", "-pk")
+    pending = requests.filter(status=QualificationRequest.Status.PENDING).values("id", "status").first()
+    latest_request = pending or requests.values("id", "status").first()
+    occupation = {"state": "unknown"}
+    try:
+        with transaction.atomic():
+            usage = get_active_usage(equipment_id)
+            inconsistent = UsageRecord.objects.filter(reservation__equipment_id=equipment_id, ended_at__isnull=True)
+            if usage is None:
+                if not inconsistent.exists() and not Reservation.objects.filter(
+                    equipment_id=equipment_id, status=Reservation.Status.IN_USE,
+                ).exists():
+                    occupation = {"state": "free"}
+            elif (usage.reservation.status == "IN_USE" and usage.reservation.membership.lab_id == lab_id
+                  and inconsistent.count() == 1):
+                occupation = {"state": "occupied"}
+                if scope["leader"]:
+                    occupation.update(username=usage.reservation.membership.user.get_username(), usage_id=usage.pk)
+                elif usage.reservation.membership.user_id == user_id:
+                    occupation["own"] = True
+    except (ServiceUnavailable, DatabaseError):
+        occupation = {"state": "unknown"}
+    return {**scope, "item": item, "category": category, "grant": grant,
+            "pending_qualification": pending, "latest_qualification_request": latest_request,
+            "occupation": occupation}
 
 
 def _form_result(request, scope, form, title):
