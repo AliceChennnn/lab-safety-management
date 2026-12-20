@@ -1,5 +1,23 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 M4 C 线首批（本地，基于 #73 `94812df`）
+
+- **§10 故障首报。** C 建议 M4 沿用现有事务。`workflows/fault.py:report_fault_in_transaction` 在同一保存点登记首报及开放标记、将设备设为疑似故障并停约、有实际使用时登记异常和终止继续使用授权、写成功审计与适用的必要站内通知。实际占用保留。同一故障的重复报告沿用原记录。`notice.services.create_notifications` 直接写本库收件箱，消息写入、本人阅读是两个不同事实。独立 MySQL 实测最后一条必要通知失败会一并撤销这次首报的所有写入。已知剩余风险是其他成员仍可能看到原开放状态；现场应停止操作并联系负责人，提交结果未知时先查状态。若以后单独为首报引入可靠待投递事件，需覆盖待投递落库失败、幂等消费、重试及结果展示，粗估 3–5 人日含联验，待组内决策。
+- **§07 使用。** 预约详情和写入口共用正常开始条件，开始和结束均须显式确认设备状态。结束仍须确认实际停止。普通成员从「我的使用记录」或「本人使用历史」进入「我的当前使用」；工作台可直接接 `usage:current`。负责人在原「当地实际占用」入口先看到异常或超时记录。已复用 RSI 一期的开始检查与安全提示，正式 M4 工作在独立目录进行。
+- **§05 推荐。** 与 B 的交接签名及选择时段口径见 [interfaces §7](interfaces.md#7-reservation--usage--faultc)。B 的正常预约表单支持预填后，C 再接冲突页面；当前使用首页入口随 A 的工作台联调。§06 提醒、§09 联动结果展示以及冻结版 M4.C01 验收均待后续。
+
+本轮使用 macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 临时实例。测试命令中的前缀均为 `python manage.py test --noinput`。
+
+| 范围 | 测试标签 | 实测 |
+| --- | --- | --- |
+| 首报必要写入、原子回滚及重复报告 | `workflows.test_fault_mysql.FirstFaultWorkflowMySQLTests` | 7/7 通过，0.280 秒，0 跳过 |
+| 主动确认、开始受阻、本人和负责人视图，正式使用及到期工作流、注册至结束的业务链 | `usage reservation.test_m2_pages_mysql workflows.test_usage_c13_mysql workflows.test_usage_overdue_mysql workflows.test_qualification_expiry_mysql tests.test_m2_integration_mysql` | 76/76 通过，7.929 秒，0 跳过 |
+| 首批整合复验（含上述用例及 9 项推荐测试） | `reservation usage workflows.test_usage_c13_mysql workflows.test_usage_overdue_mysql workflows.test_qualification_expiry_mysql workflows.test_fault_mysql.FirstFaultWorkflowMySQLTests tests.test_m2_integration_mysql` | **126/126 通过，11.845 秒，0 失败、0 错误、0 跳过** |
+
+复核中发现，在推荐读取期间，来源设备可能从要求资格的类别改到免资格类别。现已在最终候选查询中核对来源设备所属类别及设备、类别两个策略版本。测试在冲突检查与资格检查之间改变类别，核实旧类别的设备不会进入结果。
+
+`manage.py check --database default` 和 `manage.py makemigrations --check --dry-run` 通过。Bandit 1.9.4 扫描本批变更的 8 个生产 Python 文件，0 发现、0 文件跳过。完整发布回归、人工浏览器走查和云端验收留在冻结批次。
+
 ## 2026-12-20 M3 完成，M4 待实施
 
 - 主线合入 [PR #72](https://github.com/AliceChennnn/lab-safety-management/pull/72)（`d4e07dd`，MERGED），完成 M3 集成。A 的组织、请假与通知，B 的账号、设备、资格与审计，C 的预约到期、使用异常、故障及统一调度进入同一主线。

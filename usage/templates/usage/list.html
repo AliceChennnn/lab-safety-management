@@ -1,19 +1,17 @@
 {% extends "workspace.html" %}
-{% block title %}{% if history %}本人使用历史{% elif manage %}当地实际占用{% else %}我的使用记录{% endif %}{% endblock %}
+{% block title %}{% if history %}本人使用历史{% else %}我的使用记录{% endif %}{% endblock %}
 {% block content %}
-<h1>{% if history %}本人使用历史{% elif manage %}当地实际占用{% else %}我的使用记录{% endif %}</h1>
+<h1>{% if history %}本人使用历史{% else %}我的使用记录{% endif %}</h1>
+<p><a href="{% url 'usage:current' %}">我的当前使用</a></p>
 {% if lab %}<p><a href="{% url 'org:lab_home' lab.id %}">{{ lab.name }}</a></p>{% endif %}
 {% for item in page_obj %}
 <article class="card">
     {% if history %}
         <h2>{{ item.reservation__equipment_name_snapshot }}</h2><p>{{ item.reservation__lab_name_snapshot }}</p>
-    {% elif manage %}
-        <h2><a href="{% url 'usage:manage_detail' lab.id item.id %}">{{ item.reservation.equipment_name_snapshot }}</a></h2>
-        <p>{{ item.reservation.membership.user.username }}</p>
     {% else %}
         <h2><a href="{% url 'usage:my_detail' lab.id item.id %}">{{ item.reservation.equipment_name_snapshot }}</a></h2>
     {% endif %}
-    <p>{{ item.started_at|date:"Y-m-d H:i" }} · {% if item.ended_at %}结束于 {{ item.ended_at|date:"Y-m-d H:i" }}{% else %}仍在占用{% endif %}</p>
+    <p>{{ item.started_at|date:"Y-m-d H:i" }} · {% if item.ended_at %}结束于 {{ item.ended_at|date:"Y-m-d H:i" }}{% else %}尚未登记结束{% endif %}</p>
 </article>
 {% empty %}
 <p>暂无使用记录。</p>

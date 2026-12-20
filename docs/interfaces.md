@@ -713,6 +713,15 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 ## 7 reservation / usage / fault（C）
 
+### M4 工作台和同类设备推荐（本地首批，供 A/B 联调）
+
+- A 的业务用户工作台可链接 `reverse("usage:current")`，无需当前实验室 ID。页面从登录账号取本人当前有效成员关系，结束登记和报告故障入口重新验证具体实验室、对象和身份。当地负责人监控继续使用 `usage:manage_list`。
+- B 的设备预约入口在出现时段冲突时，可调用 `reservation.recommendations.recommend_for_reservation_conflict(*, user_id, lab_id, equipment_id, start_at, end_at, now)`。调用方从已认证请求取用户、从路由取实验室和设备、从合法预约表单取时段，`now` 由服务器采样。
+- C 的开始受阻入口使用同模块的 `recommend_for_blocked_start(*, user_id, lab_id, reservation_id, now, start_at=None, end_at=None)`。查询核实本人已批准预约处在开始窗口内，且阻断原因确为实际占用。未另选时段时尝试原区间，已不合法则返回空列表。另选的起止须成对、落在原预约内，且仍是可重新预约的未来时段。
+- 两个查询都只返回同实验室、同类别、符合条件的其他设备，最多 5 台。每项包含 `equipment_id`、`name`、`location`、`approval_mode`、`start_at`、`end_at`。推荐只读，空列表表示当前无适用推荐，权限异常沿用原页面映射。成员自行选择后，由 B 的正常预约入口 `reservation:create` 预填时间并在提交时重新校验。原预约和实际占用保持原有生命周期。页面跳转待 B 的预填入口联验。
+
+### 基础占用与故障接口
+
 | 函数候选 | 返回 | 约束 |
 |---|---|---|
 | `has_reservation_conflict(*, equipment_id, start_at, end_at)` | bool | 有效 slot 冲突；须先处理相关到期，读路径仅按有效事实判断，不以实际占用替代预约区间 |
