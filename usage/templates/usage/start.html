@@ -13,7 +13,7 @@
 {% else %}
 <p>请在现场检查设备后选择状态。确认正常后提交开始登记。发现故障时停止操作并提交故障报告。</p>
 {% endif %}
-<form method="post" class="card">
+<form method="post" class="card" action="{% url 'usage:start' lab.id reservation.id %}?show_result=1">
     {% csrf_token %}
     {{ form.non_field_errors }}
     <fieldset class="form-field">

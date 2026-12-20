@@ -3,11 +3,14 @@ from math import ceil
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.utils import timezone
 
 from common.exceptions import ResourceNotFound, ServiceUnavailable, StateConflict
 from common.page_responses import business_read_page, protected_page
+from common.safety_results import render_safety_result
 from equipment.models import Equipment
+from fault.presentation import first_report_facts
 from fault.services import FaultReportResult
 from org.permissions import require_lab_leader, require_lab_member
 from reservation.models import Reservation
@@ -18,7 +21,7 @@ from workflows import usage as workflow
 from .models import UsageAnomaly, UsageRecord
 from .page_forms import FinishForm, StartForm
 from .selectors import current_usage_detail, current_usage_rows, lab_usage_monitor_rows, my_current_usage_rows
-from .services import UsageStartBlocked, require_normal_usage_start
+from .services import FAULT_CONDITION, UsageStartBlocked, require_normal_usage_start
 
 
 def _list(request, rows, *, lab=None, history=False):
@@ -152,6 +155,12 @@ def start(request, *, lab_id, reservation_id, user_id=None, request_ctx=None, sc
         fault_description=form.cleaned_data["fault_description"] if form.cleaned_data["fault_found"] else None,
     )
     if isinstance(result, FaultReportResult):
+        if request.GET.get("show_result") == "1":
+            return render_safety_result(
+                request, title="故障首报已登记" if result.created else "已有故障报告",
+                facts=[*first_report_facts(result), "本次检查未开始使用设备，请按现场规程处理。"],
+                return_url=reverse("reservation:my_detail", args=(lab_id, reservation_id)), return_label="查看我的预约",
+            )
         if result.created:
             messages.success(request, "故障已记录并停止预约开放。请停止操作并联系实验室负责人。")
         else:
@@ -166,6 +175,14 @@ def _finish_page(request, request_ctx, lab_id, usage_id, scope):
         return render(request, "usage/detail.html", {**scope, "form": form}, status=400)
     kwargs = dict(form.cleaned_data)
     kwargs["fault_description"] = kwargs["fault_description"] or None
+    if request.GET.get("show_result") == "1" and kwargs["condition"] == FAULT_CONDITION:
+        outcome = workflow.finish_usage_with_result(request_ctx=request_ctx, lab_id=lab_id, usage_id=usage_id, **kwargs)
+        detail = "usage:manage_detail" if scope["manage"] else "usage:my_detail"
+        return render_safety_result(
+            request, title="已结束使用并登记故障" if outcome.fault.created else "已结束使用，设备已有故障报告",
+            facts=first_report_facts(outcome.fault, usage_finished=True),
+            return_url=reverse(detail, args=(lab_id, outcome.usage.pk)), return_label="查看使用记录",
+        )
     workflow.finish_usage(request_ctx=request_ctx, lab_id=lab_id, usage_id=usage_id, **kwargs)
     messages.success(request, "使用结束已登记。")
     if scope["manage"]:

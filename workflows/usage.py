@@ -1,6 +1,6 @@
 """C09 coordinates authenticated start, fault reporting and confirmed stop."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from audit import services as audit
 from audit.models import Result
@@ -159,6 +159,22 @@ def finish_usage(
     *, request_ctx: RequestContext, lab_id: int, usage_id: int, condition: str, confirmed_stopped: bool,
     remark: str = "", reason: str = "", fault_description: str | None = None,
 ) -> UsageRecord:
+    return finish_usage_with_result(
+        request_ctx=request_ctx, lab_id=lab_id, usage_id=usage_id, condition=condition,
+        confirmed_stopped=confirmed_stopped, remark=remark, reason=reason, fault_description=fault_description,
+    ).usage
+
+
+@dataclass(frozen=True, slots=True)
+class UsageFinishResult:
+    usage: UsageRecord
+    fault: FaultReportResult | None
+
+
+def finish_usage_with_result(
+    *, request_ctx: RequestContext, lab_id: int, usage_id: int, condition: str, confirmed_stopped: bool,
+    remark: str = "", reason: str = "", fault_description: str | None = None,
+) -> UsageFinishResult:
     valid_id(usage_id)
     services.validate_finish_usage_input(
         condition=condition, confirmed_stopped=confirmed_stopped, remark=remark, reason=reason,
@@ -190,16 +206,20 @@ def finish_usage(
                 raise StateConflict("实际使用已结束。")
             action_name = attempt.action.value
             require_audit_actions(action_name)
+            fault = None
             if condition == services.FAULT_CONDITION:
                 equipment_id = usage.reservation.equipment_id
                 if fault_description is not None:
-                    report_fault_in_transaction(
+                    fault = report_fault_in_transaction(
                         equipment_id=equipment_id, description=fault_description,
                         occurrence_stage=FaultReport.OccurrenceStage.AFTER, usage_id=usage.pk,
                         delegated_usage_id=usage.pk if delegated else None, ctx=ctx,
                     )
-                elif get_open_fault(equipment_id) is None:
-                    raise InvalidInput("发现新故障时，请填写故障描述。")
+                else:
+                    existing = get_open_fault(equipment_id)
+                    if existing is None:
+                        raise InvalidInput("发现新故障时，请填写故障描述。")
+                    fault = FaultReportResult(report=existing, created=False)
             finished = services.finish_usage_state(
                 usage_id=usage.pk, condition=condition, confirmed_stopped=confirmed_stopped,
                 remark=remark, reason=reason, ctx=ctx,
@@ -209,4 +229,4 @@ def finish_usage(
                 ctx=event, action_name=action_name, usage_id=finished.pk,
                 after_data={"end_condition": finished.end_condition, "end_method": finished.end_method},
             )
-            return finished
+            return UsageFinishResult(usage=finished, fault=fault)

@@ -713,6 +713,18 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 ## 7 reservation / usage / fault（C）
 
+### M4 §09 故障和账号停用结果
+
+结果页只在业务事务退出后使用本次 workflow 返回的数据。页面不根据操作前后的总数估算影响。旧调用方仍可使用 `handle_fault(...)` 获取取消预约 ID，使用 `finish_usage(...)` 获取使用记录，使用 `disable_account(...)` 获取账号。
+
+| 业务入口 | 本次结果的依据 | 可见范围 |
+| --- | --- | --- |
+| 快速首报、开始检查、本人结束或负责人代结束时报告 | `report_fault(...)` 返回的 `FaultReportResult.created` 区分首报与已有报告。新增时 `effects` 记录原预约开放状态、实际占用、新增异常及站内通知是否写入。结束页面用 `finish_usage_with_result(...)` 同时取得结束记录和报告结果。 | 首报人能看到是否仍有占用及下一步操作。页面隐藏他人的身份、异常通知条数和报告内容；重复首报不会提供他人报告的详情链接。 |
+| 负责人确认故障 | `workflows.fault_lifecycle.apply_fault_decision(...)` 在确认时返回 `FaultConfirmation`，包含实际取消 ID、相应通知数、公告 ID 和锁内实际占用状态。已自然到期的预约不计入取消。 | 当地负责人看到取消数、通知数和公告编号。首报阶段的异常不计入确认结果。 |
+| 平台管理员停用账号 | `workflows.accounts.disable_account_with_result(*, request_ctx, target_user_id)` 返回 `AccountStateResult`。会话失效按账号版本判断；预约、待审请假、策略申请和使用异常按本次变化计数，占用按锁内仍保留的记录计数。 | 仅平台管理员可见。业务账号展示汇总，管理员账号仅展示账号、会话及其审计通知。 |
+
+页面表单在原 POST 地址携带 `?show_result=1`，沿用 CSRF、Session 和锁内权限校验。成功回执只提供读取链接，不把影响数字放进 URL 或 Session。必要通知及成功审计仍与业务一起提交。已确认回滚、业务拒绝、提交结果未知及提交后异常分别提示；站内通知写入不代表用户已读。
+
 ### M4 事前提醒（C 调度、NOTICE 站内收件箱）
 
 `python manage.py send_business_reminders` 可独立定时调用。以下区间以锁后服务器时间到目标时刻的**剩余时间**为准：

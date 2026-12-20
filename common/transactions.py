@@ -65,6 +65,12 @@ class TransactionReceipt:
         return self._outcome
 
 
+def attach_rollback_receipt(error, *, receipt, request_id):
+    """Preserve the workflow's exception type while carrying a verified rollback to its caller."""
+    if receipt is not None and receipt.outcome is TransactionOutcome.ROLLED_BACK:
+        error.rolled_back_request_id = request_id
+
+
 def _discard_connection(connection):
     # Django 在 finally 中解除连接引用，关闭异常不能覆盖原事务结果。
     with suppress(Exception):
