@@ -142,6 +142,18 @@ def _conflicting_slots(*, start_at, end_at, now):
     )
 
 
+def conflicting_slot_starts(
+    *, equipment_id: int, start_at: datetime, end_at: datetime, now: datetime,
+) -> set[datetime]:
+    """Return occupied slot starts in one bounded range for a weekly projection."""
+    _validate_id(equipment_id)
+    start_at, end_at, now = _normalize_interval(start_at, end_at, now)
+    slots = _conflicting_slots(start_at=start_at, end_at=end_at, now=now).filter(
+        equipment_id=equipment_id, slot_start__gte=start_at, slot_start__lt=end_at,
+    )
+    return set(slots.values_list("slot_start", flat=True))
+
+
 def has_reservation_conflict(
     *, equipment_id: int, start_at: datetime, end_at: datetime, now: datetime | None = None,
 ) -> bool:

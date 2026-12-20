@@ -1,0 +1,219 @@
+{% extends "workspace.html" %}
+{% block title %}预约周视图{% endblock %}
+{% block content %}
+{% url 'equipment:equipment_detail' lab.id equipment.id as device_url %}
+{% include "components/page_header.html" with heading="预约周视图" parent_url=device_url parent_label=equipment.name only %}
+<section class="card" aria-label="设备预约周视图">
+    <p>{{ equipment.name }} · {{ equipment.asset_code }}{% if equipment.location %} · {{ equipment.location }}{% endif %}</p>
+    <div class="form-actions week-toolbar">
+        <a class="button button--secondary" href="?week={{ previous_week }}">上一周</a>
+        <a class="button button--secondary" href="?week={{ current_week }}">返回本周</a>
+        <a class="button button--secondary" href="?week={{ next_week }}">下一周</a>
+        <span class="muted">{{ week_label }}</span>
+    </div>
+    <p>
+        <span class="status {% if open_for_booking is None %}status--warning{% elif open_for_booking %}status--success{% else %}status--history{% endif %}">预约开放：{% if open_for_booking is None %}暂无法确认{% elif open_for_booking %}已开放{% else %}未开放{% endif %}</span>
+        <span class="status {% if occupation.state == 'occupied' %}status--info{% elif occupation.state == 'free' %}status--history{% else %}status--warning{% endif %}">当前实际占用：{% if occupation.state == 'occupied' %}有实际占用{% elif occupation.state == 'free' %}无实际占用{% else %}暂无法确认{% endif %}</span>
+    </p>
+    {% if open_for_booking is None %}
+        <p class="message message--warning" role="status">预约开放状态暂无法确认，请稍后再试。</p>
+    {% elif not open_for_booking %}
+        <p class="message message--warning" role="status">当前设备未开放预约。</p>
+    {% endif %}
+    {% if conflict_error %}
+        <p class="message message--warning" role="status">预约时段占用状态暂无法确认，请稍后再试。</p>
+    {% endif %}
+    {% if occupation.state == 'occupied' %}
+        <p class="message message--info">设备当前有实际占用，仅影响现在开始使用，不代表未来时段不可预约；具体时段是否冲突以周视图和提交时重新校验为准。</p>
+    {% elif occupation.state == 'unknown' %}
+        <p class="message message--warning">当前实际占用暂无法确认，仅供参考；具体时段是否可预约仍以预约记录和服务端校验为准。</p>
+    {% endif %}
+    <p class="muted">当前状态仅供参考，正式预约和开始使用时仍需由服务端重新校验。</p>
+    <p class="week-legend" aria-label="时段状态说明">
+        <span class="status status--success">可预约</span>
+        <span class="status status--warning">已占用</span>
+        <span class="status status--history">已过去</span>
+        <span class="status status--danger">不可预约</span>
+    </p>
+    <div class="table-wrap">
+        <table class="data-table week-table">
+            <thead>
+                <tr>
+                    <th scope="col">时间</th>
+                    {% for day in days %}
+                        <th scope="col">{{ day.weekday }}<br>{{ day.date|date:"m-d" }}{% if day.is_today %}<br>今天{% endif %}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                    <tr>
+                        <th scope="row">{{ row.time_label }}</th>
+                        {% for cell in row.cells %}
+                            <td>
+                                {% if cell.status == 'available' %}
+                                    <button type="button" class="status {{ cell.status_class }} week-slot" data-slot-start="{{ cell.start_value }}" data-slot-end="{{ cell.end_value }}" aria-pressed="false" title="{{ cell.time_label }} 可预约">{{ cell.label }}</button>
+                                {% else %}
+                                    <span class="status {{ cell.status_class }}" title="{{ cell.time_label }} {{ cell.label }}">{{ cell.label }}</span>
+                                {% endif %}
+                            </td>
+                        {% endfor %}
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <p class="form-actions">
+        <a class="button button--secondary" href="{% url 'reservation:availability' lab.id equipment.id %}">按起止时间查询</a>
+        <a class="button button--secondary" href="{% url 'reservation:create' lab.id equipment.id %}">手动填写预约</a>
+        {% if open_for_booking is None or not open_for_booking %}
+            <a class="button button--secondary" href="{% url 'fault:device_status' lab.id equipment.id %}">查看故障状态</a>
+        {% endif %}
+        <a class="button button--secondary" href="{% url 'reservation:mine' lab.id %}">我的预约</a>
+    </p>
+</section>
+{% if open_for_booking %}
+<section class="card" aria-label="提交预约">
+    <h2>提交预约</h2>
+    <p>点击连续的 30 分钟时段后会自动填入开始和结束时间，也可以直接手动输入或修改；单次预约最长 4 小时。</p>
+    <p class="message message--info" id="slot-selection-message" role="status" hidden></p>
+    {% if form.slot_starts.errors %}<div class="message message--danger" role="alert">{{ form.slot_starts.errors|join:" " }}</div>{% endif %}
+    <form method="post" action="{% url 'reservation:create' lab.id equipment.id %}" id="week-booking-form" autocomplete="off">
+        {% csrf_token %}
+        {% include "components/form_fields.html" %}
+        <div class="form-actions">
+            <button class="button" type="submit">提交预约</button>
+            <button class="button button--secondary" type="button" id="slot-clear-button">清空选择</button>
+        </div>
+    </form>
+</section>
+<script>
+(function () {
+    const form = document.getElementById("week-booking-form");
+    const startInput = document.getElementById("id_start_at");
+    const endInput = document.getElementById("id_end_at");
+    const slotsInput = document.getElementById("id_slot_starts");
+    const message = document.getElementById("slot-selection-message");
+    const clearButton = document.getElementById("slot-clear-button");
+    const buttons = Array.from(document.querySelectorAll(".week-slot"));
+    let selected = [];
+
+    function showMessage(text) {
+        message.textContent = text;
+        message.hidden = !text;
+    }
+
+    function paint() {
+        buttons.forEach(function (button) {
+            const active = selected.some(function (slot) { return slot.start === button.dataset.slotStart; });
+            button.classList.toggle("week-slot--selected", active);
+            button.setAttribute("aria-pressed", active ? "true" : "false");
+        });
+        if (selected.length) {
+            startInput.value = selected[0].start;
+            endInput.value = selected[selected.length - 1].end;
+            slotsInput.value = selected.map(function (slot) { return slot.start; }).join(",");
+        } else {
+            slotsInput.value = "";
+        }
+    }
+
+    function clearSelection() {
+        selected = [];
+        startInput.value = "";
+        endInput.value = "";
+        slotsInput.value = "";
+        paint();
+    }
+
+    buttons.forEach(function (button) {
+        button.addEventListener("click", function () {
+            const clicked = {
+                start: button.dataset.slotStart,
+                end: button.dataset.slotEnd,
+                time: Date.parse(button.dataset.slotStart)
+            };
+            if (!selected.length) {
+                selected = [clicked];
+                paint();
+                showMessage("");
+                return;
+            }
+            const first = selected[0];
+            const last = selected[selected.length - 1];
+            if (selected.length === 1 && clicked.time === first.time) {
+                clearSelection();
+                showMessage("");
+                return;
+            }
+            if (clicked.time < first.time) {
+                if (clicked.time + 1800000 === first.time) {
+                    if (selected.length >= 8) {
+                        showMessage("单次预约最长 4 小时。");
+                        return;
+                    }
+                    selected.unshift(clicked);
+                    paint();
+                    showMessage("");
+                } else {
+                    showMessage("只能选择连续的 30 分钟时段，请清空后重新选择。");
+                }
+                return;
+            }
+            if (clicked.time > last.time) {
+                if (last.time + 1800000 === clicked.time) {
+                    if (selected.length >= 8) {
+                        showMessage("单次预约最长 4 小时。");
+                        return;
+                    }
+                    selected.push(clicked);
+                    paint();
+                    showMessage("");
+                } else {
+                    showMessage("只能选择连续的 30 分钟时段，请清空后重新选择。");
+                }
+                return;
+            }
+            if (selected.length > 1 && clicked.time === first.time) {
+                selected.shift();
+                paint();
+                showMessage("");
+            } else if (selected.length > 1 && clicked.time === last.time) {
+                selected.pop();
+                paint();
+                showMessage("");
+            } else {
+                showMessage("已选时段需保持连续，请清空后重新选择。");
+            }
+        });
+    });
+
+    [startInput, endInput].forEach(function (input) {
+        input.addEventListener("input", function () {
+            if (selected.length || slotsInput.value) {
+                selected = [];
+                slotsInput.value = "";
+                paint();
+                showMessage("已切换为手动输入，将按填写的起止时间提交。");
+            }
+        });
+    });
+
+    if (clearButton) {
+        clearButton.addEventListener("click", function () {
+            clearSelection();
+            showMessage("");
+        });
+    }
+    form.addEventListener("reset", function () {
+        clearSelection();
+        showMessage("");
+    });
+    window.addEventListener("pageshow", function () {
+        clearSelection();
+        showMessage("");
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

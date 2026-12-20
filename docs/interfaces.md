@@ -776,7 +776,24 @@ C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / L
 - A 的业务用户工作台可链接 `reverse("usage:current")`，无需当前实验室 ID。页面从登录账号取本人当前有效成员关系，结束登记和报告故障入口重新验证具体实验室、对象和身份。当地负责人监控继续使用 `usage:manage_list`。
 - B 的设备预约入口在出现时段冲突时，可调用 `reservation.recommendations.recommend_for_reservation_conflict(*, user_id, lab_id, equipment_id, start_at, end_at, now)`。调用方从已认证请求取用户、从路由取实验室和设备、从合法预约表单取时段，`now` 由服务器采样。
 - C 的开始受阻入口使用同模块的 `recommend_for_blocked_start(*, user_id, lab_id, reservation_id, now, start_at=None, end_at=None)`。查询核实本人已批准预约处在开始窗口内，且阻断原因确为实际占用。未另选时段时尝试原区间，已不合法则返回空列表。另选的起止须成对、落在原预约内，且仍是可重新预约的未来时段。
-- 两个查询都只返回同实验室、同类别、符合条件的其他设备，最多 5 台。每项包含 `equipment_id`、`name`、`location`、`approval_mode`、`start_at`、`end_at`。推荐只读，空列表表示当前无适用推荐，权限异常沿用原页面映射。成员自行选择后，由 B 的正常预约入口 `reservation:create` 预填时间并在提交时重新校验。原预约和实际占用保持原有生命周期。页面跳转待 B 的预填入口联验。
+- 两个查询都只返回同实验室、同类别、符合条件的其他设备，最多 5 台。每项包含 `equipment_id`、`name`、`location`、`approval_mode`、`start_at`、`end_at`。推荐只读，空列表表示当前无适用推荐，权限异常沿用原页面映射。成员自行选择后，由 B 的正常预约入口 `reservation:create` 预填时间并在提交时重新校验。原预约和实际占用保持原有生命周期。
+
+### M4 预约周视图与推荐预填跳转（B 提供）
+
+| 入口 | 路由与参数 |
+| --- | --- |
+| 单设备预约周视图 | `reservation:week`，路径 `/labs/<lab_id>/equipment/<equipment_id>/week/`。可选查询参数 `week=YYYY-MM-DD`，规范到该日期所在周的周一；非法、重复或额外参数返回 400。页面按本地时区（Asia/Shanghai）展示周一至周日、每日 48 个 30 分钟时段，支持上一周、下一周和返回本周。 |
+| 正常预约表单预填 | `reservation:create`，路径 `/labs/<lab_id>/equipment/<equipment_id>/reservations/new/`。GET 仅接受成对查询参数 `start_at`、`end_at`，值为 URL 编码的带时区 ISO 8601 时间；缺一、重复、非法、未知参数或结束不晚于开始返回 400。 |
+
+- 目标设备通过路由中的 `equipment_id` 指定；预填只初始化页面表单，不创建预约，不改变当前设备开放、实际占用或预约记录。POST 仍由原 `workflows.reservation.submit_reservation` 在服务端锁内重新校验实验室权限、资格、已批准请假、设备开放、故障、实际占用和时段冲突。
+- 两个推荐场景统一使用同一跳转格式：预约提交因时段冲突返回 409 时，B 调用 `recommend_for_reservation_conflict` 生成同类设备链接；C 的开始受阻入口调用 `recommend_for_blocked_start` 取得推荐后，也按相同路径和查询参数生成链接。推荐项的 `equipment_id` 放入路由，`start_at`/`end_at` 经 URL 编码放入查询参数；可复用 `reservation.prefill.create_prefill_url(*, lab_id, equipment_id, start_at, end_at)`，或使用等价的 `reverse("reservation:create", ...)` + `urlencode`。
+- 示例（Asia/Shanghai）：
+
+```text
+/labs/1/equipment/2/reservations/new/?start_at=2026-12-21T10%3A00%3A00%2B08%3A00&end_at=2026-12-21T11%3A00%3A00%2B08%3A00
+```
+
+- 值应为 URL 编码后的带时区 ISO 8601（如 `2026-12-21T10:00:00+08:00`，编码后 `2026-12-21T10%3A00%3A00%2B08%3A00`）。周视图的连续选段通过可选隐藏字段 `slot_starts` 提交逗号分隔的 30 分钟时段起点；B 校验连续、升序、不重复且与起止时间一致，手填时间可不带该字段。页面当前占用和开放状态仅供参考，正式预约与开始使用仍由服务端重新校验。
 
 ### 基础占用与故障接口
 

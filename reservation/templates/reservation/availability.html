@@ -9,7 +9,7 @@
     <button class="button" type="submit">查询时段</button>
 </form>
 {% if result %}<p class="message message--info" role="status">{{ result }}</p>{% endif %}
-<p class="form-actions"><a class="button" href="{% url 'reservation:create' lab.id equipment.id %}">提交预约</a></p>
+<p class="form-actions"><a class="button" href="{% url 'reservation:create' lab.id equipment.id %}">提交预约</a><a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">查看周视图</a></p>
 {% else %}
 <p class="message message--warning" role="status">{% if open_for_booking is None %}预约开放状态暂无法确认，请稍后再试。{% else %}当前设备未开放预约。{% endif %}</p>
 <p class="form-actions"><a class="button button--secondary" href="{% url 'fault:device_status' lab.id equipment.id %}">查看故障状态</a></p>

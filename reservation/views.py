@@ -1,22 +1,30 @@
+from datetime import timedelta
+
 from django.core.paginator import Paginator
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
-from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
+from common.exceptions import (
+    InvalidInput, ResourceConflict, ResourceNotFound, ServiceUnavailable, StateConflict,
+)
 from common.page_responses import business_read_page, protected_page
 from equipment.forms import StrictForm
 from equipment.models import Equipment
 from equipment.selectors import booking_open_for_display, get_equipment_in_lab
 from org.permissions import require_lab_leader, require_lab_member
+from usage.selectors import equipment_occupation_states_for_viewer
 from usage.services import UsageStartBlocked, require_normal_usage_start
 from workflows import reservation as workflow
 
 from .models import Reservation
-from .page_forms import CancellationForm, IntervalForm, ReviewForm
+from .page_forms import CancellationForm, IntervalForm, ReservationForm, ReviewForm
+from .prefill import create_prefill_url, parse_prefill_query
+from .recommendations import recommend_for_reservation_conflict
 from .selectors import (
     _reservations_in_lab, current_reservation_detail, has_reservation_conflict, visible_reservations,
 )
 from .validation import START_GRACE_PERIOD, validate_reservation_interval
+from .weekly import build_week_projection, current_week_start, parse_week_start, week_label
 
 
 def _mine(user_id, lab_id):
@@ -62,20 +70,101 @@ def _equipment_scope(*, user_id, lab_id, equipment_id):
     return {"lab": member.lab, "equipment": get_equipment_in_lab(lab_id, equipment_id)}
 
 
+def _booking_display_state(*, user_id, lab_id, equipment_id):
+    """Keep booking openness and current actual occupation as separate reads."""
+    open_for_booking = booking_open_for_display(lab_id=lab_id, equipment_id=equipment_id)
+    occupation = equipment_occupation_states_for_viewer(
+        user_id=user_id, lab_id=lab_id, equipment_ids=[equipment_id], include_details=False,
+    ).get(equipment_id, {"state": "unknown"})
+    return open_for_booking, occupation
+
+
+@business_read_page("reservation/week.html")
+def week(request, *, user_id, lab_id, equipment_id):
+    member = require_lab_member(user_id, lab_id)
+    equipment = get_equipment_in_lab(lab_id, equipment_id)
+    if set(request.GET) - {"week"} or len(request.GET.getlist("week")) > 1:
+        raise InvalidInput()
+    now = timezone.now()
+    week_start = parse_week_start(request.GET.get("week"), now=now)
+    open_for_booking, occupation = _booking_display_state(
+        user_id=user_id, lab_id=lab_id, equipment_id=equipment.pk,
+    )
+    projection = build_week_projection(
+        equipment_id=equipment.pk, week_start=week_start, now=now, open_for_booking=open_for_booking,
+    )
+    current_start = current_week_start(now=now)
+    return {
+        "lab": member.lab, "equipment": equipment, "form": ReservationForm(),
+        "open_for_booking": open_for_booking, "occupation": occupation,
+        "week_start": week_start, "week_label": week_label(week_start),
+        "previous_week": timezone.localtime(week_start - timedelta(days=7)).date().isoformat(),
+        "next_week": timezone.localtime(week_start + timedelta(days=7)).date().isoformat(),
+        "current_week": timezone.localtime(current_start).date().isoformat(),
+        **projection,
+    }
+
+
 @protected_page(
     "reservation/create.html", methods=("GET", "HEAD", "POST"), post_scope=_equipment_scope,
     result_list="reservation:mine", result_params=("lab_id",), result_label="查询我的预约",
 )
 def create(request, *, lab_id, equipment_id, user_id=None, request_ctx=None, scope=None):
     if request.method != "POST":
-        return {**_equipment_scope(user_id=user_id, lab_id=lab_id, equipment_id=equipment_id),
-                "form": IntervalForm()}
-    form = IntervalForm(request.POST)
+        scope = _equipment_scope(user_id=user_id, lab_id=lab_id, equipment_id=equipment_id)
+        open_for_booking, occupation = _booking_display_state(
+            user_id=user_id, lab_id=lab_id, equipment_id=equipment_id,
+        )
+        prefill = parse_prefill_query(request.GET)
+        initial = {}
+        if prefill:
+            start_at, end_at = prefill
+            initial = {
+                "start_at": timezone.localtime(start_at),
+                "end_at": timezone.localtime(end_at),
+            }
+        return {
+            **scope, "form": ReservationForm(initial=initial or None),
+            "open_for_booking": open_for_booking, "occupation": occupation,
+            "prefill": prefill is not None,
+        }
+    form = ReservationForm(request.POST)
     if not form.is_valid():
-        return render(request, "reservation/create.html", {**scope, "form": form}, status=400)
-    result = workflow.submit_reservation(
-        request_ctx=request_ctx, lab_id=lab_id, equipment_id=equipment_id, **form.cleaned_data,
-    )
+        open_for_booking, occupation = _booking_display_state(
+            user_id=request_ctx.actor_id, lab_id=lab_id, equipment_id=equipment_id,
+        )
+        return render(request, "reservation/create.html", {
+            **scope, "form": form, "open_for_booking": open_for_booking, "occupation": occupation,
+        }, status=400)
+    try:
+        result = workflow.submit_reservation(
+            request_ctx=request_ctx, lab_id=lab_id, equipment_id=equipment_id,
+            start_at=form.cleaned_data["start_at"], end_at=form.cleaned_data["end_at"],
+        )
+    except ResourceConflict:
+        now = timezone.now()
+        try:
+            recommended = recommend_for_reservation_conflict(
+                user_id=request_ctx.actor_id, lab_id=lab_id, equipment_id=equipment_id,
+                start_at=form.cleaned_data["start_at"], end_at=form.cleaned_data["end_at"], now=now,
+            )
+        except (InvalidInput, ResourceNotFound, StateConflict):
+            recommended = []
+        recommendations = [{
+            "equipment_id": item.equipment_id, "name": item.name, "location": item.location,
+            "approval_mode": item.approval_mode, "start_at": item.start_at, "end_at": item.end_at,
+            "url": create_prefill_url(
+                lab_id=lab_id, equipment_id=item.equipment_id,
+                start_at=item.start_at, end_at=item.end_at,
+            ),
+        } for item in recommended]
+        open_for_booking, occupation = _booking_display_state(
+            user_id=request_ctx.actor_id, lab_id=lab_id, equipment_id=equipment_id,
+        )
+        return render(request, "reservation/create.html", {
+            **scope, "form": form, "open_for_booking": open_for_booking,
+            "occupation": occupation, "conflict": True, "recommendations": recommendations,
+        }, status=409)
     return redirect("reservation:my_detail", lab_id=lab_id, reservation_id=result.pk)
 
 
