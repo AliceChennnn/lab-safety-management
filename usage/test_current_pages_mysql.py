@@ -67,6 +67,12 @@ class CurrentUsagePagesMySQLTests(BusinessMySQLTestCase):
         self.assertContains(response, reverse("usage:my_detail", args=(self.lab.pk, mine.pk)))
         report_url = reverse("fault:report", args=(self.lab.pk,)) + f"?equipment_id={mine.reservation.equipment_id}"
         self.assertContains(response, report_url)
+        scoped = self.owner_client.get(self.current, {"lab_id": self.lab.pk})
+        self.assertContains(scoped, 'aria-current="page">我的当前使用')
+        self.assertContains(scoped, "自己的设备")
+        self.assertContains(scoped, "另一台设备")
+        self.assertNotContains(scoped, "他人的设备")
+        self.assertNotContains(scoped, "历史设备")
         for url in (reverse("usage:mine", args=(self.lab.pk,)), reverse("usage:my_history")):
             self.assertContains(self.owner_client.get(url), self.current)
 

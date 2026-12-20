@@ -68,6 +68,7 @@ class LabPageTests(SimpleTestCase):
         self.context.assert_not_called()
 
     def test_account_home_navigation_tracks_account_type(self):
+        self.enterContext(patch("org.templatetags.navigation.list_my_labs", return_value=[]))
         count = self.enterContext(patch("accounts.views.pending_creation_count", return_value=3))
         self.enterContext(patch("accounts.views.require_authenticated", return_value=self.actor))
         with patch("accounts.middleware._request_user", return_value=self.actor):
@@ -83,12 +84,16 @@ class LabPageTests(SimpleTestCase):
             self.assertEqual(self.refresh.call_count, 2)
 
     def test_local_count_only_for_leader_and_hidden_at_zero(self):
+        self.enterContext(patch("accounts.middleware._request_user", return_value=self.actor))
+        memberships = self.enterContext(patch("org.templatetags.navigation.list_my_labs"))
+        memberships.return_value = [{"lab_id": 3, "lab__name": "Lab", "role": "MEMBER"}]
         self.lab["is_member"] = True
         member = LabMembership(role="MEMBER")
         with patch("org.views.require_lab_member", return_value=member):
             self.assertNotContains(self.client.get("/labs/3/"), "pending-badge")
             self.pending.assert_not_called()
             member.role = "LEADER"
+            memberships.return_value[0]["role"] = "LEADER"
             self.assertNotContains(self.client.get("/labs/3/"), "pending-badge")
             self.pending.assert_called_once_with(lab_id=3)
             self.pending.return_value = 12

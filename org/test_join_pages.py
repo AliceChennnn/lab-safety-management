@@ -87,6 +87,10 @@ class JoinPageTests(SimpleTestCase):
         self.assertNotContains(response, QUEUE)
 
     def test_leader_scope_and_terminal_states(self):
+        self.enterContext(patch("accounts.middleware._request_user", return_value=self.auth.return_value))
+        self.enterContext(patch("org.templatetags.navigation.list_my_labs", return_value=[
+            {"lab_id": 3, "lab__name": "Lab", "role": "LEADER"},
+        ]))
         self.rows.list_join_reviews.return_value = [self.item]
         self.assertContains(self.client.get(QUEUE), DETAIL)
         self.rows.list_join_reviews.assert_called_once_with(lab_id=3)
