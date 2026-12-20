@@ -9,6 +9,7 @@ managed = lab + "usages/"
 object_id = "<int:usage_id>/"
 
 urlpatterns = [
+    path("me/usages/current/", views.current, name="current"),
     path(lab + "my-reservations/<int:reservation_id>/start/", views.start, name="start"),
     path(mine, views.mine, name="mine"),
     path(mine + object_id, views.my_detail, name="my_detail"),

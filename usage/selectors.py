@@ -1,9 +1,10 @@
 from datetime import UTC, datetime
 
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Case, Exists, F, OuterRef, Prefetch, Q, Value, When
 from django.utils.timezone import is_aware
 
 from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable
+from org.selectors import list_my_labs
 from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
 
@@ -11,6 +12,41 @@ from .models import ActiveUsage, UsageAnomaly, UsageRecord
 
 
 MAX_USAGE_EXPIRY_BATCH = 100
+
+
+def _monitor_rows(rows, *, now):
+    """Order before pagination, including overdue uses the scheduler has not processed."""
+    consistent = Q(
+        activeusage__equipment_id=F("reservation__equipment_id"),
+        reservation__status=Reservation.Status.IN_USE,
+        reservation__effective_end_at=F("reservation__end_at"),
+    )
+    anomalies = UsageAnomaly.objects.only("usage_id", "anomaly_type").order_by("occurred_at", "pk")
+    return rows.filter(ended_at__isnull=True).annotate(
+        is_overdue=Q(reservation__end_at__lte=now),
+        occupation_consistent=Case(When(consistent, then=Value(True)), default=Value(False)),
+        has_anomaly=Exists(anomalies.filter(usage_id=OuterRef("pk"))),
+    ).annotate(
+        needs_attention=(Q(is_overdue=True) | Q(occupation_consistent=False)
+                         | Q(authorization_ended_at__isnull=False) | Q(has_anomaly=True)),
+    ).select_related(
+        "reservation__membership__user", "reservation__membership__lab", "reservation__equipment",
+    ).prefetch_related(Prefetch("usageanomaly_set", queryset=anomalies, to_attr="anomalies")).order_by(
+        "-needs_attention", "-is_overdue", "reservation__end_at", "pk",
+    )
+
+
+def my_current_usage_rows(*, user_id, now):
+    """Only current occupations bound to the user's exact effective membership."""
+    memberships = list_my_labs(user_id=user_id).order_by().values("pk")
+    rows = _actual_usage_rows(None).filter(reservation__membership_id__in=memberships)
+    return _monitor_rows(rows, now=now)
+
+
+def lab_usage_monitor_rows(*, lab_id, now):
+    """Local leaders also need to see unfinished records whose marker is inconsistent."""
+    rows = UsageRecord.objects.filter(reservation__in=_reservations_in_lab(lab_id))
+    return _monitor_rows(rows, now=now)
 
 
 def current_usage_rows(member, *, manage=False, include_confirmed_result=False):

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+from django.db.models import Q
 from django.utils.timezone import is_aware
 
 from common.context import OperationContext
@@ -144,34 +145,67 @@ def require_usage_start_window(*, reservation: Reservation, now: datetime) -> No
         raise ServiceUnavailable()
 
 
+class UsageStartBlocked(StateConflict):
+    """An expected start refusal with a safe, actionable suggestion for the owner."""
+
+    def __init__(self, safe_message: str, suggestion: str):
+        super().__init__(safe_message)
+        self.suggestion = suggestion
+
+
+class OccupiedForStart(UsageStartBlocked):
+    """The device has a verified, unfinished actual use."""
+
+
+def require_normal_usage_start(*, reservation: Reservation, now: datetime) -> None:
+    """Read start conditions for an already authorized reservation, without changing state."""
+    require_usage_start_window(reservation=reservation, now=now)
+    device_id = reservation.equipment_id
+    try:
+        require_booking_open(device_id)
+    except StateConflict as error:
+        raise UsageStartBlocked(error.safe_message, "请联系负责人核实设备状态和开放安排。") from error
+    if get_open_fault(device_id) is not None:
+        raise UsageStartBlocked("设备存在尚未关闭的故障。", "请停止相关操作并联系负责人。")
+    try:
+        require_qualification_for_interval(
+            membership_id=reservation.membership_id, equipment_id=device_id,
+            start_at=reservation.start_at, end_at=reservation.end_at, now=now,
+        )
+    except StateConflict as error:
+        raise UsageStartBlocked(error.safe_message, "请查看本人资格或联系负责人。") from error
+    if has_approved_leave_conflict(
+        membership_id=reservation.membership_id,
+        start_at=reservation.start_at, end_at=reservation.end_at, now=now,
+    ):
+        raise UsageStartBlocked("预约的剩余时段与已批准请假冲突。", "请查看本人的请假安排。")
+    active = get_active_usage(device_id)
+    if active is not None:
+        if active.reservation.status != Reservation.Status.IN_USE:
+            raise ServiceUnavailable()
+        raise OccupiedForStart(
+            "设备仍有未结束的实际使用。", "请联系负责人核实实际停止情况，切勿直接接手设备。",
+        )
+    # A missing occupation marker must never make an unfinished use appear available.
+    if (
+        UsageRecord.objects.filter(
+            Q(reservation=reservation) | Q(reservation__equipment_id=device_id, ended_at__isnull=True),
+        ).exists()
+        or Reservation.objects.filter(equipment_id=device_id, status=Reservation.Status.IN_USE).exists()
+    ):
+        raise ServiceUnavailable()
+
+
 def start_usage_state(*, reservation_id: int, ctx: OperationContext) -> UsageRecord:
     """Record normal start. Caller owns authenticated transaction and expiry prepass."""
     with business_savepoint():
         reservation = get_own_usage_reservation(reservation_id=reservation_id, ctx=ctx)
-        require_usage_start_window(reservation=reservation, now=ctx.now)
-
-        device_id = reservation.equipment_id
-        require_booking_open(device_id)
-        if get_open_fault(device_id) is not None:
-            raise StateConflict("设备存在尚未关闭的故障。")
-        require_qualification_for_interval(
-            membership_id=reservation.membership_id, equipment_id=device_id,
-            start_at=reservation.start_at, end_at=reservation.end_at, now=ctx.now,
-        )
-        if has_approved_leave_conflict(
-            membership_id=reservation.membership_id,
-            start_at=reservation.start_at, end_at=reservation.end_at, now=ctx.now,
-        ):
-            raise StateConflict("预约的剩余时段与已批准请假冲突。")
-        if get_active_usage(device_id) is not None:
-            raise StateConflict("设备仍有未结束的实际使用。")
-        if UsageRecord.objects.filter(reservation=reservation).exists():
-            raise ServiceUnavailable()
+        require_normal_usage_start(reservation=reservation, now=ctx.now)
 
         usage = UsageRecord.objects.create(
             reservation=reservation, started_at=ctx.now, start_condition=NORMAL_CONDITION,
         )
-        ActiveUsage.objects.create(equipment_id=device_id, usage=usage)
+        ActiveUsage.objects.create(equipment_id=reservation.equipment_id, usage=usage)
         reservation.status = Reservation.Status.IN_USE
         reservation.updated_at = ctx.now
         reservation.save(update_fields=("status", "updated_at"))

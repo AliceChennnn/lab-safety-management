@@ -107,12 +107,14 @@ class LabPageMySQLTests(BusinessMySQLTestCase):
         self.assertContains(self.client.get(leader_url), queue)
         LabMembership.objects.filter(pk=other.pk).update(role="MEMBER")
         self.assertNotContains(self.client.get(leader_url), queue)
+        self.assertContains(self.client.get(leader_url), "我的当前使用")
         self.assertEqual(self.client.get(queue).status_code, 403)
         for row, reason in ((self.member, "LEFT"), (other, "REMOVED")):
             LabMembership.objects.filter(pk=row.pk).update(
                 status="ENDED", active_marker=None, ended_at=timezone.now(), end_reason=reason,
             )
             self.assertNotContains(self.client.get(f"/?lab_id={row.lab_id}"), "实验室事务")
+            self.assertContains(self.client.get(f"/?lab_id={row.lab_id}"), "我的当前使用")
             self.assertEqual(self.client.get(f"/labs/{row.lab_id}/").status_code, 404)
         self.assertNotContains(self.client.get("/"), "lab-switch")
 
@@ -123,6 +125,7 @@ class LabPageMySQLTests(BusinessMySQLTestCase):
         Lab.objects.filter(pk=self.lab.pk).update(status="ARCHIVED", archived_at=timezone.now())
         response = self.client.get(url)
         self.assertNotContains(response, "实验室事务")
+        self.assertContains(response, "我的当前使用")
         self.assertNotContains(response, "&lt;Local&gt;")
 
     def test_public_projection_and_cross_lab_denial(self):

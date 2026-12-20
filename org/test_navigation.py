@@ -8,6 +8,7 @@ from django.urls import resolve, reverse
 
 from accounts.models import User
 from org.templatetags.navigation import workspace_navigation
+from usage.page_forms import FinishForm, StartForm
 
 
 class NavigationTests(SimpleTestCase):
@@ -62,6 +63,8 @@ class NavigationTests(SimpleTestCase):
         self.labs.assert_not_called()
         self.assertIn("平台治理", html)
         self.assertIn("平台公告管理", html)
+        for label in ("我的当前使用", "本实验室使用记录", "使用历史", "实际占用"):
+            self.assertNotIn(label, html)
         for text in ("lab-switch", "个人历史", "实验室管理", "我的资格", "请假审批"):
             self.assertNotIn(text, html)
 
@@ -82,6 +85,65 @@ class NavigationTests(SimpleTestCase):
         self.assertIn('aria-current="page">加入审批', html)
         self.assertIn('/me/history/reservations/?lab_id=1', html)
         self.assertIn('data-group="manage" open', html)
+
+    def test_current_is_global_with_optional_navigation_context(self):
+        url = reverse("usage:current")
+        for query, local, leader in (("", False, False), ("?lab_id=1", True, True),
+                                     ("?lab_id=2", True, False), ("?lab_id=99", False, False)):
+            html = self.sidebar(url + query)
+            self.assertEqual(html.count('data-group="equipment" open'), 1)
+            self.assertEqual(html.count("我的当前使用"), 1)
+            target = url + query if local else url
+            self.assertIn(f'href="{target}" aria-current="page">我的当前使用', html)
+            self.assertEqual("本实验室使用记录" in html, local)
+            self.assertEqual("实际占用" in html, leader)
+            self.assertIn("使用历史", html)
+        self.labs.return_value = []
+        self.assertIn("我的当前使用", self.sidebar("/"))
+        self.assertNotIn("本实验室使用记录", self.sidebar(url + "?lab_id=1"))
+
+    def test_current_page_links_back_to_each_records_own_lab(self):
+        items = [{
+            "id": n, "occupation_consistent": True,
+            "reservation": {"membership": {"lab_id": n, "lab": {"name": f"Lab{n}"}},
+                            "equipment": {"status": "AVAILABLE"}, "equipment_id": n},
+        } for n in (1, 2)]
+        html = render_to_string("usage/current.html", {"page_obj": items},
+                                self.request(reverse("usage:current") + "?lab_id=1"))
+        for n in (1, 2):
+            self.assertIn(reverse("usage:my_detail", args=[n, n]), html)
+            self.assertIn(reverse("fault:report", args=[n]) + f"?equipment_id={n}", html)
+        self.assertIn(reverse("usage:my_history"), html)
+
+    def test_usage_forms_and_notification_targets(self):
+        lab = {"id": 1}
+        start = reverse("usage:start", args=[1, 4])
+        html = render_to_string("usage/start.html", {
+            "lab": lab, "reservation": {"id": 4}, "form": StartForm(),
+        }, self.request(start))
+        self.assertIn('aria-current="page">我的预约', html)
+        self.assertEqual(html.count('type="radio"'), 2)
+        self.assertNotIn(" checked", html)
+        self.assertIn(reverse("reservation:my_detail", args=[1, 4]), html)
+        for manage, detail, back, label in (
+            (False, "usage:my_detail", "usage:mine", "本实验室使用记录"),
+            (True, "usage:manage_detail", "usage:manage_list", "实际占用"),
+        ):
+            target = reverse(detail, args=[1, 8])
+            notice = render_to_string("notice/notification_detail.html", {
+                "item": {"id": 7}, "target_url": target,
+            }, self.request(reverse("notice:notification_detail", args=[7])))
+            self.assertIn('aria-current="page">通知中心', notice)
+            self.assertIn(f'href="{target}"', notice)
+            html = render_to_string("usage/detail.html", {
+                "lab": lab, "item": {"id": 8, "reservation": {"equipment_id": 1}},
+                "manage": manage, "form": FinishForm(delegated=manage),
+            }, self.request(target))
+            self.assertIn('aria-current="page">' + label, html)
+            self.assertIn(f'href="{reverse(back, args=[1])}">返回使用记录', html)
+            for field in ("confirmed_stopped", "condition", "csrfmiddlewaretoken"):
+                self.assertIn(f'name="{field}"', html)
+            self.assertIn('<option value="" selected>请选择现场检查结果</option>', html)
 
     def test_edit_link_only_for_manual_announcement_with_management_scope(self):
         for source, allowed in (("SYSTEM", True), ("MANUAL", False), ("MANUAL", True)):

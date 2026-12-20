@@ -29,15 +29,18 @@ def workspace_navigation(context):
     lab_id = current["lab_id"] if current else None
     groups = []
 
-    def group(key, label, entries, *, local=False):
+    def group(key, label, entries, *, local=False, global_entries=()):
         links = []
-        for name, text, *aliases in entries:
-            url = reverse(name, args=[lab_id] if local else [])
-            if current and not local:
+        scoped_entries = [(entry, False) for entry in global_entries]
+        if not local or current:
+            scoped_entries.extend((entry, local) for entry in entries)
+        for (name, text, *aliases), lab_scoped in scoped_entries:
+            url = reverse(name, args=[lab_id] if lab_scoped else [])
+            if current and not lab_scoped:
                 url += f"?lab_id={lab_id}"
             active = route in (name, *aliases)
             # Only announcements reuse the same view names for both scopes.
-            if name.startswith("announcements:") and local != (path_lab is not None):
+            if name.startswith("announcements:") and lab_scoped != (path_lab is not None):
                 active = False
             links.append({
                 "label": text, "url": url, "active": active,
@@ -63,17 +66,17 @@ def workspace_navigation(context):
              "org:creation_request_create"),
             ("org:my_join_requests", "我的加入申请", "org:my_join_request_detail"),
         ])
+        group("equipment", "设备与预约", [
+            ("equipment:equipment_list", "设备列表", "equipment:equipment_detail",
+             "equipment:equipment_edit", "equipment:equipment_create", "fault:device_status"),
+            ("equipment:category_list", "设备类别与设备", "equipment:category_detail",
+             "equipment:category_create", "equipment:category_edit"),
+            ("qualification:mine", "我的资格", "qualification:my_detail", "qualification:request_create"),
+            ("reservation:mine", "我的预约", "reservation:my_detail", "reservation:availability",
+             "reservation:create", "usage:start"),
+            ("usage:mine", "本实验室使用记录", "usage:my_detail", "usage:finish"),
+        ], local=True, global_entries=[("usage:current", "我的当前使用")])
         if current:
-            group("equipment", "设备与预约", [
-                ("equipment:equipment_list", "设备列表", "equipment:equipment_detail",
-                 "equipment:equipment_edit", "equipment:equipment_create", "fault:device_status"),
-                ("equipment:category_list", "设备类别与设备", "equipment:category_detail",
-                 "equipment:category_create", "equipment:category_edit"),
-                ("qualification:mine", "我的资格", "qualification:my_detail", "qualification:request_create"),
-                ("reservation:mine", "我的预约", "reservation:my_detail", "reservation:availability",
-                 "reservation:create", "usage:start"),
-                ("usage:mine", "我的使用", "usage:my_detail", "usage:finish"),
-            ], local=True)
             group("local", "实验室事务", [
                 ("org:lab_home", "实验室首页"),
                 ("org:members", "成员关系"),

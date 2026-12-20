@@ -102,6 +102,16 @@ python manage.py runserver 127.0.0.1:8000
 
 需要检查模型与迁移是否同步时，使用 `python manage.py makemigrations --check --dry-run`。准备好独立测试库的权限后，可用 `python manage.py test common.test_transactions_mysql` 单跑真实 MySQL 事务测试，或用 `python manage.py test` 跑全套。Django 默认使用 `test_<MYSQL_DATABASE>`，运行前确认该库允许自动创建、迁移、清空和销毁。[公共测试基类](docs/development-guide.md#测试与当前可用范围)
 
+### 主动提醒调度（M4）
+
+用项目的 Python、工作目录和服务环境运行一次：
+
+```sh
+python manage.py send_business_reminders
+```
+
+B 部署时将这条命令设为**每分钟**运行一次。它独立于 Web 请求和 `process_due_events`，后者仍负责业务自然到期。可用 `--batch-size 25` 控制每页候选数（默认 100），每次按四个提醒节点输出本次新增站内通知数。正常重复运行返回零新增。命令失败须保留非零退出状态供调度器记录；恢复后再执行会核对已提交记录，只补仍处于提醒窗口的消息。验收时可停止访问网页，跨过提醒阈值后核对命令输出和收件箱，再次执行并检查原记录及已读状态。
+
 ## 分工
 
 A：ORG/NOTICE/LEAVE、common 与协调；B：AUTH/EQUIP/QUAL/AUDIT、安全编码；C：RES/USAGE/FAULT、集成测试。各自实现、测试、交叉评审。跨模块写入由触发业务负责人组织 workflows；不直接修改 main，不自动提交、推送或合并。

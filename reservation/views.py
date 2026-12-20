@@ -2,11 +2,13 @@ from django.core.paginator import Paginator
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
-from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
+from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable, StateConflict
 from common.page_responses import business_read_page, protected_page
 from equipment.forms import StrictForm
+from equipment.models import Equipment
 from equipment.selectors import get_equipment_in_lab, require_booking_open
 from org.permissions import require_lab_leader, require_lab_member
+from usage.services import UsageStartBlocked, require_normal_usage_start
 from workflows import reservation as workflow
 
 from .models import Reservation
@@ -14,7 +16,7 @@ from .page_forms import CancellationForm, IntervalForm, ReviewForm
 from .selectors import (
     _reservations_in_lab, current_reservation_detail, has_reservation_conflict, visible_reservations,
 )
-from .validation import validate_reservation_interval
+from .validation import START_GRACE_PERIOD, validate_reservation_interval
 
 
 def _mine(user_id, lab_id):
@@ -100,7 +102,43 @@ def my_history(request, *, user_id):
 @business_read_page("reservation/detail.html")
 def my_detail(request, *, user_id, lab_id, reservation_id):
     member = require_lab_member(user_id, lab_id)
-    return {"lab": member.lab, "item": current_reservation_detail(member, reservation_id)}
+    now = timezone.now()
+    item = current_reservation_detail(member, reservation_id, now=now)
+    return {"lab": member.lab, "item": item, **_start_guidance(item, now=now)}
+
+
+def _start_guidance(item, *, now):
+    """Present the next action using the same time as the visible status projection."""
+    status = item.visible_status
+    if status == Reservation.Status.PENDING:
+        return {"start_message": "预约待审核。请在预约开始前关注审批结果。"}
+    if status == Reservation.Status.EXPIRED:
+        guidance = {"start_message": "预约已过期，无法开始使用。", "can_find_slot": True}
+        if item.status == Reservation.Status.APPROVED or item.reviewed_at is not None:
+            guidance["start_deadline"] = item.start_at + START_GRACE_PERIOD
+        return guidance
+    if status in (Reservation.Status.CANCELLED, Reservation.Status.REJECTED):
+        return {"can_find_slot": True}
+    if status != Reservation.Status.APPROVED:
+        return {}
+
+    guidance = {"start_deadline": item.start_at + START_GRACE_PERIOD}
+    equipment_faulted = item.equipment.status in (Equipment.Status.SUSPECTED_FAULT, Equipment.Status.FAULTED)
+    if now < item.start_at:
+        return {**guidance, "equipment_faulted": equipment_faulted,
+                "start_message": "尚未到预约开始时间。请到时刷新本页。"}
+    try:
+        require_normal_usage_start(reservation=item, now=now)
+    except UsageStartBlocked as error:
+        return {**guidance, "start_message": error.safe_message, "start_suggestion": error.suggestion,
+                "equipment_faulted": equipment_faulted, "can_find_slot": True}
+    except ServiceUnavailable:
+        return {**guidance, "start_message": "暂时无法核实设备使用条件。",
+                "start_suggestion": "请联系负责人，切勿直接操作设备。", "can_find_slot": True}
+    except StateConflict as error:
+        return {**guidance, "start_message": error.safe_message,
+                "start_suggestion": "请刷新本页核实状态，必要时联系负责人。", "can_find_slot": True}
+    return {**guidance, "can_start": True}
 
 
 def _review_scope(*, user_id, lab_id, reservation_id):

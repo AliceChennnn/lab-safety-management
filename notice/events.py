@@ -115,6 +115,14 @@ EVENTS = MappingProxyType({
         RecipientKind.SUBJECT, "QUALIFICATION",
         "资格已到期", "你的一项设备使用资格已到期。",
     ),
+    "QUALIFICATION_EXPIRING_WEEK": Event(
+        RecipientKind.SUBJECT, "QUALIFICATION",
+        "设备资格到期提醒", "你的一项设备资格临近有效期，请查看截止时间并安排后续使用。",
+    ),
+    "QUALIFICATION_EXPIRING_DAY": Event(
+        RecipientKind.SUBJECT, "QUALIFICATION",
+        "设备资格即将到期", "请核对这项设备资格的截止时间，以及接下来的预约是否仍有资格覆盖。",
+    ),
     "QUALIFICATION_INVALIDATED": Event(
         RecipientKind.SUBJECT, "QUALIFICATION",
         "资格已失效", "你的一项设备使用资格已失效。",
@@ -142,6 +150,10 @@ EVENTS = MappingProxyType({
     "RESERVATION_EXPIRED": Event(
         RecipientKind.SUBJECT, "RESERVATION",
         "预约已过期", "你的一项预约已过期。",
+    ),
+    "RESERVATION_STARTING_SOON": Event(
+        RecipientKind.SUBJECT, "RESERVATION",
+        "预约即将开始", "请查看预约的开始时间和地点，到场后先检查设备状态。",
     ),
     "LEAVE_SUBMITTED": Event(
         RecipientKind.LAB_LEADER, "LEAVE_REQUEST",
@@ -196,6 +208,10 @@ EVENTS = MappingProxyType({
         RecipientKind.SUBJECT, "USAGE_RECORD",
         "设备使用异常",
         "你的继续使用授权已终止。请按安全流程停止使用，确认实际安全停止后，由有权人员完成结束登记。",
+    ),
+    "USAGE_ENDING_SOON": Event(
+        RecipientKind.SUBJECT, "USAGE_RECORD",
+        "即将到达预约结束时间", "请安排安全停止设备，实际停止后再登记结束使用。",
     ),
     "USAGE_ANOMALY_LEADER": Event(
         RecipientKind.LAB_LEADER, "USAGE_RECORD",

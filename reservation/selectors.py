@@ -21,8 +21,9 @@ def _reservations_in_lab(lab_id: int):
     )
 
 
-def visible_reservations(rows):
-    now = timezone.now()
+def visible_reservations(rows, *, now=None):
+    if now is None:
+        now = timezone.now()
     return rows.annotate(visible_status=Case(
         When(status=Reservation.Status.PENDING, start_at__lte=now, then=Value(Reservation.Status.EXPIRED)),
         When(status=Reservation.Status.APPROVED, start_at__lte=now - START_GRACE_PERIOD,
@@ -31,14 +32,14 @@ def visible_reservations(rows):
     ))
 
 
-def current_reservation_detail(membership, reservation_id, *, manage=False):
+def current_reservation_detail(membership, reservation_id, *, manage=False, now=None):
     """Read a detail in an already authorized current member or leader scope."""
     if not 0 < reservation_id < 2**63:
         raise ResourceNotFound()
     rows = _reservations_in_lab(membership.lab_id)
     if not manage:
         rows = rows.filter(membership_id=membership.pk)
-    item = visible_reservations(rows).select_related(
+    item = visible_reservations(rows, now=now).select_related(
         "equipment", "membership__user", "usagerecord",
     ).filter(pk=reservation_id).first()
     if item is None:
@@ -112,21 +113,12 @@ def list_due_reservation_ids(
     ).filter(due, pk__gt=after_id).order_by("pk").values_list("pk", flat=True)[:limit])
 
 
-def has_reservation_conflict(
-    *, equipment_id: int, start_at: datetime, end_at: datetime, now: datetime | None = None,
-) -> bool:
-    """Read effective reservation slots for an already authorized equipment.
-
-    A write workflow supplies its lock-time now and synchronizes due expiry before
-    allocating slots. Actual equipment use is tracked separately.
-    """
-    _validate_id(equipment_id)
-    start_at, end_at, now = _normalize_interval(
-        start_at, end_at, now if now is not None else timezone.now(),
-    )
+def _conflicting_slots(*, start_at, end_at, now):
+    """Shared slot predicate; callers restrict equipment to their authorized scope."""
+    start_at, end_at, now = _normalize_interval(start_at, end_at, now)
     remaining_start = max(start_at, now)
     if remaining_start >= end_at:
-        return False
+        return ReservationSlot.objects.none()
 
     # A completed use may retain the partially elapsed slot that it consumed.
     occupied = Q(reservation__status__in=(Reservation.Status.IN_USE, Reservation.Status.COMPLETED))
@@ -141,12 +133,25 @@ def has_reservation_conflict(
         .filter(
             occupied | still_startable,
             Q(reservation__effective_end_at__gt=F("slot_start")),
-            equipment_id=equipment_id,
             reservation__equipment_id=F("equipment_id"),
             slot_start__lt=end_at,
             slot_end__gt=remaining_start,
             reservation__start_at__lte=F("slot_start"),
             reservation__effective_end_at__gt=remaining_start,
         )
-        .exists()
     )
+
+
+def has_reservation_conflict(
+    *, equipment_id: int, start_at: datetime, end_at: datetime, now: datetime | None = None,
+) -> bool:
+    """Read effective reservation slots for an already authorized equipment.
+
+    A write workflow supplies its lock-time now and synchronizes due expiry before
+    allocating slots. Actual equipment use is tracked separately.
+    """
+    _validate_id(equipment_id)
+    slots = _conflicting_slots(
+        start_at=start_at, end_at=end_at, now=now if now is not None else timezone.now(),
+    )
+    return slots.filter(equipment_id=equipment_id).exists()

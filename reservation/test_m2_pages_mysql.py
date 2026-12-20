@@ -10,6 +10,8 @@ from django.utils import timezone
 from accounts.models import User
 from common.exceptions import ResourceConflict
 from equipment.models import Equipment, EquipmentCategory
+from fault.models import FaultReport
+from leave.models import LeaveRequest
 from org.models import Lab, LabMembership
 from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageRecord
@@ -71,6 +73,157 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
         history = self.owner_client.get(reverse("reservation:my_history"))
         self.assertContains(history, "&lt;Equipment&gt;")
         self.assertNotContains(history, url)
+
+    def test_start_action_uses_visible_status_and_half_open_window(self):
+        EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)
+        detail = reverse("reservation:my_detail", args=(self.lab.pk, self.reservation.pk))
+        start = reverse("usage:start", args=(self.lab.pk, self.reservation.pk))
+        report = reverse("fault:report", args=(self.lab.pk,))
+        deadline = self.begin + timedelta(minutes=15)
+        cases = (
+            (self.begin - timedelta(microseconds=1), "已批准", False),
+            (self.begin, "已批准", True),
+            (deadline - timedelta(microseconds=1), "已批准", True),
+            (deadline, "已过期", False),
+        )
+        for now, status, can_start in cases:
+            with self.subTest(now=now), patch("reservation.views.timezone", wraps=timezone) as clock:
+                clock.now.return_value = now
+                response = self.owner_client.get(detail)
+                self.assertContains(response, status)
+                self.assertContains(response, report)
+                if can_start:
+                    self.assertContains(response, start)
+                else:
+                    self.assertNotContains(response, start)
+                self.assertContains(response, timezone.localtime(deadline).strftime("%Y-%m-%d %H:%M"))
+                self.reservation.refresh_from_db()
+                self.assertEqual(self.reservation.status, Reservation.Status.APPROVED)
+                self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+
+    def test_approved_reservation_reports_own_qualification_leave_and_device_blockers(self):
+        detail = reverse("reservation:my_detail", args=(self.lab.pk, self.reservation.pk))
+        start = reverse("usage:start", args=(self.lab.pk, self.reservation.pk))
+        report = reverse("fault:report", args=(self.lab.pk,))
+        rebook = reverse("reservation:availability", args=(self.lab.pk, self.equipment.pk))
+        with patch("reservation.views.timezone", wraps=timezone) as clock:
+            clock.now.return_value = self.begin
+            response = self.owner_client.get(detail)
+            self.assertContains(response, "当前资格未覆盖完整预约时段")
+            self.assertContains(response, "请查看本人资格")
+            self.assertNotContains(response, start)
+            self.assertContains(response, report)
+            self.assertContains(response, rebook)
+
+            EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)
+            leave = LeaveRequest.objects.create(
+                membership=self.member, start_at=self.begin, end_at=self.end, effective_end_at=self.end,
+                status=LeaveRequest.Status.APPROVED, approval_method=LeaveRequest.ApprovalMethod.MANUAL,
+                lab_name_snapshot=self.lab.name, reason="private-leave-body",
+            )
+            response = self.owner_client.get(detail)
+            self.assertContains(response, "预约的剩余时段与已批准请假冲突")
+            self.assertContains(response, "请查看本人的请假安排")
+            self.assertNotContains(response, "private-leave-body")
+            self.assertNotContains(response, start)
+            self.assertContains(response, report)
+
+            LeaveRequest.objects.filter(pk=leave.pk).update(status=LeaveRequest.Status.CANCELLED)
+            Equipment.objects.filter(pk=self.equipment.pk).update(
+                status=Equipment.Status.SUSPECTED_FAULT, booking_open=False,
+            )
+            response = self.owner_client.get(detail)
+            self.assertContains(response, "设备状态为疑似故障或故障")
+            self.assertContains(response, "当前设备未开放预约")
+            self.assertNotContains(response, start)
+            self.assertContains(response, report)
+
+    def test_overdue_occupation_blocks_next_start_without_disclosing_owner(self):
+        EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)
+        prior_user = User.objects.create_user(username="prior-private-operator")
+        prior_member = LabMembership.objects.create(lab=self.lab, user=prior_user)
+        earlier = Reservation.objects.create(
+            membership=prior_member, equipment=self.equipment, start_at=self.begin - timedelta(hours=1),
+            end_at=self.begin, effective_end_at=self.begin, status=Reservation.Status.IN_USE,
+            approval_method=Reservation.ApprovalMethod.AUTO, lab_name_snapshot=self.lab.name,
+            equipment_name_snapshot=self.equipment.name,
+        )
+        prior_usage = UsageRecord.objects.create(
+            reservation=earlier, started_at=earlier.start_at, start_condition="NORMAL",
+        )
+        ActiveUsage.objects.create(equipment=self.equipment, usage=prior_usage)
+        detail = reverse("reservation:my_detail", args=(self.lab.pk, self.reservation.pk))
+        with patch("reservation.views.timezone", wraps=timezone) as clock:
+            clock.now.return_value = self.begin + timedelta(minutes=1)
+            response = self.owner_client.get(detail)
+        self.assertContains(response, "设备仍有未结束的实际使用")
+        self.assertContains(response, "请联系负责人核实实际停止情况")
+        self.assertNotContains(response, "prior-private-operator")
+        self.assertNotContains(response, reverse("usage:manage_detail", args=(self.lab.pk, prior_usage.pk)))
+        self.assertNotContains(response, reverse("usage:start", args=(self.lab.pk, self.reservation.pk)))
+        self.assertContains(response, reverse("fault:report", args=(self.lab.pk,)))
+        self.assertTrue(ActiveUsage.objects.filter(usage=prior_usage).exists())
+        prior_usage.refresh_from_db()
+        self.assertIsNone(prior_usage.ended_at)
+
+    def test_unfinished_usage_without_marker_blocks_get_and_post_but_allows_fault_report(self):
+        EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)
+        now = timezone.now()
+        start_at = now.replace(minute=now.minute // 30 * 30, second=0, microsecond=0)
+        if now >= start_at + timedelta(minutes=15):
+            start_at += timedelta(minutes=30)
+        now = max(now, start_at)
+        end_at = start_at + timedelta(hours=1)
+        Reservation.objects.filter(pk=self.reservation.pk).update(
+            start_at=start_at, end_at=end_at, effective_end_at=end_at,
+        )
+        prior_user = User.objects.create_user(username="prior-without-marker")
+        prior_member = LabMembership.objects.create(lab=self.lab, user=prior_user)
+        earlier = Reservation.objects.create(
+            membership=prior_member, equipment=self.equipment, start_at=start_at - timedelta(hours=1),
+            end_at=start_at, effective_end_at=start_at, status=Reservation.Status.IN_USE,
+            approval_method=Reservation.ApprovalMethod.AUTO, lab_name_snapshot=self.lab.name,
+            equipment_name_snapshot=self.equipment.name,
+        )
+        prior_usage = UsageRecord.objects.create(
+            reservation=earlier, started_at=earlier.start_at, start_condition="NORMAL",
+        )
+        detail = reverse("reservation:my_detail", args=(self.lab.pk, self.reservation.pk))
+        start = reverse("usage:start", args=(self.lab.pk, self.reservation.pk))
+        report = reverse("fault:report", args=(self.lab.pk,))
+        with patch("django.utils.timezone.now", return_value=now):
+            response = self.owner_client.get(detail)
+            self.assertContains(response, "暂时无法核实设备使用条件")
+            self.assertNotContains(response, start)
+            self.assertNotContains(response, "prior-without-marker")
+            self.assertContains(response, report)
+            response = self._post(self.owner_client, start, fault_found="normal")
+            self.assertEqual(response.status_code, 503)
+            self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+            self.assertFalse(ActiveUsage.objects.exists())
+            self.reservation.refresh_from_db()
+            self.assertEqual(self.reservation.status, Reservation.Status.APPROVED)
+
+            EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=True)
+            response = self._post(self.owner_client, report, equipment_id=self.equipment.pk,
+                                  occurrence_stage="BEFORE", description="Observed hazard")
+            self.assertEqual(response.status_code, 302)
+            self.assertTrue(FaultReport.objects.filter(reporter=self.member, equipment=self.equipment).exists())
+            self.equipment.refresh_from_db()
+            self.assertEqual(self.equipment.status, Equipment.Status.SUSPECTED_FAULT)
+            self.assertFalse(self.equipment.booking_open)
+        prior_usage.refresh_from_db()
+        self.assertIsNone(prior_usage.ended_at)
+
+    def test_archived_equipment_has_no_unavailable_fault_or_booking_action(self):
+        Equipment.objects.filter(pk=self.equipment.pk).update(status=Equipment.Status.ARCHIVED, booking_open=False)
+        Reservation.objects.filter(pk=self.reservation.pk).update(status=Reservation.Status.CANCELLED)
+        response = self.owner_client.get(reverse("reservation:my_detail", args=(self.lab.pk, self.reservation.pk)))
+        self.assertContains(response, "设备已归档，无法提交新的故障报告")
+        self.assertNotContains(response, reverse("fault:report", args=(self.lab.pk,)))
+        self.assertNotContains(response, reverse("reservation:availability", args=(self.lab.pk, self.equipment.pk)))
+        self.assertNotContains(response, reverse("usage:start", args=(self.lab.pk, self.reservation.pk)))
+        self.assertContains(response, reverse("equipment:equipment_list", args=(self.lab.pk,)))
 
     def test_availability_is_read_only_and_post_conflict_returns_409(self):
         equipment_args = (self.lab.pk, self.equipment.pk)
@@ -138,11 +291,17 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
         ActiveUsage.objects.create(equipment=self.equipment, usage=usage)
         mine = reverse("usage:my_detail", args=(self.lab.pk, usage.pk))
         manage = reverse("usage:manage_detail", args=(self.lab.pk, usage.pk))
-        self.assertContains(self.owner_client.get(mine), "我已确认设备实际安全停止")
+        owner_detail = self.owner_client.get(mine)
+        self.assertContains(owner_detail, "我已确认设备实际安全停止")
+        self.assertContains(owner_detail, '<option value="" selected>请选择现场检查结果</option>', html=True)
+        self.assertContains(owner_detail, reverse("fault:report", args=(self.lab.pk,)))
         self.assertContains(self.leader_client.get(manage), "代结束理由")
         self.assertEqual(self.outside_client.get(mine).status_code, 404)
         self.assertEqual(self.owner_client.get(manage).status_code, 403)
         finish = reverse("usage:finish", args=(self.lab.pk, usage.pk))
+        response = self._post(self.owner_client, finish, confirmed_stopped="on")
+        self.assertContains(response, "请先检查并选择结束时的设备状态", status_code=400)
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
         with patch("usage.views.workflow.finish_usage") as finish_workflow:
             response = self._post(self.owner_client, finish, condition="NORMAL")
         self.assertContains(response, "我已确认设备实际安全停止", status_code=400)

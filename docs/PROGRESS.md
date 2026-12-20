@@ -1,5 +1,11 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 PR #76 A-2 接入 #75（待评审）
+
+- #75 已合入 main（`b91c4ed`）。在 `cb344fe` 上执行 `git merge --no-commit origin/main`，仅 PLAN、PROGRESS 同段冲突。保留 A 的导航证据和 C 的使用、推荐、首报风险及主动提醒记录，更新过期状态。
+- §1.2、§07、§08。设备与预约组始终为业务账号提供 `usage:current`。URL 中的实验室选择只影响导航，跨实验室查询继续由 C 的视图负责。个人详情返回当地记录，管理详情返回当地监控。提醒复用通知中心和原目标授权。
+- Windows 离线 `python manage.py check` 通过。下方 262 项回归命令追加 `usage.tests notice.tests`，含新增导航用例共 294/294 通过（2.767 秒）。验证两实验室记录跳转、无当前实验室、成员和管理员隔离、通知详情、开始及结束确认表单。新增带 lab_id 的跨实验室实库断言及失权后全局入口断言待独立 MySQL 复验。原 69 项及 C 的实测仅对应各自原版本。
+
 ## 2026-12-20 M4 A-2 导航及公告历史（TESTED，待 PR 评审）
 
 - PR #74 合并后已快进至主线 `c3526ca`，与原基点 `05b1ff3` 文件内容一致。A 提供的人工 MySQL 专项验收结果为 69/69 通过（149.215 秒，OK），覆盖新增的角色降级、退出、移除及归档测试。执行命令如下。
@@ -17,6 +23,40 @@ python manage.py test org.test_permissions org.test_governance notice.test_annou
 ```
 
 - Chrome 示例页 9 项交互检查通过，含多组展开、独立收起、当前项、窄屏宽度、折叠偏好写入和 Escape 恢复焦点。多标签隔离以同一用户交替请求不同 URL 模拟。实际登录多标签与跨浏览器走查待执行。
+
+## 2026-12-20 M4 §06 主动提醒（C，定向 TESTED，已随 #75 合入）
+
+首批使用流程及推荐查询已单独提交为 `e5c44ef`。本批在其上实现三个业务提醒、四个时间节点，沿用站内收件箱及原业务详情权限。B 可按 [README 调度说明](../README.md#主动提醒调度m4) 每分钟运行 `python manage.py send_business_reminders`，四类稳定键与窗口见 [公共接口](interfaces.md#7-reservation--usage--faultc)。
+
+- 两条独立 MySQL 连接同时派发同一预约提醒，仅一条返回新增、仅产生一条通知。命令按单条分页连续运行两次，原通知 ID、创建时间及已读状态保持一致。
+- 实际页面完成资格撤销、预约取消和提前结束后，正式业务结果与原通知保留，再次运行命令没有生成事前提醒。另测扫描后等锁期间取消预约、等待收件人锁时越过开始时刻，两种情况均未误发。写入收件箱后注入失败，事务回滚，再次运行只生成一条。
+- 资格 7 天、1 天窗口互斥。设备停约、缺少起始时段、资格不足、请假冲突、实际占用标记不匹配、使用授权已终止等情形由发送前校验过滤。使用仍须实际停止才可释放占用。通知链接在退出重入后隐藏，旧具体对象地址仍受权限控制。
+- macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB。下列定向套件包含 16 项新的实库调度与通知专项，以及相关模块和离线契约回归。**132/132 通过，10.957 秒，0 失败、0 错误、0 跳过**。`manage.py check --database default` 和 `makemigrations --check --dry-run` 通过。Bandit 检查本批变更的七个生产 Python 文件，0 发现。测试库与临时实例已清理，云端调度留 B 部署后验收。
+
+```sh
+python manage.py test --noinput workflows.test_proactive_reminders_mysql notice.test_reminder_contract_mysql \
+    notice.tests notice.test_notifications_mysql notice.test_c_notifications_mysql notice.test_c_notification_links_mysql \
+    notice.test_qualification_notifications_mysql notice.test_qualification_notification_links_mysql \
+    qualification.test_policy_contract_mysql qualification.test_mysql common.test_due_events_mysql
+```
+
+## 2026-12-20 M4 C 线首批（已随 #75 合入，基于 #73 `94812df`）
+
+- **§10 故障首报。** C 建议 M4 沿用现有事务。`workflows/fault.py:report_fault_in_transaction` 在同一保存点登记首报及开放标记、将设备设为疑似故障并停约、有实际使用时登记异常和终止继续使用授权、写成功审计与适用的必要站内通知。实际占用保留。同一故障的重复报告沿用原记录。`notice.services.create_notifications` 直接写本库收件箱，消息写入、本人阅读是两个不同事实。独立 MySQL 实测最后一条必要通知失败会一并撤销这次首报的所有写入。已知剩余风险是其他成员仍可能看到原开放状态；现场应停止操作并联系负责人，提交结果未知时先查状态。若以后单独为首报引入可靠待投递事件，需覆盖待投递落库失败、幂等消费、重试及结果展示，粗估 3–5 人日含联验，待组内决策。
+- **§07 使用。** 预约详情和写入口共用正常开始条件，开始和结束均须显式确认设备状态。结束仍须确认实际停止。普通成员从「我的使用记录」或「本人使用历史」进入「我的当前使用」；工作台可直接接 `usage:current`。负责人在原「当地实际占用」入口先看到异常或超时记录。已复用 RSI 一期的开始检查与安全提示，正式 M4 工作在独立目录进行。
+- **§05 推荐。** 与 B 的交接签名及选择时段口径见 [interfaces §7](interfaces.md#7-reservation--usage--faultc)。B 的正常预约表单支持预填后，C 再接冲突页面；当前使用首页入口随 A 的工作台联调。§06 提醒、§09 联动结果展示以及冻结版 M4.C01 验收均待后续。
+
+本轮使用 macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 临时实例。测试命令中的前缀均为 `python manage.py test --noinput`。
+
+| 范围 | 测试标签 | 实测 |
+| --- | --- | --- |
+| 首报必要写入、原子回滚及重复报告 | `workflows.test_fault_mysql.FirstFaultWorkflowMySQLTests` | 7/7 通过，0.280 秒，0 跳过 |
+| 主动确认、开始受阻、本人和负责人视图，正式使用及到期工作流、注册至结束的业务链 | `usage reservation.test_m2_pages_mysql workflows.test_usage_c13_mysql workflows.test_usage_overdue_mysql workflows.test_qualification_expiry_mysql tests.test_m2_integration_mysql` | 76/76 通过，7.929 秒，0 跳过 |
+| 首批整合复验（含上述用例及 9 项推荐测试） | `reservation usage workflows.test_usage_c13_mysql workflows.test_usage_overdue_mysql workflows.test_qualification_expiry_mysql workflows.test_fault_mysql.FirstFaultWorkflowMySQLTests tests.test_m2_integration_mysql` | **126/126 通过，11.845 秒，0 失败、0 错误、0 跳过** |
+
+复核中发现，在推荐读取期间，来源设备可能从要求资格的类别改到免资格类别。现已在最终候选查询中核对来源设备所属类别及设备、类别两个策略版本。测试在冲突检查与资格检查之间改变类别，核实旧类别的设备不会进入结果。
+
+`manage.py check --database default` 和 `manage.py makemigrations --check --dry-run` 通过。Bandit 1.9.4 扫描本批变更的 8 个生产 Python 文件，0 发现、0 文件跳过。完整发布回归、人工浏览器走查和云端验收留在冻结批次。
 
 ## 2026-12-20 M4 A-1 认证模板增量（TESTED，已收到人工复测结果）
 
