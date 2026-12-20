@@ -2,15 +2,16 @@
 set -euo pipefail
 
 # 发布后只读核验：服务、端口、定时器、日志摘要、HTTPS 基础响应与资源。
-# 用法：verify-deployment.sh <https-site-host> [lab4-probe-url]
+# 用法：verify-deployment.sh <https-site-host> [existing-app-probe-url]
+# 可选探针对应目标服务器上实际只读确认存在的既有应用/旧 Demo；未确认时不要传。
 # 建议以具有 systemctl/journalctl 只读权限的维护账号执行。
 
 if [[ $# -lt 1 ]]; then
-  echo "用法：$0 <https-site-host> [lab4-probe-url]" >&2
+  echo "用法：$0 <https-site-host> [existing-app-probe-url]" >&2
   exit 2
 fi
 site_host="$1"
-lab4_probe_url="${2:-}"
+existing_app_probe_url="${2:-}"
 
 fail() {
   echo "核验失败：$*" >&2
@@ -85,11 +86,11 @@ free -h
 df -h / /var /opt 2>/dev/null || df -h
 systemctl show lab-safety-web.service -p ActiveState -p SubState -p MemoryCurrent -p MainPID 2>&1 || true
 
-if [[ -n "$lab4_probe_url" ]]; then
-  section "Lab4 只读探针（不改变业务状态）"
+if [[ -n "$existing_app_probe_url" ]]; then
+  section "既有应用只读探针（若存在，可能为旧 Demo；不改变业务状态）"
   if ! probe_result="$(curl -sS --max-time 15 -o /dev/null \
-    -w 'lab4 status=%{http_code} time_total=%{time_total}' "$lab4_probe_url")"; then
-    fail "Lab4 只读探针请求失败。"
+    -w 'existing-app status=%{http_code} time_total=%{time_total}' "$existing_app_probe_url")"; then
+    fail "既有应用只读探针请求失败。"
   fi
   echo "$probe_result"
 fi

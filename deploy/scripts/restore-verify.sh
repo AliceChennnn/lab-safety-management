@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # 把指定备份恢复到一个全新的隔离数据库并做只读完整性检查。
-# 只允许 lab_safety_restore_ 前缀的临时库，禁止覆盖生产库或 Lab4 库；
+# 只允许 lab_safety_restore_ 前缀的临时库，禁止覆盖生产库或 legacy lab4 数据库名；
 # 校验文件必须与待恢复文件严格绑定（单个记录、文件名 basename 一致、64 位 SHA-256），
 # 校验失败不创建恢复库或导入数据；不自动删除临时库，失败后保留现场供人工排查。
 # 用法：restore-verify.sh --create <backup.sql.gz> <lab_safety_restore_YYYYMMDD>
@@ -49,7 +49,7 @@ if [[ ! "$restore_db" =~ ^lab_safety_restore_[0-9]{8}(_[0-9]{4})?$ ]]; then
   exit 1
 fi
 if [[ "$restore_db" == "$PRODUCTION_DATABASE" || "$restore_db" == *lab4* ]]; then
-  echo "拒绝覆盖生产库或 Lab4 数据库。" >&2
+  echo "拒绝覆盖生产库或 legacy lab4 数据库名称。" >&2
   exit 1
 fi
 normalize_permissions_for_check "$backup_file" "备份文件"

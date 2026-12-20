@@ -314,7 +314,7 @@ grep -q '非 InnoDB 表数量：0' "$TMP/last.out" || fail "成功输出缺少 I
 grep -q '已应用迁移数：45' "$TMP/last.out" || fail "成功输出缺少迁移数"
 grep -q 'CREATE DATABASE `lab_safety_restore_20261220_1230`' "$FAKE_MYSQL_LOG" || fail "未创建隔离恢复库"
 if grep -qE 'lab_safety_prod|lab4' "$FAKE_MYSQL_LOG"; then
-  fail "恢复命令不应访问生产库或 Lab4"
+  fail "恢复命令不应访问生产库或 legacy lab4 数据库"
 fi
 if grep -q 'DROP DATABASE' "$FAKE_MYSQL_LOG"; then
   fail "恢复脚本不应自动删除临时库"
@@ -417,5 +417,26 @@ env_check="$(env -i PATH="$PATH" bash -c '
 [[ "$env_check" == "config.production_settings|lab_safety_prod|lab_safety_app|/opt/lab-safety/current/staticfiles" ]] || \
   fail "环境变量模板无法被 shell 正确解析：$env_check"
 echo "ok: 环境变量模板可由 POSIX shell 解析且关键变量正确"
+
+# --- 独立恢复验证环境模板：只包含 RESTORE_VALIDATION_* 与安全占位符，不输出密钥值 ---
+RESTORE_ENV_TEMPLATE="$REPO_ROOT/deploy/env/restore-verify.env.example"
+restore_env_keys="$(env -i PATH="$PATH" bash -c '
+  set -euo pipefail
+  set -a
+  . "$1"
+  set +a
+  printf "%s|%s|%s|%s|%s|%s|%s|%s\n" \
+    "$RESTORE_VALIDATION_MYSQL_DATABASE" "$RESTORE_VALIDATION_MYSQL_USER" \
+    "$RESTORE_VALIDATION_MYSQL_HOST" "$RESTORE_VALIDATION_MYSQL_PORT" \
+    "${DJANGO_SECRET_KEY:+unexpected}" "${MYSQL_PASSWORD:+unexpected}" \
+    "$(printf "%s" "$RESTORE_VALIDATION_SECRET_KEY" | grep -c CHANGE_ME || true)" \
+    "$(printf "%s" "$RESTORE_VALIDATION_MYSQL_PASSWORD" | grep -c CHANGE_ME || true)"
+' _ "$RESTORE_ENV_TEMPLATE")"
+[[ "$restore_env_keys" == "lab_safety_restore_YYYYMMDD|lab_safety_restore_verify|127.0.0.1|3306|||1|1" ]] || \
+  fail "独立恢复验证模板解析结果不符合预期"
+if grep -qE '^(DJANGO_SECRET_KEY|MYSQL_PASSWORD|MYSQL_USER|MYSQL_DATABASE)=' "$RESTORE_ENV_TEMPLATE"; then
+  fail "独立恢复验证模板不应包含生产环境变量"
+fi
+echo "ok: 独立恢复验证环境模板可由 POSIX shell 解析且不复用生产变量"
 
 echo "部署脚本本地模拟测试通过。"

@@ -21,7 +21,7 @@ systemctl is-active nginx mysql 2>&1 || true
 systemctl list-units --type=service --state=running 2>/dev/null \
   | grep -Ei 'nginx|mysql|lab|uwsgi|gunicorn|python' || true
 ps -eo user,pid,ppid,stat,etime,cmd \
-  | grep -Ei 'nginx|mysql|uwsgi|gunicorn|lab4|django' \
+  | grep -Ei 'nginx|mysql|mariadb|lab4|uwsgi|gunicorn|django|flask|node|java|python' \
   | grep -v grep || true
 
 section "监听端口（含 80/443/3306/8001/33060）"
@@ -49,7 +49,7 @@ for command_name in python3 python3.13 python3.10 mysql mysqldump gunicorn syste
   fi
 done
 if command -v python3.10 >/dev/null 2>&1; then
-  echo "系统 Python 3.10 保留用于 Lab4，不替换、不覆盖。"
+  echo "系统 Python 3.10 若被既有应用或旧 Demo 使用则保留，不替换、不覆盖；先只读确认归属与依赖。"
 fi
 
 section "部署路径（尚未创建时应显示不存在）"

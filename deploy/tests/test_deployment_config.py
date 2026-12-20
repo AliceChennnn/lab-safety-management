@@ -252,48 +252,132 @@ class ProductionSettingsTests(unittest.TestCase):
         result = self.run_settings({"DJANGO_TRUSTED_PROXY_IPS": ""})
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_restore_validation_settings_are_isolated(self):
-        base = self.base_env()
-        restore_env = {
-            "DJANGO_SETTINGS_MODULE": "config.restore_validation_settings",
-            **base,
-            "MYSQL_DATABASE": "lab_safety_restore_20261220_1230",
-            "MYSQL_USER": "lab_safety_restore_verify",
-            "MYSQL_PASSWORD": "not-a-real-password-1234",
+    def restore_clean_env(self):
+        """Only minimal OS variables + dedicated restore-validation variables."""
+        env = {
+            key: os.environ[key]
+            for key in ("SYSTEMROOT", "WINDIR", "PATH", "LANG", "LC_ALL")
+            if key in os.environ
         }
+        env.update(
+            {
+                "RESTORE_VALIDATION_SECRET_KEY": "R1s2T3u4V5w6X7y8Z9a0B1c2D3e4F5g6H7i8J9k0",
+                "RESTORE_VALIDATION_MYSQL_DATABASE": "lab_safety_restore_20261220_1230",
+                "RESTORE_VALIDATION_MYSQL_USER": "lab_safety_restore_verify",
+                "RESTORE_VALIDATION_MYSQL_PASSWORD": "not-a-real-password-1234",
+                "RESTORE_VALIDATION_MYSQL_HOST": "127.0.0.1",
+                "RESTORE_VALIDATION_MYSQL_PORT": "3306",
+            }
+        )
+        return env
+
+    def run_restore_settings(self, overrides=None, remove=()):
+        env = self.restore_clean_env()
+        for key in remove:
+            env.pop(key, None)
+        if overrides:
+            env.update(overrides)
         code = (
             "import config.restore_validation_settings as s; "
-            "print(s.RESTORE_VALIDATION_ONLY, s.DATABASES['default']['NAME'])"
+            "print(s.RESTORE_VALIDATION_ONLY, s.DATABASES['default']['NAME'], "
+            "s.DATABASES['default']['USER'], s.DATABASES['default']['HOST'], "
+            "s.DATABASES['default']['PORT'])"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", code], cwd=REPO, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
         )
 
-        def run(overrides=None):
-            env = dict(restore_env)
-            if overrides:
-                env.update(overrides)
-            return subprocess.run(
-                [sys.executable, "-c", code], cwd=REPO, env=env,
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
-            )
-
-        accepted = run()
+    def test_restore_validation_settings_load_in_clean_environment(self):
+        accepted = self.run_restore_settings()
         self.assertEqual(accepted.returncode, 0, accepted.stderr)
-        self.assertIn("True lab_safety_restore_20261220_1230", accepted.stdout)
-        for overrides in (
-            {"MYSQL_DATABASE": "lab_safety_prod"},
-            {"MYSQL_DATABASE": "lab4_prod"},
-            {"MYSQL_DATABASE": "lab4"},
-            {"MYSQL_DATABASE": "lab_safety_restore_bad"},
-            {"MYSQL_DATABASE": "lab_safety_restore_2026122"},
-            {"MYSQL_USER": "lab_safety_app"},
-            {"MYSQL_USER": "lab_safety_restore"},
-            {"MYSQL_HOST": "10.0.0.5"},
-            {"MYSQL_PASSWORD": "CHANGE_ME_PLACEHOLDER_PASSWORD"},
-            {"MYSQL_PASSWORD": "short"},
+        self.assertIn(
+            "True lab_safety_restore_20261220_1230 lab_safety_restore_verify 127.0.0.1 3306",
+            accepted.stdout,
+        )
+        # 即使继承环境中存在生产变量，也不得改变恢复配置的方向或密钥。
+        with_prod = self.run_restore_settings(
+            overrides={
+                "DJANGO_SETTINGS_MODULE": "config.production_settings",
+                "DJANGO_SECRET_KEY": "P1r2O3d4U5c6T7i8O9n0K1e2Y3x4Y5z6A7b8C9d0E1f2G3h4",
+                "MYSQL_DATABASE": "lab_safety_prod",
+                "MYSQL_USER": "lab_safety_app",
+                "MYSQL_HOST": "10.0.0.5",
+            }
+        )
+        self.assertEqual(with_prod.returncode, 0, with_prod.stderr)
+        self.assertIn(
+            "True lab_safety_restore_20261220_1230 lab_safety_restore_verify 127.0.0.1 3306",
+            with_prod.stdout,
+        )
+
+    def test_restore_validation_settings_require_dedicated_variables(self):
+        for name in (
+            "RESTORE_VALIDATION_SECRET_KEY",
+            "RESTORE_VALIDATION_MYSQL_DATABASE",
+            "RESTORE_VALIDATION_MYSQL_USER",
+            "RESTORE_VALIDATION_MYSQL_PASSWORD",
+            "RESTORE_VALIDATION_MYSQL_HOST",
+            "RESTORE_VALIDATION_MYSQL_PORT",
         ):
-            with self.subTest(overrides=overrides):
-                rejected = run(overrides)
+            with self.subTest(missing=name):
+                rejected = self.run_restore_settings(remove=(name,))
                 self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
                 self.assertIn("ImproperlyConfigured", rejected.stderr)
+                self.assertIn(name, rejected.stderr)
+
+    def test_restore_validation_settings_reject_secret_reuse_and_placeholders(self):
+        for value in (
+            "short-secret",
+            "x" * 31,
+            "x" * 32 + " ",
+            "CHANGE_ME_" + "x" * 40,
+            "EXAMPLE_SECRET_" + "x" * 40,
+            "RESTORE_SECRET_12345678901234567890"[:39] + " ",
+        ):
+            with self.subTest(secret=value):
+                rejected = self.run_restore_settings(
+                    {"RESTORE_VALIDATION_SECRET_KEY": value}
+                )
+                self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                self.assertIn("ImproperlyConfigured", rejected.stderr)
+        production_secret = "P1r2O3d4U5c6T7i8O9n0K1e2Y3x4Y5z6A7b8C9d0E1f2G3h4"
+        rejected = self.run_restore_settings(
+            {
+                "DJANGO_SECRET_KEY": production_secret,
+                "RESTORE_VALIDATION_SECRET_KEY": production_secret,
+            }
+        )
+        self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+        self.assertIn("DJANGO_SECRET_KEY", rejected.stderr)
+
+    def test_restore_validation_settings_are_isolated(self):
+        for overrides in (
+            {"RESTORE_VALIDATION_MYSQL_DATABASE": "lab_safety_prod"},
+            {"RESTORE_VALIDATION_MYSQL_DATABASE": "lab4_prod"},
+            {"RESTORE_VALIDATION_MYSQL_DATABASE": "lab4"},
+            {"RESTORE_VALIDATION_MYSQL_DATABASE": "lab_safety_restore_bad"},
+            {"RESTORE_VALIDATION_MYSQL_DATABASE": "lab_safety_restore_2026122"},
+            {"RESTORE_VALIDATION_MYSQL_USER": "lab_safety_app"},
+            {"RESTORE_VALIDATION_MYSQL_USER": "lab_safety_restore"},
+            {"RESTORE_VALIDATION_MYSQL_HOST": "10.0.0.5"},
+            {"RESTORE_VALIDATION_MYSQL_PORT": "0"},
+            {"RESTORE_VALIDATION_MYSQL_PORT": "70000"},
+            {"RESTORE_VALIDATION_MYSQL_PASSWORD": "CHANGE_ME_PLACEHOLDER_PASSWORD"},
+            {"RESTORE_VALIDATION_MYSQL_PASSWORD": "short"},
+        ):
+            with self.subTest(overrides=overrides):
+                rejected = self.run_restore_settings(overrides)
+                self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+                self.assertIn("ImproperlyConfigured", rejected.stderr)
+
+    def test_restore_validation_settings_do_not_import_production_settings(self):
+        source = read_text(REPO / "config" / "restore_validation_settings.py")
+        self.assertNotIn("from .settings", source)
+        self.assertNotIn("from .production_settings", source)
+        self.assertNotIn("import config.settings", source)
+        self.assertNotIn("import config.production_settings", source)
+        self.assertIn("RESTORE_VALIDATION_", source)
 
 
 class DeploymentTemplateTests(unittest.TestCase):
@@ -448,7 +532,7 @@ class DeploymentTemplateTests(unittest.TestCase):
         rollback = section_between(
             guide,
             "### 9.3 版本回滚与依赖恢复",
-            "## 10. Lab4 隔离与复测方案",
+            "## 10. 既有应用隔离与复测方案",
         )
         for fragment in (
             "将 `/opt/lab-safety/current` 原子切回旧 `/opt/lab-safety/releases/<旧SHA>`",
@@ -656,6 +740,44 @@ class DeploymentTemplateTests(unittest.TestCase):
         self.assertIn("CHANGE_ME", values["MYSQL_PASSWORD"])
         self.assertEqual(values["DJANGO_TRUSTED_PROXY_IPS"], "127.0.0.1,::1")
 
+    def test_restore_environment_template_is_independent_and_clean(self):
+        env_text = read_text(DEPLOY / "env" / "restore-verify.env.example")
+        line_pattern = re.compile(r"^[A-Z][A-Z0-9_]*=[^\s'\"`$\\]*$")
+        values = {}
+        for line in env_text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            with self.subTest(line=stripped):
+                self.assertRegex(stripped, line_pattern)
+                key, value = stripped.split("=", 1)
+                self.assertTrue(key.startswith("RESTORE_VALIDATION_"), key)
+                values[key] = value
+        self.assertEqual(
+            set(values),
+            {
+                "RESTORE_VALIDATION_SECRET_KEY",
+                "RESTORE_VALIDATION_MYSQL_DATABASE",
+                "RESTORE_VALIDATION_MYSQL_USER",
+                "RESTORE_VALIDATION_MYSQL_PASSWORD",
+                "RESTORE_VALIDATION_MYSQL_HOST",
+                "RESTORE_VALIDATION_MYSQL_PORT",
+            },
+        )
+        self.assertNotRegex(env_text, r"(?m)^(?:DJANGO_SECRET_KEY|MYSQL_PASSWORD)=")
+        self.assertNotRegex(env_text, r"(?m)^DJANGO_SECRET_KEY=")
+        self.assertNotRegex(env_text, r"(?m)^MYSQL_PASSWORD=")
+        self.assertNotIn("lab-safety.env", "\n".join(
+            line for line in env_text.splitlines() if not line.strip().startswith("#")
+        ))
+        self.assertIn("CHANGE_ME", values["RESTORE_VALIDATION_SECRET_KEY"])
+        self.assertIn("CHANGE_ME", values["RESTORE_VALIDATION_MYSQL_PASSWORD"])
+        self.assertEqual(values["RESTORE_VALIDATION_MYSQL_USER"], "lab_safety_restore_verify")
+        self.assertEqual(values["RESTORE_VALIDATION_MYSQL_HOST"], "127.0.0.1")
+        self.assertEqual(values["RESTORE_VALIDATION_MYSQL_PORT"], "3306")
+        self.assertIn("secrets.token_urlsafe(32)", env_text)
+        self.assertIn("RESTORE_VALIDATION_SECRET_KEY", env_text)
+
     def test_trusted_proxy_ip_resolution_security_cases(self):
         sys.path.insert(0, str(REPO))
         from common.client_ip import resolve_client_ip
@@ -684,7 +806,21 @@ class DeploymentTemplateTests(unittest.TestCase):
         self.assertIn("不得继续备份或迁移", guide)
         self.assertIn("config.restore_validation_settings", guide)
         self.assertIn("lab_safety_restore_verify", guide)
+        self.assertIn("RESTORE_VALIDATION_SECRET_KEY", guide)
+        self.assertIn("/etc/lab-safety/restore-verify.env", guide)
+        self.assertIn("env -i", guide)
+        self.assertIn("独立临时密钥", guide)
         self.assertNotIn("showmigrations（显式加载 `/etc/lab-safety/lab-safety.env` 与 `--settings=config.production_settings`）", guide)
+        self.assertNotIn("## 10. Lab4 隔离与复测方案", guide)
+        self.assertIn("### 2.4 既有应用处置决策流程", guide)
+        self.assertIn("未经明确确认不得覆盖、删除、卸载既有应用或数据库", guide)
+        self.assertIn("停用不等于删除", guide)
+        self.assertIn("既有应用（若存在，可能为旧课程 Demo", guide)
+        self.assertIn("不作为 PR #82 代码评审合并的前置条件", guide)
+        self.assertIn("正式上线前必需验收项", guide)
+        self.assertNotIn("Lab4 的实际 systemd 单元名", guide)
+        self.assertNotIn("不复用 Lab4 目录", guide)
+        self.assertNotIn("复测 Lab4", guide)
 
     def test_guide_contains_pending_deployment_acceptance_checklist(self):
         guide = read_text(GUIDE)
@@ -711,7 +847,8 @@ class DeploymentTemplateTests(unittest.TestCase):
             "无网页访问",
             "定时任务幂等性",
             "资源",
-            "Lab4",
+            "既有应用",
+            "旧 Demo",
             "应用版本回滚",
             "数据库恢复",
         )
@@ -806,7 +943,10 @@ class DeploymentTemplateTests(unittest.TestCase):
                         stripped = line.strip()
                         if stripped.lower().startswith(("password=", "user=")):
                             self.assertNotIn("password=real", stripped.lower())
-                        if re.match(r"^(DJANGO_SECRET_KEY|MYSQL_PASSWORD)=", stripped):
+                        if re.match(
+                            r"^(DJANGO_SECRET_KEY|MYSQL_PASSWORD|RESTORE_VALIDATION_SECRET_KEY|RESTORE_VALIDATION_MYSQL_PASSWORD)=",
+                            stripped,
+                        ):
                             self.assertIn("CHANGE_ME", stripped)
 
 
