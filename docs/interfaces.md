@@ -713,6 +713,21 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 ## 7 reservation / usage / fault（C）
 
+### M4 事前提醒（C 调度、NOTICE 站内收件箱）
+
+`python manage.py send_business_reminders` 可独立定时调用。以下区间以锁后服务器时间到目标时刻的**剩余时间**为准：
+
+| 站内事件 | 收件人及窗口 | 稳定键 |
+| --- | --- | --- |
+| `QUALIFICATION_EXPIRING_WEEK` | 当前有限期资格持有人，超过 1 天且不超过 7 天 | `qualification:{id}:1:expires_week` |
+| `QUALIFICATION_EXPIRING_DAY` | 同一资格持有人，超过 0 且不超过 1 天 | `qualification:{id}:1:expires_day` |
+| `RESERVATION_STARTING_SOON` | 仍有效的已批准预约本人，开始前 30 分钟内 | `reservation:{id}:1:starting_soon` |
+| `USAGE_ENDING_SOON` | 仍有真实占用、正常授权的使用人，预约结束前 15 分钟内 | `usage_record:{id}:1:ending_soon` |
+
+四个提前量集中在 `notice/reminder_sources.py`。资格进入最后一天只发当天节点。预约提醒核对设备开放、故障、完整时段资格和已批准请假。使用授权已终止或存在异常时沿用原安全处置通知；提醒任务只写站内收件箱，不改变预约、资格、授权或占用。到达开始或结束时刻后不补发相应事前提醒。
+
+C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / LAB`、单一真实收件人、真实目标及空 `data` 调用 `notice.services.create_notification`。收件人和稳定键共同去重；历史同语义重放保留原通知及已读时间。详情中的业务链接按当时的账号、实验室、成员关系和对象权限重新核验。
+
 ### M4 工作台和同类设备推荐（本地首批，供 A/B 联调）
 
 - A 的业务用户工作台可链接 `reverse("usage:current")`，无需当前实验室 ID。页面从登录账号取本人当前有效成员关系，结束登记和报告故障入口重新验证具体实验室、对象和身份。当地负责人监控继续使用 `usage:manage_list`。

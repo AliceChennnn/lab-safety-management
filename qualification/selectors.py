@@ -53,10 +53,10 @@ def _policy_for_member(membership_id: int, equipment_id: int) -> PolicySnapshot:
     return policy
 
 
-def _current_qualifications(membership_id: int, now: datetime) -> QuerySet[Qualification]:
+def current_qualification_rows(*, now: datetime) -> QuerySet[Qualification]:
+    """Current grants across memberships; the caller binds the authorized subject and scope."""
     return Qualification.objects.filter(
         Q(expires_at__isnull=True) | Q(expires_at__gt=now),
-        membership_id=membership_id,
         category__lab_id=F("membership__lab_id"),
         category__requires_qualification=True,
         training_version=F("category__training_version"),
@@ -64,6 +64,10 @@ def _current_qualifications(membership_id: int, now: datetime) -> QuerySet[Quali
         active_marker=1,
         valid_from__lte=now,
     )
+
+
+def _current_qualifications(membership_id: int, now: datetime) -> QuerySet[Qualification]:
+    return current_qualification_rows(now=now).filter(membership_id=membership_id)
 
 
 def require_qualification_for_interval(
