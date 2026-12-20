@@ -47,6 +47,24 @@ def _validated_creation_text(proposed_name: str, proposed_description: str) -> t
     )
 
 
+def edit_lab_description(*, ctx: OperationContext, description: str) -> Lab:
+    """Update only the description inside the authorized business transaction."""
+    with business_savepoint():
+        if not isinstance(ctx, OperationContext):
+            raise InvalidInput()
+        if ctx.scope is not Scope.LAB or ctx.actor_role is not ActorRole.LEADER:
+            raise AccessDenied()
+        _validate_id(ctx.lab_id)
+        require_lab_leader(ctx.actor_id, ctx.lab_id)
+        lab = require_active_lab(ctx.lab_id)
+        description = _validated_text(Lab, "description", description)
+        if "\x00" in description:
+            raise InvalidInput()
+        lab.description = description
+        lab.save(update_fields=("description",))
+        return lab
+
+
 def _get_pending_creation_request(request_id: int) -> LabCreationRequest:
     _validate_id(request_id)
     try:

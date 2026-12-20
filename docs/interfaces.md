@@ -194,6 +194,12 @@ A6.2/A7.2 均为 `TESTED`。A 的真实 MySQL 联合专项 15/15 通过，耗时
 
 - B 已在 [PR #19 评论 7666946011](https://github.com/AliceChennnn/lab-safety-management/pull/19#issuecomment-7666946011) 确认 P04 增量。仅当 ORG workflow 已取得回执且结果为 `ROLLED_BACK` 时，才在退出事务后为 `TransactionManagementError` 独立尽力记录 `FAILED / TRANSACTION_MANAGEMENT_ERROR`。无回执或未确认回滚时直接传播该异常。保留原异常供页面按 500 处理。其他已确认未提交的基础设施失败沿用 `SERVICE_UNAVAILABLE`。
 
+### M4.A-3.5 实验室简介维护（待人工评审）
+
+- `org:edit_lab_description`，`/labs/<int:lab_id>/description/edit/`，GET/HEAD 读取当前简介，POST 仅接收单个 `description` 和 CSRF Token。成功重定向 `org:lab_home` 并提示已保存。缺少字段、重复字段、额外字段或文件返回 400，有效授权下的表单校验失败保留输入并返回 400。未认证跳转登录，当地普通成员及平台 ADMIN 返回 403，非成员、归档或缺失实验室返回 404。
+- `workflows.org.edit_lab_description(*, request_ctx: RequestContext, lab_id: int, description: str) -> Lab` 独占公共事务，按全局锁 → 操作者 User → Session → Lab → 当前成员关系取锁，锁后采样时间并重验会话、有效业务账号、当地 LEADER 及 ACTIVE 实验室。事务内调用 `org.services.edit_lab_description(*, ctx: OperationContext, description: str) -> Lab`，从 LAB 上下文确定实验室，再校验当前负责人，只保存 `description`。原始长度最多 2000 字符，允许空串，保留首尾空白，拒绝非字符串及 NUL 字符。发现、公开简介和成员首页沿用原授权查询。
+- 新增 `LAB_DESCRIPTION_EDITED` 成功审计，LAB / LEADER，`target_type=LAB`，`target_id=lab_id`，`before_data=None`，`after_data={"changed_fields":["description"]}`（相同值保存为 `[]`），空原因码。业务写入、续期和成功审计同事务；拒绝及已确认失败沿用 ORG 独立审计，未核实目标时平台范围、无目标。无需额外通知或审批。
+
 ### A8 页面接口交接（B 已确认，待实施）
 
 P03 公共接口已 MERGED（PR #8）。A 侧 ORG 真实 Session 调用、锁内重验和续期已通过分支专项。正式 ORG workflow 与注销的多连接动态撤权待 A9 验收，C 侧真实调用按自身任务跟踪。以下四项沿用 PR #19 评论 7666946011 的确认口径。
