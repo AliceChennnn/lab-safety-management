@@ -14,7 +14,7 @@
     {% include "reservation/alternatives.html" %}
 {% elif result or not form.is_bound %}
     <p class="form-actions">
-        <button class="button" type="submit" form="availability-interval" formaction="{% url 'reservation:create' lab.id equipment.id %}">提交预约</button>
+        <button class="button" type="submit" form="availability-interval" formaction="{% url 'reservation:create' lab.id equipment.id %}">下一步：确认预约</button>
         <a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">查看周视图</a>
     </p>
 {% else %}

@@ -78,6 +78,22 @@ def _conflict_alternatives(*, user_id, lab_id, equipment_id, form, now):
     return {"alternatives": recommendations, "recommendations": recommendations}
 
 
+def _ordinary_form_from_post(request, *, slot_form=None):
+    """Build the ordinary create form without stale week-selection state.
+
+    The subsequent POST is validated from the user's visible start/end values only;
+    a slot error from the failed week submission is preserved for display.
+    """
+    data = request.POST.copy()
+    data.pop("slot_starts", None)
+    ordinary = ReservationForm(data, accept_slot_starts=False)
+    ordinary.is_valid()
+    slot_error = ""
+    if slot_form is not None:
+        slot_error = " ".join(slot_form.errors.get("slot_starts", []))
+    return ordinary, slot_error
+
+
 @business_read_page("reservation/availability.html")
 def availability(request, *, user_id, lab_id, equipment_id):
     member = require_lab_member(user_id, lab_id)
@@ -139,7 +155,7 @@ def week(request, *, user_id, lab_id, equipment_id):
     )
     current_start = current_week_start(now=now)
     return {
-        "lab": member.lab, "equipment": equipment, "form": ReservationForm(),
+        "lab": member.lab, "equipment": equipment, "form": ReservationForm(accept_slot_starts=True),
         "open_for_booking": open_for_booking, "occupation": occupation,
         "week_start": week_start, "week_label": week_label(week_start),
         "previous_week": timezone.localtime(week_start - timedelta(days=7)).date().isoformat(),
@@ -168,7 +184,7 @@ def create(request, *, lab_id, equipment_id, user_id=None, request_ctx=None, sco
                 "end_at": timezone.localtime(end_at),
             }
         return {
-            **scope, "form": ReservationForm(initial=initial or None),
+            **scope, "form": ReservationForm(initial=initial or None, accept_slot_starts=False),
             "open_for_booking": open_for_booking, "occupation": occupation,
             "prefill": prefill is not None,
         }
@@ -177,8 +193,10 @@ def create(request, *, lab_id, equipment_id, user_id=None, request_ctx=None, sco
         user_id=request_ctx.actor_id, lab_id=lab_id, equipment_id=equipment_id,
     )
     if not form.is_valid():
+        ordinary, slot_error = _ordinary_form_from_post(request, slot_form=form)
         return render(request, "reservation/create.html", {
-            **scope, "form": form, "open_for_booking": open_for_booking, "occupation": occupation,
+            **scope, "form": ordinary, "open_for_booking": open_for_booking,
+            "occupation": occupation, "slot_selection_error": slot_error,
         }, status=400)
     try:
         result = workflow.submit_reservation(
@@ -190,24 +208,28 @@ def create(request, *, lab_id, equipment_id, user_id=None, request_ctx=None, sco
             user_id=request_ctx.actor_id, lab_id=lab_id, equipment_id=equipment_id,
             form=form, now=timezone.now(),
         )
+        ordinary, _ = _ordinary_form_from_post(request, slot_form=form)
         return render(request, "reservation/create.html", {
-            **scope, "form": form, "open_for_booking": open_for_booking,
+            **scope, "form": ordinary, "open_for_booking": open_for_booking,
             "occupation": occupation, "conflict": True,
             "slot_conflict": error.safe_message, **recommendations,
         }, status=409)
     except QualificationIntervalNotCovered as error:
-        form.add_error(None, error.safe_message)
+        ordinary, _ = _ordinary_form_from_post(request, slot_form=form)
+        ordinary.add_error(None, error.safe_message)
         return render(request, "reservation/create.html", {
-            **scope, "form": form, "open_for_booking": open_for_booking,
+            **scope, "form": ordinary, "open_for_booking": open_for_booking,
             "occupation": occupation,
             "qualification_action": qualification_application_action(
                 user_id=request_ctx.actor_id, lab_id=lab_id, category_id=error.category_id,
             ),
         }, status=409)
     except InvalidInput as error:
-        form.add_error(None, error.safe_message)
+        ordinary, _ = _ordinary_form_from_post(request, slot_form=form)
+        ordinary.add_error(None, error.safe_message)
         return render(request, "reservation/create.html", {
-            **scope, "form": form, "open_for_booking": open_for_booking, "occupation": occupation,
+            **scope, "form": ordinary, "open_for_booking": open_for_booking,
+            "occupation": occupation,
         }, status=400)
     return redirect("reservation:my_detail", lab_id=lab_id, reservation_id=result.pk)
 

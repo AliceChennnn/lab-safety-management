@@ -4,11 +4,11 @@ from datetime import datetime, time, timedelta
 
 from django.db import DatabaseError
 from django.utils import timezone
-from django.utils.dateparse import parse_date
 
 from common.exceptions import InvalidInput
 
 from .selectors import conflicting_slot_starts
+from .time_input import parse_user_date
 from .validation import SLOT_DURATION, _SUBMISSION_HORIZON
 
 
@@ -35,18 +35,24 @@ def current_week_start(*, now):
 
 
 def parse_week_start(value: str | None, *, now):
-    if value is None or value == "":
+    if value is None:
         return current_week_start(now=now)
-    parsed = parse_date(value)
-    if parsed is None or not 2000 <= parsed.year <= 2100:
+    parsed = parse_user_date(value)
+    if parsed is None:
         raise InvalidInput("周日期参数无效。")
     monday = parsed - timedelta(days=parsed.weekday())
-    return timezone.make_aware(datetime.combine(monday, time.min), timezone.get_current_timezone())
+    try:
+        return timezone.make_aware(datetime.combine(monday, time.min), timezone.get_current_timezone())
+    except (ValueError, OverflowError) as error:
+        raise InvalidInput("周日期参数无效。") from error
 
 
 def week_label(week_start):
-    first = timezone.localtime(week_start).date()
-    last = first + timedelta(days=6)
+    try:
+        first = timezone.localtime(week_start).date()
+        last = first + timedelta(days=6)
+    except (ValueError, OverflowError) as error:
+        raise InvalidInput("周日期参数无效。") from error
     return f"{first.isoformat()} 至 {last.isoformat()}"
 
 

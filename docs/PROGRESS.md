@@ -2174,3 +2174,10 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - 2026-12-17，B01 按 #67 P2-01 评审整改 `workflows/accounts.py` 公共锁序：禁用前先只读规划并一次按 User 主键升序锁定操作者、目标账号及目标所属启用实验室的全部有效负责人；随后依序锁 Session、Lab、Membership、预约和使用占用，全部锁齐后再采时并重验 Session、平台管理员权限、目标账号及业务事实。锁后发现实验室或有效负责人集合超出计划时以 `StateConflict` 拒绝并回滚，不逆序补取 User 锁；自然到期仍以锁后时间在用户保存点前按 SYSTEM/LAB 独立物化。定向真实 MySQL 运行 `workflows.test_account_disable_mysql`，**20/20 通过，39.695 秒，0 失败，0 跳过**，包含新增锁计划顺序、范围漂移拒绝及锁后取时驱动自然到期测试；此前 `20/20` 正式专项证据保留。
 
 - 2026-12-18，B02 PR #68 合并已合入的 `origin/main` `aa11463`（含 #67 B01 账号禁用与恢复），保留 B01/B02 两侧 `audit/services.py`、`equipment/services.py` 与文档契约，并补齐 #67 合流后 P3-01 真实联动定向：通过五类新增策略申请的真实 workflow 创建待审申请后禁用申请人，验证五类申请均转为 `INVALIDATED`、逐条写入 `EQUIPMENT_POLICY_INVALIDATED` 审计与通知且恢复不复活，并复验 #68 原策略变更/归档及页面原版本、审批人展示。真实 MySQL 8.0/InnoDB 运行 `workflows.test_account_disable_mysql accounts.test_account_pages_mysql workflows.test_equipment_policy_mysql equipment.test_policy_pages_mysql`，**51/51 通过（79.201 秒，0 失败，0 跳过）**。
+
+
+## 2026-12-20 M4.B01 PR #81 A 侧静态评审定向整改（IN_PROGRESS，待复核）
+
+- 基于 `feature/reservation-week-view` 原 HEAD `4ba2c9742657c2bea32a134bbe12eb974ca847ed`，仅定向整改不扩大 M4 范围。统一 `reservation/time_input.py` 解析非法/不存在日期时间及超范围转换，避免 HTTP 500 而不捕获所有 Exception；`slot_starts` 严格升序/去重/连续/首尾一致，普通预约页移除失效选段；查询页“下一步：确认预约”、确认页“正式提交预约”文案区分；推荐展示审批方式并区分无推荐与查询不可用；新增周视图失败后手动改时重新提交与开始受阻推荐预填回归。
+- 本轮真实 MySQL 8.0/InnoDB 定向（隔离临时库，自动迁移并销毁）：既有回归 `reservation.test_merge_prefill_mysql reservation.test_week_pages_mysql reservation.test_m2_pages_mysql reservation.test_recommendations_mysql` 39/39 通过（6.113 秒，历史证据）；本轮新增 `reservation.test_review_remediation_mysql` 5/5 通过（1.348 秒），覆盖格式错误与不存在日期/非法月日时、slot 乱序/重复/非连续/非法、周视图失败后手改重置、推荐审批方式/空结果/不可用、开始受阻推荐进入预填确认页并提交。
+- 当前限制：C 侧 `usage` 页面尚无开始受阻推荐入口及联调测试数据，实际页面联调待 C 配合；本轮未新增浏览器截图证据（历史 #80/#81 走查证据保留，本轮浏览器走查待执行）；未连接或修改华为云/Lab4，未合并 PR，等待 A/C 复核。

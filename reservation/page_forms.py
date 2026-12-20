@@ -2,13 +2,12 @@ from datetime import UTC
 
 from django import forms
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
-from django.utils.timezone import get_current_timezone, is_naive, make_aware
 
 from common.exceptions import InvalidInput
 from equipment.forms import StrictForm
 
 from .prefill import prefill_query
+from .time_input import aware_local_datetime, parse_user_datetime
 from .validation import SLOT_DURATION
 
 
@@ -17,11 +16,14 @@ class LocalDateTimeInput(forms.DateTimeInput):
 
     def format_value(self, value):
         if isinstance(value, str):
-            parsed = parse_datetime(value)
+            parsed = parse_user_datetime(value)
             if parsed is not None:
-                if timezone.is_naive(parsed):
-                    parsed = make_aware(parsed, get_current_timezone())
-                value = timezone.localtime(parsed)
+                aware = aware_local_datetime(parsed)
+                if aware is not None:
+                    try:
+                        value = timezone.localtime(aware)
+                    except (ValueError, OverflowError):
+                        return super().format_value(value)
         return super().format_value(value)
 
 
@@ -55,18 +57,21 @@ def _parse_slot_starts(raw: str):
         raise InvalidInput("请选择连续的 30 分钟时段。")
     starts = []
     for part in parts:
-        parsed = parse_datetime(part)
+        parsed = parse_user_datetime(part)
         if parsed is None:
             raise InvalidInput("请选择连续的 30 分钟时段。")
-        if is_naive(parsed):
-            parsed = make_aware(parsed, get_current_timezone())
-        parsed = parsed.astimezone(UTC)
+        aware = aware_local_datetime(parsed)
+        if aware is None:
+            raise InvalidInput("请选择连续的 30 分钟时段。")
+        try:
+            parsed = aware.astimezone(UTC)
+        except (ValueError, OverflowError):
+            raise InvalidInput("请选择连续的 30 分钟时段。") from None
         if parsed.minute % 30 or parsed.second or parsed.microsecond:
             raise InvalidInput("请选择连续的 30 分钟时段。")
         starts.append(parsed)
     if len(set(starts)) != len(starts):
         raise InvalidInput("请选择连续的 30 分钟时段。")
-    starts.sort()
     for previous, current in zip(starts, starts[1:]):
         if current - previous != SLOT_DURATION:
             raise InvalidInput("请选择连续的 30 分钟时段。")
@@ -77,6 +82,12 @@ class ReservationForm(IntervalForm):
     slot_starts = forms.CharField(
         required=False, max_length=1000, widget=forms.HiddenInput(attrs={"autocomplete": "off"}),
     )
+
+    def __init__(self, *args, accept_slot_starts=True, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.accept_slot_starts = accept_slot_starts
+        if not accept_slot_starts:
+            self.fields.pop("slot_starts", None)
 
     def clean_slot_starts(self):
         raw = self.cleaned_data.get("slot_starts", "").strip()
@@ -93,7 +104,11 @@ class ReservationForm(IntervalForm):
         start_at, end_at = cleaned.get("start_at"), cleaned.get("end_at")
         raw = cleaned.get("slot_starts")
         if raw and start_at and end_at:
-            starts = _parse_slot_starts(raw)
+            try:
+                starts = _parse_slot_starts(raw)
+            except InvalidInput as error:
+                self.add_error("slot_starts", error.safe_message)
+                return cleaned
             try:
                 expected_count = int((end_at - start_at) / SLOT_DURATION)
             except (TypeError, ValueError, OverflowError):

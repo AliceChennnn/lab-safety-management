@@ -9,9 +9,10 @@ from urllib.parse import urlencode
 
 from django.urls import reverse
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 
 from common.exceptions import InvalidInput
+
+from .time_input import aware_local_datetime, parse_user_datetime
 
 
 _PREFILL_KEYS = {"start_at", "end_at"}
@@ -20,11 +21,11 @@ _PREFILL_KEYS = {"start_at", "end_at"}
 def _normalize_interval(start_at, end_at):
     """Return a timezone-aware, ordered interval or raise InvalidInput."""
     if start_at is None or end_at is None:
-        raise InvalidInput()
-    if timezone.is_naive(start_at):
-        start_at = timezone.make_aware(start_at, timezone.get_current_timezone())
-    if timezone.is_naive(end_at):
-        end_at = timezone.make_aware(end_at, timezone.get_current_timezone())
+        raise InvalidInput("预约时间无效。")
+    start_at = aware_local_datetime(start_at)
+    end_at = aware_local_datetime(end_at)
+    if start_at is None or end_at is None:
+        raise InvalidInput("预约时间无效。")
     if end_at <= start_at:
         raise InvalidInput("结束时间须晚于开始时间。")
     return start_at, end_at
@@ -44,19 +45,23 @@ def parse_prefill_query(query):
         return None
     if not start_raw or not end_raw:
         raise InvalidInput()
-    start_at, end_at = parse_datetime(start_raw), parse_datetime(end_raw)
+    start_at, end_at = parse_user_datetime(start_raw), parse_user_datetime(end_raw)
     if start_at is None or end_at is None:
-        raise InvalidInput()
+        raise InvalidInput("预约时间无效。")
     return _normalize_interval(start_at, end_at)
 
 
 def prefill_query(*, start_at, end_at) -> str:
     """Build the canonical query string carrying only the explicit-timezone interval."""
     start_at, end_at = _normalize_interval(start_at, end_at)
-    return urlencode({
-        "start_at": timezone.localtime(start_at).isoformat(),
-        "end_at": timezone.localtime(end_at).isoformat(),
-    })
+    try:
+        query = {
+            "start_at": timezone.localtime(start_at).isoformat(),
+            "end_at": timezone.localtime(end_at).isoformat(),
+        }
+    except (ValueError, OverflowError) as error:
+        raise InvalidInput("预约时间无效。") from error
+    return urlencode(query)
 
 
 def create_prefill_url(*, lab_id: int, equipment_id: int, start_at, end_at) -> str:

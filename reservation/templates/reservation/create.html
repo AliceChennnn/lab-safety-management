@@ -1,7 +1,7 @@
 {% extends "workspace.html" %}
-{% block title %}提交预约{% endblock %}
+{% block title %}确认预约{% endblock %}
 {% block content %}
-<h1>提交预约</h1>
+<h1>确认预约</h1>
 <p>{{ equipment.name }} · {{ equipment.asset_code }}{% if equipment.location %} · {{ equipment.location }}{% endif %}</p>
 <p>
     <span class="status {% if open_for_booking is None %}status--warning{% elif open_for_booking %}status--success{% else %}status--history{% endif %}">预约开放：{% if open_for_booking is None %}暂无法确认{% elif open_for_booking %}已开放{% else %}未开放{% endif %}</span>
@@ -11,8 +11,8 @@
 <p class="message message--warning" role="alert">预约发生冲突，请核对时段或选择其他设备。{% if slot_conflict %} {{ slot_conflict }} 已保留所选时段。{% endif %}</p>
 {% if recommendations %}
 <p>以下推荐仅预填设备和时段，不代表预约已成功；提交时仍会重新校验资格、请假、设备开放、实验室权限和预约冲突。</p>
-{% else %}
-<p class="muted">当前没有可推荐的同类设备，可返回设备列表查看其他设备或稍后再试。</p>
+{% elif not alternatives_unavailable %}
+<p class="muted">当前没有符合条件的同类设备，可返回设备列表查看其他设备或稍后再试。</p>
 {% endif %}
 {% include "reservation/alternatives.html" %}
 {% elif slot_conflict %}
@@ -36,7 +36,7 @@
 <p class="message message--info" role="status">已根据推荐预填目标设备和时段，请核对后提交；预填不代表预约已经成功，提交时仍会重新校验资格、请假、设备开放、实验室权限和预约冲突。</p>
 {% endif %}
 <p>请选择未来 14 天内的整点或半点，单次 30 分钟至 4 小时；可在周视图中选择连续时段自动填入，也可直接手动输入时间。</p>
-{% if form.slot_starts.errors %}<div class="message message--danger" role="alert">{{ form.slot_starts.errors|join:" " }}</div>{% endif %}
+{% if slot_selection_error %}<div class="message message--danger" role="alert">{{ slot_selection_error }}</div>{% endif %}
 {% if slot_conflict %}
 <form method="get" action="{% url 'reservation:availability' lab.id equipment.id %}" class="card" autocomplete="off">
     {{ form.non_field_errors }}
@@ -57,7 +57,7 @@
     {% csrf_token %}
     {% include "components/form_fields.html" %}
     <div class="form-actions">
-        <button class="button" type="submit">提交预约</button>
+        <button class="button" type="submit">正式提交预约</button>
         {% if open_for_booking is not True %}<span class="muted">若设备仍未开放预约，提交将被服务端拒绝。</span>{% endif %}
     </div>
 </form>
