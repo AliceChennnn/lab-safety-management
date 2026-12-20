@@ -6,7 +6,7 @@ from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable
 from common.page_responses import business_read_page, protected_page
 from equipment.forms import StrictForm
 from equipment.models import Equipment
-from equipment.selectors import get_equipment_in_lab, require_booking_open
+from equipment.selectors import booking_open_for_display, get_equipment_in_lab
 from org.permissions import require_lab_leader, require_lab_member
 from usage.services import UsageStartBlocked, require_normal_usage_start
 from workflows import reservation as workflow
@@ -41,19 +41,20 @@ def availability(request, *, user_id, lab_id, equipment_id):
     equipment = get_equipment_in_lab(lab_id, equipment_id)
     form = IntervalForm(request.GET or None)
     result = None
-    if form.is_bound and form.is_valid():
+    open_for_booking = booking_open_for_display(lab_id=lab_id, equipment_id=equipment.pk)
+    if open_for_booking and form.is_bound and form.is_valid():
         start_at, end_at = form.cleaned_data["start_at"], form.cleaned_data["end_at"]
         now = timezone.now()
         try:
             validate_reservation_interval(start_at=start_at, end_at=end_at, now=now)
-            require_booking_open(equipment.pk)
-        except (InvalidInput, StateConflict) as error:
+        except InvalidInput as error:
             form.add_error(None, error.safe_message)
         else:
             result = "该时段已有预约占用。" if has_reservation_conflict(
                 equipment_id=equipment.pk, start_at=start_at, end_at=end_at, now=now,
             ) else "该时段无预约占用。提交时将重新校验。"
-    return {"lab": member.lab, "equipment": equipment, "form": form, "result": result}
+    return {"lab": member.lab, "equipment": equipment, "form": form, "result": result,
+            "open_for_booking": open_for_booking}
 
 
 def _equipment_scope(*, user_id, lab_id, equipment_id):

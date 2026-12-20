@@ -1,7 +1,6 @@
 from django.core.paginator import Paginator
 from django import forms
 from django.db.models import Q
-from django.db import DatabaseError, transaction
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
@@ -20,10 +19,7 @@ from .forms import (
 from .models import Equipment, EquipmentPolicyRequest
 from qualification.models import QualificationRequest
 from qualification.selectors import current_qualification_rows
-from usage.models import UsageRecord
-from usage.selectors import get_active_usage
-from common.exceptions import ServiceUnavailable
-from reservation.models import Reservation
+from usage.selectors import equipment_occupation_for_viewer
 
 
 def _member(user_id, lab_id):
@@ -88,7 +84,11 @@ def equipment_list(request, *, user_id, lab_id):
     status = data.get("status")
     rows = rows.filter(status=status) if status else rows.exclude(status=Equipment.Status.ARCHIVED)
     if data.get("booking"):
-        rows = rows.filter(booking_open=data["booking"] == "open")
+        open_ids = selectors.booking_open_equipment_in_lab(lab_id=lab_id).values("pk")
+        if data["booking"] == "open":
+            rows = rows.filter(pk__in=open_ids)
+        else:
+            rows = rows.exclude(pk__in=open_ids)
     return {**scope, "form": form, "page_obj": _page(request, rows)}
 
 
@@ -124,28 +124,11 @@ def equipment_detail(request, *, user_id, lab_id, equipment_id):
     ).order_by("-created_at", "-pk")
     pending = requests.filter(status=QualificationRequest.Status.PENDING).values("id", "status").first()
     latest_request = pending or requests.values("id", "status").first()
-    occupation = {"state": "unknown"}
-    try:
-        with transaction.atomic():
-            usage = get_active_usage(equipment_id)
-            inconsistent = UsageRecord.objects.filter(reservation__equipment_id=equipment_id, ended_at__isnull=True)
-            if usage is None:
-                if not inconsistent.exists() and not Reservation.objects.filter(
-                    equipment_id=equipment_id, status=Reservation.Status.IN_USE,
-                ).exists():
-                    occupation = {"state": "free"}
-            elif (usage.reservation.status == "IN_USE" and usage.reservation.membership.lab_id == lab_id
-                  and inconsistent.count() == 1):
-                occupation = {"state": "occupied"}
-                if scope["leader"]:
-                    occupation.update(username=usage.reservation.membership.user.get_username(), usage_id=usage.pk)
-                elif usage.reservation.membership.user_id == user_id:
-                    occupation["own"] = True
-    except (ServiceUnavailable, DatabaseError):
-        occupation = {"state": "unknown"}
+    open_for_booking = selectors.booking_open_for_display(lab_id=lab_id, equipment_id=equipment_id)
+    occupation = equipment_occupation_for_viewer(user_id=user_id, lab_id=lab_id, equipment_id=equipment_id)
     return {**scope, "item": item, "category": category, "grant": grant,
             "pending_qualification": pending, "latest_qualification_request": latest_request,
-            "occupation": occupation}
+            "open_for_booking": open_for_booking, "occupation": occupation}
 
 
 def _form_result(request, scope, form, title):

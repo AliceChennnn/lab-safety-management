@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 
-from django.db.models import F
+from django.db import DatabaseError, transaction
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 
 from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
+from fault.models import FaultReport
 from org.models import Lab
 
 from .models import Equipment, EquipmentCategory, EquipmentPolicyRequest
@@ -42,6 +44,36 @@ def get_equipment_in_lab(lab_id: int, equipment_id: int) -> Equipment:
     """Read an equipment record within a lab the caller has authorized."""
     _validate_id(lab_id)
     return _get_equipment(equipment_id, lab_id=lab_id)
+
+
+def equipment_is_healthy_without_open_fault() -> Q:
+    """Condition on Equipment rows; callers supply their own authorized scope."""
+    # Check both ends independently: a missing marker or one pointing to
+    # another device's closed report must not make either device look open.
+    blocking_reports = FaultReport.objects.filter(
+        Q(status__in=FaultReport.OPEN_STATUSES) | Q(active_marker__isnull=False),
+        equipment_id=OuterRef("pk"),
+    )
+    return Q(status=Equipment.Status.AVAILABLE, active_fault__isnull=True) & ~Exists(blocking_reports)
+
+
+def booking_open_equipment_in_lab(*, lab_id: int) -> QuerySet[Equipment]:
+    """Equipment open for bookings in a lab the caller has authorized."""
+    _validate_id(lab_id)
+    return Equipment.objects.filter(
+        equipment_is_healthy_without_open_fault(), lab_id=lab_id, lab__status=Lab.Status.ACTIVE,
+        category__lab_id=lab_id, booking_open=True,
+    ).order_by("name", "pk")
+
+
+def booking_open_for_display(*, lab_id: int, equipment_id: int) -> bool | None:
+    """Display state for a device whose scope has already been checked by the caller."""
+    _validate_id(equipment_id)
+    try:
+        with transaction.atomic():
+            return booking_open_equipment_in_lab(lab_id=lab_id).filter(pk=equipment_id).exists()
+    except DatabaseError:
+        return None
 
 
 def require_booking_open(equipment_id: int) -> Equipment:

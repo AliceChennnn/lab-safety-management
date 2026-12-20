@@ -156,10 +156,33 @@ class RecommendationMySQLTests(MySQLTransactionTestCase):
         self.assertEqual(Reservation.objects.count(), 2)
 
     def test_current_occupation_allows_future_booking_but_does_not_offer_another_occupied_device_to_start(self):
-        self.occupy(self.spare)
-        self.assertEqual([item.equipment_id for item in self.for_booking()], [self.spare.pk])
+        held = self.occupy(self.spare)
+        User.objects.filter(pk=self.operator.pk).update(is_active=False)
+        UsageRecord.objects.filter(pk=held.usage_id).update(
+            authorization_ended_at=self.start - timedelta(minutes=5), authorization_end_reason="ACCOUNT_DISABLED",
+        )
+        future = self.for_booking(now=self.start - timedelta(minutes=1))
+        self.assertEqual([item.equipment_id for item in future], [self.spare.pk])
         self.occupy(self.source)
         self.assertEqual(self.for_start(now=self.start), [])
+        self.assertTrue(ActiveUsage.objects.filter(pk=held.pk).exists())
+
+    def test_fault_without_marker_and_both_sides_of_mismatched_marker_are_not_recommended(self):
+        FaultReport.objects.create(
+            equipment=self.device("unmarked report"), reporter=self.other, description="pending check",
+            occurrence_stage=FaultReport.OccurrenceStage.OTHER,
+        )
+        # A stale marker on the wrong device must also exclude its report's device,
+        # even though the report is closed and both devices otherwise look bookable.
+        closed = FaultReport.objects.create(
+            equipment=self.device("resolved report"), reporter=self.other, description="repaired",
+            occurrence_stage=FaultReport.OccurrenceStage.OTHER, status=FaultReport.Status.RESOLVED,
+            closed_by=self.operator, closed_at=self.start - SLOT_DURATION,
+        )
+        ActiveFault.objects.create(equipment=self.device("wrong marker device"), fault=closed)
+        self.occupy(self.source)
+        for rows in (self.for_booking(), self.for_start(now=self.start)):
+            self.assertEqual([r.equipment_id for r in rows], [self.spare.pk])
 
     def test_missing_marker_does_not_make_an_unfinished_device_a_start_alternative(self):
         self.occupy(self.source)
@@ -171,6 +194,17 @@ class RecommendationMySQLTests(MySQLTransactionTestCase):
         self.assertEqual(self.for_start(now=self.start), [])
         dangling = self.device("in use without record")
         self.book(dangling, status=Reservation.Status.IN_USE)
+        self.assertEqual(self.for_start(now=self.start), [])
+
+    def test_marker_on_the_wrong_device_for_a_finished_usage_cannot_imply_free(self):
+        marker_device = self.device("mismatched")
+        marker = self.occupy(self.spare)
+        usage = marker.usage
+        UsageRecord.objects.filter(pk=usage.pk).update(ended_at=self.start)
+        Reservation.objects.filter(pk=usage.reservation_id).update(status=Reservation.Status.COMPLETED)
+        ActiveUsage.objects.filter(pk=marker.pk).update(equipment=marker_device)
+        self.occupy(self.source)
+        self.assertCountEqual([row.equipment_id for row in self.for_booking()], [self.spare.pk, marker_device.pk])
         self.assertEqual(self.for_start(now=self.start), [])
 
     def test_reservation_lookup_validates_time_and_limits_suggestions_after_exclusions(self):

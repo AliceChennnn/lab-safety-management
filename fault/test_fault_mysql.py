@@ -107,15 +107,26 @@ class FaultMySQLTests(MySQLTransactionTestCase):
 
     def test_inconsistent_marker_fails_closed(self):
         report = self.make_report()
+        with self.assertRaises(ServiceUnavailable):
+            get_open_fault(self.equipment.pk)
         marker = ActiveFault(equipment=self.other_equipment, fault=report)
         with self.assertRaises(ValidationError):
             marker.clean()
         marker.save()
         with self.assertRaises(ServiceUnavailable):
             get_open_fault(self.other_equipment.pk)
+        with self.assertRaises(ServiceUnavailable):
+            get_open_fault(self.equipment.pk)
 
         ActiveFault.objects.filter(pk=marker.pk).update(equipment=self.equipment)
         FaultReport.objects.filter(pk=report.pk).update(status=FaultReport.Status.DISMISSED)
+        with self.assertRaises(ServiceUnavailable):
+            get_open_fault(self.equipment.pk)
+
+    def test_second_unmarked_report_is_not_hidden_by_a_valid_marker(self):
+        first = self.make_report()
+        ActiveFault.objects.create(equipment=self.equipment, fault=first)
+        self.make_report()
         with self.assertRaises(ServiceUnavailable):
             get_open_fault(self.equipment.pk)
 

@@ -1,5 +1,24 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 M4 设备开放与实际占用（C，本地联验）
+
+- 基于设备发现分支 `0f03478`（含主线 `3a62317`）。C 交付开放设备集合、实际占用总数和按角色读取单台设备占用的查询。设备详情、列表开放筛选、预约时段及同类推荐接入统一条件。工作台接入由 A 负责；签名见 interfaces §7。
+- 独立 MySQL 验证开放故障缺标记、标记残留及错绑设备、额外使用中预约、授权终止后继续占用、成员重入或降权、读取异常与零值的区分。正常开始的服务端重验同时覆盖占用事实矛盾。开放设备数和实际占用数各用一条数据查询，成员与负责人的详情按当前实验室授权展示。
+- 在临时实例用 Chrome 实际走查普通成员、实际使用人和当地负责人，另用独立平台账号执行停用。共记录 37 次页面观察。正在使用的开放设备接受次日空闲时段的预约；停用后旧会话返回登录，旁观成员只见占用，负责人仍可查看实际使用和授权终止。场景结束后清理临时服务与测试数据。
+- 走查发现停约后时段页仍提供“提交预约”，本次已改为显示未开放及故障状态入口；读取失败显示“暂无法确认”，两种情况下均隐藏提交入口。修正后另做 7 次 Chrome 页面观察：普通成员和负责人均能从停约提示进入正确设备的故障状态，健康开放设备仍可进入预约提交页。两项体验待联调：查好时段后进入提交页需要重填起止时间，设备列表行缺少开放与实际占用的并列提示。
+- 最终定向联验使用独立 MySQL 8.0.46/InnoDB、Python 3.13.12 和 Django 5.2.20，182/182 通过（24.207 秒，0 失败、0 错误、0 跳过）。Django `check --database default`、`makemigrations --check --dry-run`、8 个改动生产 Python 文件的 Bandit 检查以及 `git diff --check` 通过。临时测试库已销毁。执行命令如下。
+
+```sh
+python manage.py test --noinput --verbosity 1 \
+  equipment.test_booking_open_scope_mysql equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests \
+  equipment.test_equipment_mysql usage.test_occupation_display_mysql reservation.test_recommendations_mysql \
+  reservation.test_m2_pages_mysql usage.test_start_pages_mysql usage.test_current_pages_mysql \
+  usage.test_usage_mysql usage.test_usage_lifecycle_mysql fault.test_fault_mysql fault.test_report_fault_mysql \
+  fault.test_pages_mysql workflows.test_fault_mysql workflows.test_fault_lifecycle_mysql \
+  workflows.test_reservation_c13_mysql workflows.test_usage_c13_mysql workflows.test_c13_session_qualification_mysql \
+  notice.test_reminder_contract_mysql workflows.test_proactive_reminders_mysql tests.test_m2_integration_mysql
+```
+
 ## 2026-12-20 M4 设备发现（开发中，待评审）
 
 - 同步 `main@3a62317`（#76），保留导航、提醒和设备发现记录。设备与资格生产代码保持原样；主线新增侧栏“我的当前使用”使原本检查整页文字的隐私测试误报，调整为检查设备详情上下文不含他人使用入口，并保留姓名及使用记录 ID 隐私断言。独立 MySQL 8.0.46/InnoDB 联合回归 `equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests qualification.test_pages_mysql.QualificationPagesMySQLTests org.test_navigation` 首轮 32/33 通过（73.141 秒，1 失败，0 错误、0 跳过）；修正断言后单项复验 1/1 通过（3.511 秒）。各轮不累加。测试库已销毁，未使用开发库。

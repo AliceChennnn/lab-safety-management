@@ -5,7 +5,7 @@
 <section class="card"><p>资产编号：{{ item.asset_code }}</p><p>类别：<a href="{% url 'equipment:category_detail' lab.id item.category_id %}">{{ item.category__name }}</a></p>
 <p>型号：{{ item.model|default:"未填写" }}</p><p>位置：{{ item.location|default:"未填写" }}</p>
 <p>设备健康状态：{% if item.status == 'AVAILABLE' %}健康{% elif item.status == 'SUSPECTED_FAULT' %}疑似故障{% elif item.status == 'FAULTED' %}故障{% elif item.status == 'ARCHIVED' %}已归档{% else %}暂无法确认{% endif %}</p>
-<p>预约开放：{% if item.booking_open %}已开放{% else %}未开放{% endif %}</p>
+<p>预约开放：{% if open_for_booking is None %}暂无法确认{% elif open_for_booking %}已开放{% else %}未开放{% endif %}</p>
 <p>{{ item.description|default:"暂无描述"|linebreaksbr }}</p>
 <p>资格要求：{% if category.requires_qualification %}要求资格{% else %}无需资格{% endif %}</p>
 <p>审批方式：{% if category.approval_mode == 'MANUAL' %}人工审批{% else %}自动审批{% endif %}</p>

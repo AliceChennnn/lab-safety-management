@@ -14,6 +14,7 @@ from accounts.models import User
 from common.models import SystemWriteLock
 from common.transactions import business_transaction
 from equipment.models import Equipment, EquipmentCategory
+from fault.models import FaultReport
 from leave.models import LeaveRequest
 from notice.models import Notification
 from notice.reminder_sources import reminder_rows
@@ -193,6 +194,23 @@ class ProactiveReminderMySQLTests(BusinessMySQLTestCase):
         ReservationSlot.objects.create(reservation=other, equipment=booking.equipment, slot_start=booking.start_at)
         self.assertFalse(self.deliver(START, booking))
         self.assertFalse(Notification.objects.exists())
+
+    def test_unmarked_open_fault_suppresses_start_and_end_reminders(self):
+        booking = self.booking("Upcoming")
+        usage = self.using("In use")
+        for event, obj, device_id in ((START, booking, booking.equipment_id),
+                                      (END, usage, usage.reservation.equipment_id)):
+            self.assertTrue(reminder_rows(event, now=self.now).filter(pk=obj.pk).exists())
+            FaultReport.objects.create(equipment_id=device_id, reporter=self.member,
+                                       occurrence_stage=FaultReport.OccurrenceStage.OTHER, description="待核实")
+            self.assertFalse(self.deliver(event, obj))
+        self.assertFalse(Notification.objects.exists())
+        self.assertTrue(ActiveUsage.objects.filter(usage=usage).exists())
+
+    def test_closed_booking_switch_alone_does_not_suppress_an_ongoing_end_reminder(self):
+        usage = self.using("Closed to new bookings")
+        Equipment.objects.filter(pk=usage.reservation.equipment_id).update(booking_open=False)
+        self.assertTrue(self.deliver(END, usage))
 
     def test_effective_member_qualification_and_leave_revalidated_before_sending(self):
         grant = self.grant("Required", self.now + timedelta(hours=3))

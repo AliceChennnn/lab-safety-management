@@ -728,6 +728,20 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / LAB`、单一真实收件人、真实目标及空 `data` 调用 `notice.services.create_notification`。收件人和稳定键共同去重；历史同语义重放保留原通知及已读时间。详情中的业务链接按当时的账号、实验室、成员关系和对象权限重新核验。
 
+### M4 开放预约设备数与实际占用（A/B/C）
+
+| 查询 | 调用与返回 |
+| --- | --- |
+| `equipment.selectors.booking_open_equipment_in_lab(*, lab_id)` | 返回当前运行实验室下同属该实验室类别的开放设备 QuerySet。A 在验证统计范围后调用 `.count()`，C 的推荐在此基础上继续筛选。数据库读取失败会抛出异常，工作台应显示“暂无法确认”。 |
+| `equipment.selectors.booking_open_for_display(*, lab_id, equipment_id)` | 已验证设备归属的详情页、时段页用它查询单台设备。返回 `True`、`False` 或读取失败时的 `None`；仅确认开放时提供时段提交入口。 |
+| `usage.selectors.confirmed_actual_occupation_count_in_lab(*, lab_id)` | 调用方先验证当前实验室的统计权限。一条查询返回实际占用设备数，包括已停约或使用授权已终止但现场尚未停用的设备。任何设备占用记录矛盾、类别跨实验室错绑或读取失败均返回 `None`，显示“暂无法确认”。运行实验室确无实际占用时返回 `0`；实验室不存在或已归档时抛出 `ResourceNotFound`。 |
+| `usage.selectors.equipment_occupation_for_viewer(*, user_id, lab_id, equipment_id)` | 从已认证请求取 `user_id`。服务验证当前成员关系及设备归属，结果字典的 `state` 取 `free`、`occupied` 或 `unknown`。普通成员只在本人当前成员关系确实占用时得到 `own=True`；当地负责人可得到 `username`、`usage_id`，详情路由再次验证权限。其他成员只得状态。 |
+
+- 开放设备要求 `AVAILABLE`、`booking_open=True`，同时没有开放故障报告（`REPORTED`、`CONFIRMED`）和开放标记。没有标记的开放报告仍会阻止计入。错绑标记涉及的两台设备均排除，已关闭报告在正确移除标记后不影响计数。
+- 正常占用的开放设备可以计入；本人的资格和所选时段的预约冲突属于正式预约和推荐的后续校验。开始受阻时推荐替代设备，还须确认其当前没有实际占用或矛盾记录。
+- 只有一致的未结束使用、实际占用标记和 `IN_USE` 预约才显示“有实际占用”。授权终止后，现场仍在用的记录继续显示占用。矛盾记录或占用查询失败时显示“暂无法确认”，不可将未知设备计作空闲或由此得出零占用。查询结果是页面读取时的快照；提交预约、开始使用仍走原服务端 workflow。
+- 预约即将开始提醒和使用即将结束提醒也核对开放故障记录及标记。单独关闭预约开关不妨碍向仍在正常使用设备的成员发送结束提醒。
+
 ### M4 工作台和同类设备推荐（本地首批，供 A/B 联调）
 
 - A 的业务用户工作台可链接 `reverse("usage:current")`，无需当前实验室 ID。页面从登录账号取本人当前有效成员关系，结束登记和报告故障入口重新验证具体实验室、对象和身份。当地负责人监控继续使用 `usage:manage_list`。
@@ -751,7 +765,7 @@ C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / L
 | `has_usage_leave_conflict(*, membership_id, start_at, end_at, now)` | bool | 同成员同 lab 的未结束实际使用，预约区间重叠或存在未结束超时使用 |
 | `mark_usage_anomaly(*, usage_id, anomaly_type, occurred_at, ctx)` | UsageAnomaly | (usage,type) 唯一；首次终止授权时间/原因不可复活；通知/审计；不得释放 ActiveUsage |
 | `finish_usage(*, usage_id, condition, remark, reason, ctx)` | UsageRecord | 本人有效身份或当地负责人、确认实际安全停止；处理此前到期/超时；释放实际与完整剩余 slot；发现故障由 workflow 协调 |
-| `get_open_fault(equipment_id)` | FaultReport or None | 通过 ActiveFault，内部范围查询 |
+| `get_open_fault(equipment_id)` | FaultReport or None | 对已授权设备同时核对开放报告和 ActiveFault。两侧均无待处理记录时返回 None；缺失、重复、错绑或残留的标记抛出 ServiceUnavailable。 |
 | `report_fault(*, equipment_id, description, occurrence_stage, usage_id=None, ctx)` | FaultReportResult | 有效当地成员（或合法代结束流程），锁内校验有效实验室、设备同 lab 且非 ARCHIVED；不要求资格、有效预约、开始窗口、无请假冲突或空闲；可选 usage_id 必须由服务端核实关联及授权，不允许借此读他人记录；同设备开放事件唯一；重复提示、原报告不覆盖；C 创建 FaultReport 与 ActiveFault，返回 FaultReportResult(report, created) 供同事务的故障 workflow 完成联动 |
 | `close_fault_for_archiving(*, equipment_id, reason, ctx)` | None | 有权归档且无未结束实际使用；报废非修复 |
 | `fault.services.close_fault_for_lab_dissolution(*, equipment_id: int, ctx: OperationContext)` | `int \| None` | A01 在本次已归档的同一事务内逐设备调用，返回实际关闭的故障 ID。无开放故障返回 None |

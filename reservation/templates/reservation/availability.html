@@ -3,10 +3,16 @@
 {% block content %}
 <h1>查询预约时段</h1>
 <p>{{ equipment.name }} · {{ equipment.asset_code }}</p>
+{% if open_for_booking %}
 <form method="get" class="card">
     {% include "components/form_fields.html" %}
     <button class="button" type="submit">查询时段</button>
 </form>
 {% if result %}<p role="status">{{ result }}</p>{% endif %}
-<p><a href="{% url 'reservation:create' lab.id equipment.id %}">提交预约</a> · <a href="{% url 'reservation:mine' lab.id %}">我的预约</a></p>
+<p><a href="{% url 'reservation:create' lab.id equipment.id %}">提交预约</a></p>
+{% else %}
+<p role="status">{% if open_for_booking is None %}预约开放状态暂无法确认，请稍后再试。{% else %}当前设备未开放预约。{% endif %}</p>
+<p><a href="{% url 'fault:device_status' lab.id equipment.id %}">查看故障状态</a></p>
+{% endif %}
+<p><a href="{% url 'reservation:mine' lab.id %}">我的预约</a></p>
 {% endblock %}

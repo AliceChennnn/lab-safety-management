@@ -1,6 +1,5 @@
 from datetime import UTC, datetime
 
-from django.db.models import Q
 from django.utils.timezone import is_aware
 
 from common.context import OperationContext
@@ -18,7 +17,7 @@ from reservation.services import _completion_cutoff, release_reservation_slots
 from reservation.validation import START_GRACE_PERIOD
 
 from .models import ActiveUsage, UsageAnomaly, UsageRecord
-from .selectors import _validate_id, get_active_usage
+from .selectors import _validate_id, get_equipment_occupation_state
 
 
 def record_usage_anomaly_state(
@@ -179,20 +178,12 @@ def require_normal_usage_start(*, reservation: Reservation, now: datetime) -> No
         start_at=reservation.start_at, end_at=reservation.end_at, now=now,
     ):
         raise UsageStartBlocked("预约的剩余时段与已批准请假冲突。", "请查看本人的请假安排。")
-    active = get_active_usage(device_id)
-    if active is not None:
-        if active.reservation.status != Reservation.Status.IN_USE:
-            raise ServiceUnavailable()
+    occupation = get_equipment_occupation_state(device_id)
+    if occupation == "occupied":
         raise OccupiedForStart(
             "设备仍有未结束的实际使用。", "请联系负责人核实实际停止情况，切勿直接接手设备。",
         )
-    # A missing occupation marker must never make an unfinished use appear available.
-    if (
-        UsageRecord.objects.filter(
-            Q(reservation=reservation) | Q(reservation__equipment_id=device_id, ended_at__isnull=True),
-        ).exists()
-        or Reservation.objects.filter(equipment_id=device_id, status=Reservation.Status.IN_USE).exists()
-    ):
+    if occupation != "free" or UsageRecord.objects.filter(reservation=reservation).exists():
         raise ServiceUnavailable()
 
 
