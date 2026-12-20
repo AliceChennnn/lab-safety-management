@@ -2,22 +2,17 @@
 {% block title %}资格申请 #{{ item.id }}{% endblock %}
 {% block content %}
 <h1>资格申请 #{{ item.id }}</h1>
-<p>
-    {% if is_leader %}<a href="{% url 'qualification:request_list' lab.id %}">返回申请列表</a>
-    {% else %}<a href="{% url 'qualification:mine' lab.id %}">返回我的资格</a>{% endif %}
-</p>
+<nav class="breadcrumbs" aria-label="面包屑">
+    {% if is_leader %}<a href="{% url 'qualification:request_list' lab.id %}">资格审批</a>
+    {% else %}<a href="{% url 'qualification:mine' lab.id %}">我的资格</a>{% endif %}
+    <span aria-hidden="true">/</span><span aria-current="page">资格申请 #{{ item.id }}</span>
+</nav>
 <section class="card">
     <dl>
         <dt>申请人</dt><dd>{{ item.requested_by__username }}</dd>
         <dt>受益成员</dt><dd>{{ item.beneficiary_membership__user__username }}</dd>
         <dt>设备类别</dt><dd>{{ item.category__name }}</dd>
-        <dt>状态</dt><dd>
-            {% if item.status == 'PENDING' %}待审核
-            {% elif item.status == 'APPROVED' %}已批准
-            {% elif item.status == 'REJECTED' %}已驳回
-            {% elif item.status == 'INVALIDATED' %}已失效
-            {% else %}{{ item.status }}{% endif %}
-        </dd>
+        <dt>状态</dt><dd>{% include "components/request_status.html" with status=item.status only %}</dd>
         <dt>培训人员／确认人</dt><dd>{{ item.trainer }}</dd>
         <dt>培训完成日期</dt><dd>{{ item.training_date|date:"Y-m-d" }}</dd>
         <dt>培训证明引用或确认信息</dt><dd>{{ item.training_evidence|linebreaksbr }}</dd>
@@ -31,7 +26,7 @@
         {% endif %}
     </dl>
     {% if item.status == 'APPROVED' and is_applicant and item.granted_qualification_id %}
-    <p><a href="{% url 'qualification:my_detail' lab.id item.granted_qualification_id %}">查看已取得的资格</a></p>
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'qualification:my_detail' lab.id item.granted_qualification_id %}">查看已取得的资格</a></p>
     {% endif %}
 
 

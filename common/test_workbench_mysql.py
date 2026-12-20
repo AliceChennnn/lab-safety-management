@@ -3,7 +3,7 @@ from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
-from django.db import connection
+from django.db import OperationalError, connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -184,15 +184,35 @@ class WorkbenchMySQLTests(BusinessMySQLTestCase):
         management = data["management"]
         self.assertEqual(management["usage"], {"occupied": 1, "attention": 1, "overdue": 1})
         self.assertEqual(management["faults"], 2)
-        self.assertEqual(management["devices"]["bookable"], 1)
+        self.assertEqual(management["devices"]["bookable"], 0)
         self.assertEqual(management["devices"]["AVAILABLE"], 2)
         for url in (reverse("usage:current"), reverse("usage:manage_list", args=[self.a.pk])):
             self.assertEqual([row.pk for row in self.client.get(url).context["page_obj"]], [use.pk])
         self.assertTrue(ActiveUsage.objects.filter(pk=marker.pk).exists())
         missing = self.book(self.other, self.equipment(self.a, "无标记"), timedelta(minutes=-5), "IN_USE")
         UsageRecord.objects.create(reservation=missing, started_at=missing.start_at, start_condition="NORMAL")
-        self.assertEqual(self.home(self.a).context["management"]["usage"],
-                         {"occupied": 1, "attention": 2, "overdue": 1})
+        page = self.home(self.a)
+        self.assertEqual(page.context["management"]["usage"], {"occupied": None, "attention": 2, "overdue": 1})
+        self.assertContains(page, "实际占用设备<strong>暂无法确认</strong>")
+
+    def test_open_metric_links_to_matching_devices_regardless_of_occupied_status(self):
+        booking = self.book(self.leader, self.device, timedelta(minutes=-5), "IN_USE")
+        usage = UsageRecord.objects.create(reservation=booking, started_at=booking.start_at,
+                                          authorization_ended_at=self.now, start_condition="NORMAL")
+        ActiveUsage.objects.create(equipment=self.device, usage=usage)
+        self.equipment(self.a, "关闭预约", booking_open=False)
+        broken = self.equipment(self.a, "待检仪器")
+        FaultReport.objects.create(equipment=broken, reporter=self.leader, occurrence_stage="OTHER", status="REPORTED")
+        page = self.home(self.a)
+        self.assertContains(page, "实际占用设备<strong>1</strong>")
+        self.assertContains(page, "开放预约设备<strong>1</strong>")
+        url = reverse("equipment:equipment_list", args=[self.a.pk]) + "?booking=open"
+        self.assertContains(page, f'href="{url}"')
+        self.assertEqual([r["id"] for r in self.client.get(url).context["page_obj"]], [self.device.pk])
+        with patch("common.workbench.booking_open_equipment_in_lab", side_effect=OperationalError("test")):
+            page = self.home(self.a)
+        self.assertContains(page, "开放预约设备<strong>暂无法确认</strong>")
+        self.assertContains(page, "实际占用设备<strong>1</strong>")
 
     def test_local_announcements_and_immediate_loss_of_management(self):
         for lab, title in ((self.a, "甲公告"), (self.b, "乙公告")):

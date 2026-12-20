@@ -5,8 +5,8 @@
 <div class="card">
     <h2>{{ equipment.name }}</h2>
     {% if has_open_fault %}
-    <p>当前有未关闭的故障报告。</p>
-    {% if open_fault_id %}<p><a href="{% url 'fault:detail' lab.id open_fault_id %}">查看开放故障</a></p>{% endif %}
+    <p class="message message--warning">当前有未关闭的故障报告。</p>
+    {% if open_fault_id %}<p class="form-actions"><a class="button" href="{% url 'fault:detail' lab.id open_fault_id %}">查看开放故障</a></p>{% endif %}
     {% else %}
     <p>当前没有未关闭的故障报告。</p>
     {% endif %}

@@ -8,7 +8,7 @@
         {% if lab.is_member %}
             <a class="button" href="{% url 'org:lab_home' lab.id %}">进入实验室</a>
         {% elif pending_join_id %}
-            <p>加入申请待审批</p>
+            <p><span class="status status--warning">加入申请待审批</span></p>
             <a class="button" href="{% url 'org:my_join_request_detail' pending_join_id %}">查看加入申请</a>
         {% else %}
             <form method="post" action="{% url 'org:join_request_create' lab.id %}">

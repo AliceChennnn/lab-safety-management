@@ -1,8 +1,8 @@
 {% extends "workspace.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
-<h1>{{ title }}</h1>
-{% if lab %}<p><a href="{% url 'org:lab_home' lab.id %}">{{ lab.name }}</a></p>{% endif %}
+{% if lab %}{% url 'org:lab_home' lab.id as parent_url %}{% endif %}
+{% include "components/page_header.html" with heading=title parent_url=parent_url parent_label=lab.name %}
 {% if history %}
     <p>这里只显示本人申请时的记录。请到当前所属的实验室办理请假。</p>
 {% elif not review %}
@@ -14,7 +14,7 @@
         {% elif review %}{% url 'leave:review_detail' lab.id row.id as link %}
         {% else %}{% url 'leave:detail' lab.id row.id as link %}{% endif %}
         <h2><a href="{{ link }}">{% if review %}{{ row.membership__user__username }}{% else %}{{ row.lab_name_snapshot }}{% endif %} · 请假 #{{ row.id }}</a></h2>
-        <p>{{ row.start_at|date:"Y-m-d H:i" }} 至 {{ row.end_at|date:"Y-m-d H:i" }} · <span class="status status--info">{{ row.label }}</span></p>
+        <p>{{ row.start_at|date:"Y-m-d H:i" }} 至 {{ row.end_at|date:"Y-m-d H:i" }} · {% include "leave/status.html" with label=row.label %}</p>
     </article>
 {% empty %}<p class="empty-state">暂无请假记录。</p>{% endfor %}
 {% endblock %}

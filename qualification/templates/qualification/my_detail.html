@@ -1,18 +1,12 @@
 {% extends "workspace.html" %}
 {% block title %}我的资格详情{% endblock %}
 {% block content %}
-<h1>{{ item.category_name_snapshot }}</h1>
-<p><a href="{% url 'qualification:mine' lab.id %}">返回我的资格</a></p>
+{% url 'qualification:mine' lab.id as parent_url %}
+{% include "components/page_header.html" with heading=item.category_name_snapshot parent_url=parent_url parent_label="我的资格" only %}
 <section class="card">
     <dl>
         <dt>所属实验室</dt><dd>{{ item.lab_name_snapshot }}</dd>
-        <dt>状态</dt><dd>
-            {% if item.status == 'ACTIVE' %}有效
-            {% elif item.status == 'EXPIRED' %}已到期
-            {% elif item.status == 'REVOKED' %}已撤销
-            {% elif item.status == 'INVALIDATED' %}已失效
-            {% else %}{{ item.status }}{% endif %}
-        </dd>
+        <dt>状态</dt><dd>{% include "qualification/status.html" with status=item.status only %}</dd>
         <dt>生效时间</dt><dd>{{ item.valid_from|date:"Y-m-d H:i" }}</dd>
         <dt>到期时间</dt><dd>{% if item.expires_at %}{{ item.expires_at|date:"Y-m-d H:i" }}{% else %}永久{% endif %}</dd>
         <dt>授予时间</dt><dd>{{ item.granted_at|date:"Y-m-d H:i" }}</dd>

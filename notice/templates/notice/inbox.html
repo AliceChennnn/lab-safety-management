@@ -17,7 +17,8 @@
 <ul class="card notice-list">
     {% for row in page_obj %}
     <li class="notice-row{% if not row.read_at %} notice-row--unread{% endif %}">
-        <span class="notice-state">{% if row.read_at %}已读{% else %}未读{% endif %}</span>
+        {% if row.read_at %}<span class="status status--history">已读</span>
+        {% else %}<span class="status status--info">未读</span>{% endif %}
         <a href="{% url 'notice:notification_detail' row.id %}">{{ row.title }}</a>
         <time datetime="{{ row.created_at|date:'c' }}">{{ row.created_at|date:"Y-m-d H:i" }}</time>
     </li>

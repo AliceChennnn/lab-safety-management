@@ -154,7 +154,7 @@ class NoticePageTests(SimpleTestCase):
                 self.actor.account_type = "ADMIN" if event == "LAB_CREATION_SUBMITTED" else "BUSINESS"
                 kind = "LAB_JOIN_REQUEST" if event.startswith("LAB_JOIN_") else "LAB_CREATION_REQUEST"
                 self.binding.return_value = dict(event_type=event, target_type=kind, target_id=8, lab_id=42)
-                self.assertContains(self.client.get(DETAIL), f'href="{path}">查看关联申请')
+                self.assertContains(self.client.get(DETAIL), f'href="{path}">查看关联记录')
         rows.get_creation_review.assert_called_once_with(request_id=8)
         leader.assert_called_once_with(7, 42)
         rows.get_join_review.assert_called_once_with(lab_id=42, request_id=8)
@@ -168,11 +168,11 @@ class NoticePageTests(SimpleTestCase):
         leader = self.mock("notice.targets.require_lab_leader")
         lookup = self.mock("notice.targets.get_policy_request_in_lab", {"requested_by_id": 7})
         leader.side_effect = AccessDenied()
-        self.assertNotContains(self.client.get(DETAIL), "查看关联申请")
+        self.assertNotContains(self.client.get(DETAIL), "查看关联记录")
         leader.assert_called_once_with(7, 42)
         lookup.assert_not_called()
         leader.side_effect = None
-        self.assertContains(self.client.get(DETAIL), 'href="/labs/42/equipment/requests/8/">查看关联申请')
+        self.assertContains(self.client.get(DETAIL), 'href="/labs/42/equipment/requests/8/">查看关联记录')
         lookup.assert_called_once_with(lab_id=42, request_id=8)
 
     def test_lost_role_and_missing_target_keep_body(self):
@@ -183,14 +183,14 @@ class NoticePageTests(SimpleTestCase):
         leader.side_effect = AccessDenied()
         response = self.client.get(DETAIL)
         self.assertContains(response, "&lt;Title&gt;")
-        self.assertNotContains(response, "查看关联申请")
+        self.assertNotContains(response, "查看关联记录")
         review.assert_not_called()
         leader.side_effect = None
         review.side_effect = ResourceNotFound()
-        self.assertNotContains(self.client.get(DETAIL), "查看关联申请")
+        self.assertNotContains(self.client.get(DETAIL), "查看关联记录")
 
     def test_unsupported_and_mismatched_targets(self):
         for event, kind in (("UNKNOWN", "LAB_CREATION_REQUEST"), ("LAB_JOIN_APPROVED", "LAB_CREATION_REQUEST"),
                             ("LAB_CREATION_SUBMITTED", "LAB_CREATION_REQUEST"), ("LAB_JOIN_SUBMITTED", "LAB_JOIN_REQUEST")):
             self.binding.return_value = dict(event_type=event, target_type=kind, target_id=8, lab_id=None)
-            self.assertNotContains(self.client.get(DETAIL), "查看关联申请")
+            self.assertNotContains(self.client.get(DETAIL), "查看关联记录")

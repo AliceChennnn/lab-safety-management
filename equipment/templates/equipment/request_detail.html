@@ -1,19 +1,26 @@
 {% extends "workspace.html" %}
 {% block title %}设备安全策略申请 #{{ item.id }}{% endblock %}
 {% block content %}<h1>设备安全策略申请 #{{ item.id }}</h1>
-<p><a href="{% url 'equipment:request_list' lab.id %}">返回申请列表</a></p>
-<section class="card"><p>申请人：{{ item.requested_by__username }}</p><p>类型：{{ item.request_type }}</p><p>状态：{{ item.status }}</p>
+<nav class="breadcrumbs" aria-label="面包屑"><a href="{% url 'equipment:request_list' lab.id %}">返回申请列表</a></nav>
+<section class="card"><p>申请人：{{ item.requested_by__username }}</p><p>类型：{% include "equipment/request_type.html" with kind=item.request_type only %}</p><p>状态：{% include "components/request_status.html" with status=item.status only %}</p>
 <p>提交时间：{{ item.created_at|date:"Y-m-d H:i" }}</p><p>变更理由：{{ item.reason|linebreaksbr }}</p>
 {% if item.request_type == 'CREATE_NO_QUALIFICATION_CATEGORY' %}
-<p>名称：{{ item.proposed_changes.name }}</p><p>预约审核：{{ item.proposed_changes.approval_mode }}</p><p>培训要求：{{ item.proposed_changes.training_requirement|default:"无"|linebreaksbr }}</p><p>描述：{{ item.proposed_changes.description|default:"无"|linebreaksbr }}</p>
+<p>名称：{{ item.proposed_changes.name }}</p><p>预约审核：{% if item.proposed_changes.approval_mode == 'AUTO' %}自动审批{% elif item.proposed_changes.approval_mode == 'MANUAL' %}人工审批{% else %}暂无法确认{% endif %}</p><p>培训要求：{{ item.proposed_changes.training_requirement|default:"无"|linebreaksbr }}</p><p>描述：{{ item.proposed_changes.description|default:"无"|linebreaksbr }}</p>
 {% elif item.request_type == 'ADD_EQUIPMENT_TO_EXEMPT_CATEGORY' %}
 <p>名称：{{ item.proposed_changes.name }}</p><p>资产编号：{{ item.proposed_changes.asset_code }}</p><p>型号：{{ item.proposed_changes.model }}</p><p>位置：{{ item.proposed_changes.location }}</p><p>描述：{{ item.proposed_changes.description|default:"无"|linebreaksbr }}</p>
 {% if item.proposed_category %}<p>目标类别：<a href="{% url 'equipment:category_detail' lab.id item.proposed_category.id %}">{{ item.proposed_category.name }}</a></p>
 <p>申请时类别版本：{{ item.expected_category_version }} · 当前版本：{{ item.proposed_category.policy_version }}</p>{% else %}<p>目标类别不可用，审批时将重新核验。</p>{% endif %}
 {% else %}
-<p>目标类型：{{ item.target_type }} · 目标编号：{{ item.target_id }}</p>
+<p>目标类型：{% if item.target_type == 'CATEGORY' %}设备类别{% elif item.target_type == 'EQUIPMENT' %}设备{% else %}{{ item.target_type }}{% endif %} · 目标编号：{{ item.target_id }}</p>
 <p>原策略版本：{{ item.expected_policy_version }}{% if item.expected_training_version %} · 原培训版本：{{ item.expected_training_version }}{% endif %}{% if item.expected_target_category_version %} · 目标类别版本：{{ item.expected_target_category_version }}{% endif %}</p>
-{% for key, value in item.proposed_changes.items %}<p>{{ key }}：{{ value }}</p>{% endfor %}
+{% for key, value in item.proposed_changes.items %}
+<p>{% if key == 'approval_mode' %}预约审批：{% if value == 'AUTO' %}自动审批{% elif value == 'MANUAL' %}人工审批{% else %}{{ value }}{% endif %}
+{% elif key == 'requires_qualification' %}使用资格：{% if value %}需要{% else %}不要求{% endif %}
+{% elif key == 'training_requirement' %}培训要求：{{ value|default:"无"|linebreaksbr }}
+{% elif key == 'category_id' %}类别编号：{{ value }}
+{% elif key == 'model' %}设备型号：{{ value }}
+{% else %}{{ key }}：{{ value }}{% endif %}</p>
+{% endfor %}
 {% endif %}
 {% if item.review_reason %}<p>驳回意见：{{ item.review_reason|linebreaksbr }}</p>{% endif %}
 {% if item.status == 'APPROVED' %}<p>审批人：{{ item.reviewed_by__username|default:"-" }} · 审批时间：{{ item.reviewed_at|date:"Y-m-d H:i" }} · 生效目标编号：{{ item.target_id }}</p>{% endif %}

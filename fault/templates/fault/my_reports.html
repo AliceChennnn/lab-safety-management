@@ -2,18 +2,13 @@
 {% block title %}{% if manage %}实验室故障历史{% else %}我的故障报告{% endif %}{% endblock %}
 {% block content %}
 <h1>{% if manage %}实验室故障历史{% else %}我的故障报告{% endif %}</h1>
-<p><a class="button" href="{% url 'fault:report' lab.id %}">报告故障</a></p>
+<p class="form-actions"><a class="button" href="{% url 'fault:report' lab.id %}">报告故障</a></p>
 <ul class="card">
     {% for item in page_obj %}
     <li>
         <a href="{% url 'fault:detail' lab.id item.pk %}">{{ item.equipment.name }}</a>
         <time datetime="{{ item.reported_at|date:'c' }}">{{ item.reported_at|date:'Y-m-d H:i' }}</time>
-        <span class="status {% if item.status == 'REPORTED' or item.status == 'CONFIRMED' %}status--warning{% else %}status--history{% endif %}">
-            {% if item.status == 'REPORTED' %}已报告{% elif item.status == 'CONFIRMED' %}已确认
-            {% elif item.status == 'DISMISSED' %}已排除{% elif item.status == 'RESOLVED' %}已修复
-            {% elif item.status == 'SCRAPPED' %}已报废{% elif item.status == 'LAB_CLOSED' %}实验室解散关闭
-            {% else %}{{ item.get_status_display }}{% endif %}
-        </span>
+        {% include "fault/status.html" with status=item.status only %}
     </li>
     {% empty %}<li class="empty-state">暂无故障报告。</li>{% endfor %}
 </ul>

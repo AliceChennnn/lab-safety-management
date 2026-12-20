@@ -1,11 +1,11 @@
 {% extends "workspace.html" %}
 {% block title %}设备列表{% endblock %}
 {% block content %}<h1>{{ lab.name }} · 设备列表</h1>
-<p><a href="{% url 'equipment:category_list' lab.id %}">查看设备类别</a></p>
-<form method="get" class="card">
+<p class="form-actions"><a class="button button--secondary" href="{% url 'equipment:category_list' lab.id %}">查看设备类别</a></p>
+<form method="get" class="card filter-bar">
     {% include "components/form_fields.html" %}
     <button class="button" type="submit">搜索和筛选</button>
 </form>
 <ul class="card">{% for row in page_obj %}<li><a href="{% url 'equipment:equipment_detail' lab.id row.id %}">{{ row.name }}</a> · {{ row.asset_code }} · {{ row.category__name }}</li>
-{% empty %}<li>暂无设备。</li>{% endfor %}</ul>{% include "components/pagination.html" %}
+{% empty %}<li class="empty-state">暂无设备。</li>{% endfor %}</ul>{% include "components/pagination.html" %}
 {% endblock %}

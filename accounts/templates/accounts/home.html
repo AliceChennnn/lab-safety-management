@@ -9,8 +9,11 @@
         {% include "workbench/platform.html" %}
     {% elif account.account_type == "BUSINESS" %}
         {% if recent_page != None %}
-            {% include "components/page_header.html" with heading="近期预约" %}
-            <a href="{% url 'accounts:home' %}{% if current %}?lab_id={{ current.lab_id }}{% endif %}">返回个人工作台</a>
+            <nav class="breadcrumbs" aria-label="面包屑">
+                <a aria-label="返回个人工作台" href="{% url 'accounts:home' %}{% if current %}?lab_id={{ current.lab_id }}{% endif %}">个人工作台</a>
+                <span aria-hidden="true">/</span><span aria-current="page">近期预约</span>
+            </nav>
+            <h1>近期预约</h1>
             <section class="card">
                 <h2>全部实验室 · 共 {{ recent_page.paginator.count }} 条</h2>
                 {% include "workbench/schedule.html" with items=recent_page %}

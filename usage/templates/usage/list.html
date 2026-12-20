@@ -2,7 +2,7 @@
 {% block title %}{% if history %}本人使用历史{% else %}我的使用记录{% endif %}{% endblock %}
 {% block content %}
 <h1>{% if history %}本人使用历史{% else %}我的使用记录{% endif %}</h1>
-<p><a class="button" href="{% url 'usage:current' %}">我的当前使用</a></p>
+<p class="form-actions"><a class="button" href="{% url 'usage:current' %}">我的当前使用</a></p>
 {% if lab %}<p><a href="{% url 'org:lab_home' lab.id %}">{{ lab.name }}</a></p>{% endif %}
 {% for item in page_obj %}
 <article class="card">
@@ -17,5 +17,5 @@
 <p class="empty-state">暂无使用记录。</p>
 {% endfor %}
 {% include "components/pagination.html" %}
-{% if not history %}<p><a class="button button--secondary" href="{% url 'usage:my_history' %}">查看本人使用历史</a></p>{% endif %}
+{% if not history %}<p class="form-actions"><a class="button button--secondary" href="{% url 'usage:my_history' %}">查看本人使用历史</a></p>{% endif %}
 {% endblock %}

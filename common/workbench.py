@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 from django.core.paginator import Paginator
+from django.db import DatabaseError, transaction
 from django.db.models import Count, F, Q
 from django.utils import timezone
 
@@ -10,7 +11,7 @@ from accounts.permissions import require_platform_admin
 from audit import selectors as audit
 from audit.access import record_query_access
 from equipment.models import Equipment, EquipmentPolicyRequest
-from equipment.selectors import list_equipment_in_lab, list_policy_requests_in_lab
+from equipment.selectors import booking_open_equipment_in_lab, list_equipment_in_lab, list_policy_requests_in_lab
 from fault.models import FaultReport
 from fault.selectors import local_fault_reports
 from leave.models import LeaveRequest
@@ -25,7 +26,7 @@ from qualification.models import QualificationRequest
 from qualification.selectors import current_qualification_rows, list_qualification_requests_in_lab
 from reservation.models import Reservation
 from reservation.selectors import visible_reservations
-from usage.selectors import lab_usage_monitor_rows, my_current_usage_rows
+from usage.selectors import confirmed_actual_occupation_count_in_lab, lab_usage_monitor_rows, my_current_usage_rows
 
 
 def _reservations(memberships, now):
@@ -93,16 +94,18 @@ def _management(user_id, lab_id, now):
     reviews = _reviews(leader, now, join_count)
     monitor = lab_usage_monitor_rows(lab_id=lab_id, now=now)
     usage = monitor.aggregate(
-        # A matching marker still occupies the device after authorization ends.
-        occupied=Count("reservation__equipment_id", distinct=True,
-                       filter=Q(activeusage__equipment_id=F("reservation__equipment_id"))),
         attention=Count("pk", distinct=True, filter=Q(needs_attention=True)),
         overdue=Count("pk", distinct=True, filter=Q(is_overdue=True)),
     )
+    usage["occupied"] = confirmed_actual_occupation_count_in_lab(lab_id=lab_id)
     devices = list_equipment_in_lab(lab_id=lab_id).aggregate(
-        bookable=Count("pk", filter=Q(status=Equipment.Status.AVAILABLE, booking_open=True)),
         **{status.value: Count("pk", filter=Q(status=status)) for status in Equipment.Status},
     )
+    try:
+        with transaction.atomic():
+            devices["bookable"] = booking_open_equipment_in_lab(lab_id=lab_id).count()
+    except DatabaseError:
+        devices["bookable"] = None
     return {
         "reviews": reviews, "join_count": join_count, "pending": sum(count for _, _, count in reviews),
         "usage": usage, "devices": devices,

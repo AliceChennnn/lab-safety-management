@@ -133,7 +133,9 @@ with business_transaction(request_id=request_id) as receipt:
 
 页面清单、M2/M3 接入顺序和角色导航见 [页面信息架构与公共导航](page-navigation.md)。
 
-- 业务模板用 `{% extends "base.html" %}`。用 `title` 设置页面标题，`top_nav` 和 `sidebar` 提供导航，`content` 放主内容，`extra_head` 和 `extra_js` 分别加载页面专用样式或脚本。基础模板已加载 `base.css`、`components.css`、`common.js` 及 Django 消息组件。导航可复用 `.nav-list` 和 `.nav-link`，当前项用 `aria-current="page"`。
+- 已登录业务页面继承 `workspace.html` 复用角色导航；登录与独立结果页使用 `base.html`。用 `title` 设置页面标题，`content` 放主内容，`extra_head` 加载页面专用样式。当前导航项用 `aria-current="page"`。
+- 以设备详情为例，设备名称和面包屑保留文字链接，“申请资格”“报告故障”使用按钮样式的链接，实际变更用带 CSRF 的 POST 按钮。相关操作放进 `.form-actions`；筛选使用 GET 和 `.filter-bar`。同一路由在侧栏、工作台与详情中沿用相同功能名称。
+- 宽表在有可读名称、`tabindex="0"` 的 `.table-wrap` 内独立滚动，列头用 `th scope="col"`。详情按对象组织卡片，操作结果复用 `components/operation_result.html`，只呈现服务端已确认的事实。按钮和状态文字在窄屏可以换行。新页面可对照设备详情、预约详情及审计查询，复验键盘操作与窄屏布局。
 - 卡片用 `.card`，按钮用 `.button` 并按需加 `.button--secondary` 或 `.button--danger`。表单用 `.form-field`、`.form-help`、`.errorlist` 和 `.form-actions`，无效控件标记 `aria-invalid="true"`。数据表用 `.table-wrap` 包裹 `.data-table`。状态用 `.status` 叠加 `.status--info`、`.status--success`、`.status--warning` 或 `.status--danger`，并保留状态文字。
 - 分页用 `{% include "components/pagination.html" %}`。传入 Django 的 `page_obj`，通过带 `request` 的模板上下文保留筛选参数。保持模板自动转义，写操作使用 POST 表单并加入 `{% csrf_token %}`。导航显示在服务端授权之后决定，每个请求仍须检查对象权限。
 

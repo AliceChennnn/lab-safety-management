@@ -44,15 +44,15 @@
 <table class="data-table audit-table">
     <thead>
         <tr>
-            <th>时间</th>
-            <th>操作者</th>
-            <th>范围</th>
-            <th>事件</th>
-            <th>对象</th>
-            <th>结果</th>
-            <th>原因</th>
-            <th>来源 IP</th>
-            <th>状态快照</th>
+            <th scope="col">时间</th>
+            <th scope="col">操作者</th>
+            <th scope="col">范围</th>
+            <th scope="col">事件</th>
+            <th scope="col">对象</th>
+            <th scope="col">结果</th>
+            <th scope="col">原因</th>
+            <th scope="col">来源 IP</th>
+            <th scope="col">状态快照</th>
         </tr>
     </thead>
     <tbody>
@@ -68,7 +68,11 @@
             </td>
             <td>{{ row.action }}</td>
             <td>{% if row.target_type %}{{ row.target_type }} #{{ row.target_id }}{% else %}—{% endif %}</td>
-            <td><span class="status {% if row.result == 'SUCCESS' %}status--success{% elif row.result == 'DENIED' %}status--warning{% else %}status--danger{% endif %}">{{ row.result }}</span></td>
+            <td>
+                <span class="status {% if row.result == 'SUCCESS' %}status--success{% elif row.result == 'DENIED' %}status--warning{% else %}status--danger{% endif %}" title="{{ row.result }}">
+                    {% for code, label in result_choices %}{% if code == row.result %}{{ label }}{% endif %}{% empty %}{{ row.result }}{% endfor %}
+                </span>
+            </td>
             <td>{{ row.reason_code|default:"—" }}</td>
             <td>{{ row.source_ip|default:"—" }}</td>
             <td class="audit-snapshot">

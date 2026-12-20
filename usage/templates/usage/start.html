@@ -8,7 +8,7 @@
 {% else %}
 {% if start_deadline %}<p>开始截止时间：{{ start_deadline|date:"Y-m-d H:i" }}（不含该时刻）</p>{% endif %}
 {% if start_blocked %}
-<p>{{ start_blocked }} {{ start_suggestion }} 请返回预约详情核实状态。</p>
+<p class="message message--warning">{{ start_blocked }} {{ start_suggestion }} 请返回预约详情核实状态。</p>
 <p>发现故障时请停止操作并提交报告。本次报告不会开始使用设备。</p>
 {% else %}
 <p>请在现场检查设备后选择状态。确认正常后提交开始登记。发现故障时停止操作并提交故障报告。</p>
@@ -29,5 +29,5 @@
     <button class="button" type="submit">{% if start_blocked %}提交故障报告{% else %}确认并提交{% endif %}</button>
 </form>
 {% endif %}
-<p><a href="{% url 'reservation:my_detail' lab.id reservation.id %}">返回预约</a></p>
+<p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:my_detail' lab.id reservation.id %}">返回预约</a></p>
 {% endblock %}

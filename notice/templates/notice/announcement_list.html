@@ -1,9 +1,13 @@
 {% extends "workspace.html" %}
 {% block title %}{% if lab %}{{ lab.name }}{% else %}平台{% endif %}公告{% if manage %}管理{% endif %}{% endblock %}
 {% block content %}
+{% if lab %}
+<nav class="breadcrumbs" aria-label="面包屑"><a href="{% url 'org:lab_home' lab.id %}">{{ lab.name }}</a>
+    <span aria-hidden="true">/</span><span aria-current="page">实验室公告{% if manage %}管理{% endif %}</span>
+</nav>
+{% endif %}
 <h1>{% if lab %}{{ lab.name }} · 实验室{% else %}平台{% endif %}公告{% if manage %}管理{% endif %}</h1>
 <div class="notice-toolbar">
-    {% if lab %}<a href="{% url 'org:lab_home' lab.id %}">返回实验室</a>{% endif %}
     {% if manage %}
         <a class="button button--secondary" href="{{ list_url }}">查看已发布公告</a>
     {% elif manage_url %}
@@ -19,7 +23,10 @@
 <ul class="card notice-list">
     {% for row in page_obj %}
     <li class="notice-row">
-        <span class="notice-state">{% if manage %}{% if row.status == "WITHDRAWN" %}已撤回{% else %}已发布{% endif %}{% elif row.source == "SYSTEM" %}系统公告{% else %}手动公告{% endif %}</span>
+        {% if manage %}
+            {% if row.status == "WITHDRAWN" %}<span class="status status--history">已撤回</span>
+            {% else %}<span class="status status--success">已发布</span>{% endif %}
+        {% else %}<span class="notice-state">{% if row.source == "SYSTEM" %}系统公告{% else %}手动公告{% endif %}</span>{% endif %}
         <a href="{{ row.url }}">{{ row.title }}</a>
         <time datetime="{{ row.published_at|date:'c' }}">{{ row.published_at|date:"Y-m-d H:i" }}</time>
     </li>

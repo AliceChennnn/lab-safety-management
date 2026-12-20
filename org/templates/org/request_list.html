@@ -19,11 +19,11 @@
                 {% url 'org:my_creation_request_detail' item.id as detail %}
             {% endif %}
             <h2><a href="{{ detail }}">{% if review_lab %}{{ item.applicant__username }} 申请加入{% elif joining %}{{ item.lab__name }}{% else %}{{ item.proposed_name }}{% endif %}</a></h2>
-            <p>申请 #{{ item.id }} · {{ item.created_at|date:"Y-m-d H:i" }} {% include "org/request_status.html" %}</p>
+            <p>申请 #{{ item.id }} · {{ item.created_at|date:"Y-m-d H:i" }} {% include "components/request_status.html" with status=item.status only %}</p>
             {% if platform %}<p>申请人：{{ item.applicant__username }}</p>{% endif %}
         </article>
     {% empty %}
-        <p>暂无{% if joining %}加入{% else %}创建{% endif %}申请。</p>
+        <p class="empty-state">暂无{% if joining %}加入{% else %}创建{% endif %}申请。</p>
     {% endfor %}
     {% include "components/pagination.html" %}
 {% endblock %}

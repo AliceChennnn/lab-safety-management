@@ -1,0 +1,11 @@
+{% if status == "PENDING" %}
+    <span class="status status--warning" data-status="{{ status }}">待审核</span>
+{% elif status == "APPROVED" %}
+    <span class="status status--success" data-status="{{ status }}">已批准</span>
+{% elif status == "REJECTED" %}
+    <span class="status status--history" data-status="{{ status }}">已驳回</span>
+{% elif status == "INVALIDATED" %}
+    <span class="status status--history" data-status="{{ status }}">已失效</span>
+{% else %}
+    <span class="status status--warning">暂无法确认</span>
+{% endif %}

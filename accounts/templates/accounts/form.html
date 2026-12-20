@@ -2,7 +2,7 @@
 {% load static %}
 {% block title %}{{ title }}{% endblock %}
 {% block extra_head %}
-    <link rel="stylesheet" href="{% static 'css/account-form.css' %}?v=m4-a1">
+    <link rel="stylesheet" href="{% static 'css/account-form.css' %}?v=m4-a3">
 {% endblock %}
 {% block content %}
 <div class="account-panel{% if not form %} account-panel--error{% endif %}">
@@ -27,14 +27,14 @@
         {% if form %}
             <form method="post">
                 {% csrf_token %}
-                {{ form.as_p }}
+                {% include "components/form_fields.html" %}
                 <button class="button" type="submit">{{ title }}</button>
             </form>
         {% endif %}
         <nav aria-label="账号入口">
-            <a href="{% url 'accounts:login' %}">业务登录</a>
-            <a href="{% url 'accounts:platform_login' %}">平台登录</a>
-            <a href="{% url 'accounts:register' %}">注册业务账号</a>
+            <a class="button button--secondary button--compact" href="{% url 'accounts:login' %}">业务登录</a>
+            <a class="button button--secondary button--compact" href="{% url 'accounts:platform_login' %}">平台登录</a>
+            <a class="button button--secondary button--compact" href="{% url 'accounts:register' %}">注册业务账号</a>
         </nav>
     </div>
 </div>

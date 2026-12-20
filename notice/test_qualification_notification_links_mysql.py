@@ -68,7 +68,7 @@ class QualificationNotificationLinksMySQLTests(BusinessMySQLTestCase):
             detail = client.get(expected)
             self.assertEqual(detail.status_code, 200)
         else:
-            self.assertNotContains(page, "查看关联申请")
+            self.assertNotContains(page, "查看关联记录")
         before = row.read_at
         row.refresh_from_db()
         self.assertEqual(row.read_at, before)

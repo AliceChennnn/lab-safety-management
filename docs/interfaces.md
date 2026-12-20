@@ -24,7 +24,7 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 | 本人待审 | `list_my_creation_requests`、`list_my_join_requests`、`pending_leaves`、预约可见状态 | 创建、加入、请假、预约、本人资格和本人作为当地负责人提交的设备策略分开计数。待审总数不受近期预约窗口限制 |
 | 当前实验室 | `selected_lab`、`recent_announcements`、`require_lab_leader` | 已发布公告取最近 3 条，负责人通过当地重验后才查管理区 |
 | 待我审批 | `pending_join_count`、`list_qualification_requests_in_lab`、`visible_reservations`、`list_policy_requests_in_lab`、`pending_reviews` | 链接五个原列表，只数待审子集。交叉审批排除本人，资格按有效受益关系、培训版本及申请期限筛选，策略发起人须仍是有效负责人。审批操作仍由各模块复核 |
-| 设备、故障、使用 | `list_equipment_in_lab`、`local_fault_reports`、`my_current_usage_rows(user_id=…, now=…)`、`lab_usage_monitor_rows(lab_id=…, now=…)` | 正常且开放才计入开放设备。按状态分别统计设备，故障取 `OPEN_STATUSES`。本人跳 `usage:current`。管理统计未结束且标记匹配的设备，异常按 `needs_attention` 去重，超时为子集，跳 `usage:manage_list` |
+| 设备、故障、使用 | `booking_open_equipment_in_lab`、`confirmed_actual_occupation_count_in_lab`（见 §7）、`local_fault_reports`、`my_current_usage_rows`、`lab_usage_monitor_rows` | 开放设备指标链接到同实验室已开放设备筛选。实际占用独立计数，授权终止后仍占用；证据矛盾或指标读取失败显示“暂无法确认”。设备按健康状态另计，待处理故障取 `OPEN_STATUSES`，使用异常按 `needs_attention` 去重，超时为子集。 |
 | 平台治理 | `pending_creation_count`、`active_lab_counts`、`require_platform_admin`、`list_platform_audit_logs`、`record_query_access` | ACTIVE 实验室用有效负责人相关子查询，账号只数启用 BUSINESS。最近 5 条审计只传时间、动作、结果，按摘要实际展示数留痕，沿用 §8 的审计写入边界 |
 
 ### 事务接口

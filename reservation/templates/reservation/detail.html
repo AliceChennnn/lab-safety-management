@@ -1,8 +1,8 @@
 {% extends "workspace.html" %}
 {% block title %}预约详情{% endblock %}
 {% block content %}
-<h1>预约详情</h1>
-<p><a href="{% if manage %}{% url 'reservation:manage_list' lab.id %}{% else %}{% url 'reservation:mine' lab.id %}{% endif %}">返回预约列表</a></p>
+{% if manage %}{% url 'reservation:manage_list' lab.id as parent_url %}{% else %}{% url 'reservation:mine' lab.id as parent_url %}{% endif %}
+{% include "components/page_header.html" with heading="预约详情" parent_url=parent_url parent_label="预约列表" only %}
 <section class="card">
     <h2>{{ item.equipment_name_snapshot }}</h2>
     {% if manage %}<p>预约人 {{ item.membership.user.username }}</p>{% endif %}
@@ -14,16 +14,16 @@
     {% if equipment_faulted %}<p class="message message--danger">设备状态为疑似故障或故障，请停止相关操作并联系负责人。</p>{% endif %}
     {% if start_message %}<p class="message message--warning">{{ start_message }}</p>{% endif %}
     {% if start_suggestion %}<p>{{ start_suggestion }} 请在开始截止前刷新状态，也可主动取消预约。</p>{% endif %}
-    {% if can_start %}<p><a class="button" href="{% url 'usage:start' lab.id item.id %}">开始登记</a> · 提交时将重新校验当前条件。</p>{% endif %}
+    {% if can_start %}<p class="form-actions"><a class="button" href="{% url 'usage:start' lab.id item.id %}">开始登记</a> · 提交时将重新校验当前条件。</p>{% endif %}
     {% if can_find_slot %}<p>{% if item.equipment.booking_open %}<a class="button button--secondary" href="{% url 'reservation:availability' lab.id item.equipment_id %}">查询其他时段</a> {% endif %}<a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">选择其他设备</a></p>{% endif %}
-    {% if item.usagerecord %}<p><a class="button button--secondary" href="{% url 'usage:my_detail' lab.id item.usagerecord.id %}">查看使用记录</a></p>{% endif %}
+    {% if item.usagerecord %}<p class="form-actions"><a class="button button--secondary" href="{% url 'usage:my_detail' lab.id item.usagerecord.id %}">查看使用记录</a></p>{% endif %}
 {% endif %}
 {% if can_review %}
 <form method="post" action="{% url 'reservation:approve' lab.id item.id %}">
     {% csrf_token %}<button class="button" type="submit">批准预约</button>
 </form>
 <form method="post" action="{% url 'reservation:reject' lab.id item.id %}">
-    {% csrf_token %}{% include "components/form_fields.html" %}<button class="button" type="submit">驳回预约</button>
+    {% csrf_token %}{% include "components/form_fields.html" %}<button class="button button--secondary" type="submit">驳回预约</button>
 </form>
 {% endif %}
 {% if item.visible_status == "PENDING" or item.visible_status == "APPROVED" %}
@@ -33,7 +33,7 @@
 </form>
 {% endif %}
 {% if item.equipment.status != "ARCHIVED" %}
-<p><a class="button button--secondary" href="{% url 'fault:report' lab.id %}?equipment_id={{ item.equipment_id }}">报告设备故障</a></p>
+<p class="form-actions"><a class="button button--secondary" href="{% url 'fault:report' lab.id %}?equipment_id={{ item.equipment_id }}">报告设备故障</a></p>
 {% else %}<p>设备已归档，无法提交新的故障报告。</p>{% endif %}
 </section>
 {% endblock %}

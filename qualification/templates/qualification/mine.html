@@ -2,34 +2,28 @@
 {% block title %}我的资格{% endblock %}
 {% block content %}
 <h1>{{ lab.name }} · 我的资格</h1>
-<p>
+<p class="form-actions">
     <a class="button" href="{% url 'qualification:request_create' lab.id %}">申请资格</a>
-    <a class="button button--secondary" href="{% url 'qualification:my_history' %}">本人历史资格</a>
+    <a class="button button--secondary" href="{% url 'qualification:my_history' %}">本人资格历史</a>
     {% if leader %}
     <a class="button button--secondary" href="{% url 'qualification:request_list' lab.id %}">资格审批</a>
-    <a class="button button--secondary" href="{% url 'qualification:grant' lab.id %}">直接授予</a>
+    <a class="button button--secondary" href="{% url 'qualification:grant' lab.id %}">直接授予资格</a>
     {% endif %}
 </p>
 <div class="table-wrap" tabindex="0" role="region" aria-label="我的资格表格">
     <table class="data-table">
         <thead>
-        <tr><th>设备类别</th><th>状态</th><th>生效时间</th><th>到期时间</th><th>培训版本</th><th>详情</th></tr>
+        <tr><th scope="col">设备类别</th><th scope="col">状态</th><th scope="col">生效时间</th><th scope="col">到期时间</th><th scope="col">培训版本</th><th scope="col">详情</th></tr>
         </thead>
         <tbody>
         {% for row in page_obj %}
         <tr>
             <td>{{ row.category_name_snapshot }}</td>
-            <td><span class="status {% if row.status == 'ACTIVE' or row.status == 'APPROVED' %}status--success{% elif row.status == 'PENDING' %}status--warning{% else %}status--history{% endif %}">
-                {% if row.status == 'ACTIVE' %}有效
-                {% elif row.status == 'EXPIRED' %}已到期
-                {% elif row.status == 'REVOKED' %}已撤销
-                {% elif row.status == 'INVALIDATED' %}已失效
-                {% else %}{{ row.status }}{% endif %}
-            </span></td>
+            <td>{% include "qualification/status.html" with status=row.status only %}</td>
             <td>{{ row.valid_from|date:"Y-m-d H:i" }}</td>
             <td>{% if row.expires_at %}{{ row.expires_at|date:"Y-m-d H:i" }}{% else %}永久{% endif %}</td>
             <td>{{ row.training_version }}</td>
-            <td><a href="{% url 'qualification:my_detail' lab.id row.id %}">查看</a></td>
+            <td><a class="button button--secondary button--compact" href="{% url 'qualification:my_detail' lab.id row.id %}">查看</a></td>
         </tr>
         {% empty %}
         <tr><td class="empty-state" colspan="6">当前没有有效资格。可通过“申请资格”提交线下培训确认。</td></tr>

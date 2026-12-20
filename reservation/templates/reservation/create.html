@@ -9,5 +9,5 @@
     {% include "components/form_fields.html" %}
     <button class="button" type="submit">提交预约</button>
 </form>
-<p><a href="{% url 'reservation:availability' lab.id equipment.id %}">返回时段查询</a></p>
+<p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:availability' lab.id equipment.id %}">返回时段查询</a></p>
 {% endblock %}

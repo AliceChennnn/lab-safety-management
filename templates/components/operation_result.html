@@ -4,7 +4,7 @@
     <section class="card operation-result">
         {% include "components/page_header.html" with heading=result_heading|default:"访问提示" only %}
         {% if result_facts %}
-            <ul aria-label="本次操作结果">
+            <ul class="record-list" aria-label="本次操作结果">
                 {% for fact in result_facts %}<li>{{ fact }}</li>{% endfor %}
             </ul>
         {% else %}
@@ -13,7 +13,7 @@
         {% if result_hint %}<p>{{ result_hint }}</p>{% endif %}
         <div class="form-actions">
             {% if result_url %}<a class="button" href="{{ result_url }}">{{ result_label }}</a>{% endif %}
-            <a class="button button--secondary" href="{% url 'accounts:home' %}">{% if platform %}返回平台主页{% else %}返回账号主页{% endif %}</a>
+            <a class="button button--secondary" href="{% url 'accounts:home' %}">返回工作台</a>
         </div>
     </section>
 {% endblock %}

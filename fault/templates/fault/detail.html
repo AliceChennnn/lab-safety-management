@@ -5,12 +5,12 @@
 <dl class="card">
     <dt>设备</dt><dd>{{ item.equipment.name }}</dd>
     <dt>报告时间</dt><dd><time datetime="{{ item.reported_at|date:'c' }}">{{ item.reported_at|date:'Y-m-d H:i' }}</time></dd>
-    <dt>发生阶段</dt><dd>{{ item.get_occurrence_stage_display }}</dd>
-    <dt>状态</dt><dd>{{ item.get_status_display }}</dd>
+    <dt>发生阶段</dt><dd>{% if item.occurrence_stage == 'BEFORE' %}使用前{% elif item.occurrence_stage == 'DURING' %}使用中{% elif item.occurrence_stage == 'AFTER' %}使用后{% else %}其他{% endif %}</dd>
+    <dt>状态</dt><dd>{% include "fault/status.html" with status=item.status only %}</dd>
     <dt>故障现象</dt><dd>{{ item.description|linebreaksbr }}</dd>
     {% if leader %}
     <dt>资产编号</dt><dd>{{ item.equipment.asset_code }}</dd>
-    <dt>当前预约</dt><dd>{% if item.equipment.booking_open %}已开放{% else %}已关闭{% endif %}</dd>
+    <dt>设备预约开关</dt><dd>{% if item.equipment.booking_open %}已开启{% else %}已关闭{% endif %}</dd>
     {% if item.confirmed_at %}<dt>确认记录</dt><dd>{{ item.confirmed_at|date:"Y-m-d H:i" }} · {{ item.confirmation_note|linebreaksbr }}</dd>{% endif %}
     {% if item.closed_at %}<dt>关闭记录</dt><dd>{{ item.closed_at|date:"Y-m-d H:i" }} · {{ item.closure_note|linebreaksbr }}</dd>{% endif %}
     {% if item.booking_recovery %}<dt>恢复预约</dt><dd>{{ item.booking_recovery.reopened_at|date:"Y-m-d H:i" }}</dd>{% endif %}
@@ -32,7 +32,9 @@
     </form>
 </section>
 {% endif %}
-{% if leader %}<p><a href="{% url 'fault:lab_history' lab.id %}">返回实验室故障历史</a></p>{% endif %}
-<p><a href="{% url 'fault:device_status' lab.id item.equipment_id %}">查询设备故障状态</a></p>
-<p><a href="{% url 'fault:my_reports' lab.id %}">返回我的故障报告</a></p>
+<p class="form-actions">
+    <a class="button button--secondary" href="{% url 'fault:device_status' lab.id item.equipment_id %}">查询设备故障状态</a>
+    {% if leader %}<a class="button button--secondary" href="{% url 'fault:lab_history' lab.id %}">返回实验室故障历史</a>{% endif %}
+    <a class="button button--secondary" href="{% url 'fault:my_reports' lab.id %}">返回我的故障报告</a>
+</p>
 {% endblock %}

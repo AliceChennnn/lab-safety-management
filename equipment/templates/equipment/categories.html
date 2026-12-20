@@ -2,11 +2,11 @@
 {% block title %}设备类别{% endblock %}
 {% block content %}
 <h1>{{ lab.name }} · 设备类别</h1>
-<p><a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">查看全部设备</a>
+<p class="form-actions"><a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">查看全部设备</a>
 {% if leader %}<a class="button" href="{% url 'equipment:category_create' lab.id %}">新增类别</a>
-<a class="button button--secondary" href="{% url 'equipment:request_list' lab.id %}">新增申请与审批</a>{% endif %}</p>
+<a class="button button--secondary" href="{% url 'equipment:request_list' lab.id %}">设备策略审批</a>{% endif %}</p>
 <ul class="card">{% for row in page_obj %}
 <li><a href="{% url 'equipment:category_detail' lab.id row.id %}">{{ row.name }}</a> · {% if row.requires_qualification %}需要资格{% else %}不要求资格{% endif %}</li>
-{% empty %}<li>暂无设备类别。</li>{% endfor %}</ul>
+{% empty %}<li class="empty-state">暂无设备类别。</li>{% endfor %}</ul>
 {% include "components/pagination.html" %}
 {% endblock %}

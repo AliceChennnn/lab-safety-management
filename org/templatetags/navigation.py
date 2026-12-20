@@ -109,7 +109,7 @@ def workspace_navigation(context):
             ("usage:my_history", "使用历史"),
         ])
     messages = [
-        ("notice:inbox", "通知中心", "notice:notification_detail"),
+        ("notice:inbox", "我的通知", "notice:notification_detail"),
         ("announcements:list", "平台公告", "announcements:detail"),
     ]
     if platform:

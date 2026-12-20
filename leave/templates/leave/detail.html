@@ -1,7 +1,14 @@
 {% extends "workspace.html" %}
 {% block title %}请假 #{{ row.id }}{% endblock %}
 {% block content %}
-<h1>请假 #{{ row.id }} · {{ label }}</h1>
+{% if history %}{% url 'leave:history' as back %}
+{% elif review %}{% url 'leave:reviews' lab.id as back %}
+{% else %}{% url 'leave:mine' lab.id as back %}{% endif %}
+<nav class="breadcrumbs" aria-label="面包屑">
+    <a href="{{ back }}">{% if history %}我的请假历史{% elif review %}请假审批{% else %}我的请假{% endif %}</a>
+    <span aria-hidden="true">/</span><span aria-current="page">请假 #{{ row.id }}</span>
+</nav>
+<h1>请假 #{{ row.id }} {% include "leave/status.html" %}</h1>
 <section class="card">
     <h2>{{ row.lab_name_snapshot }}</h2>
     {% if review %}<p>申请人 {{ row.membership__user__username }}</p>{% endif %}
@@ -11,27 +18,24 @@
     {% elif row.status == "CANCELLED" or row.status == "TERMINATED" %}
         <p>记录截止 {{ row.effective_end_at|date:"Y-m-d H:i:s" }}，此记录已无效。</p>
     {% endif %}
-    <p>请假原因</p><p>{{ row.reason|linebreaksbr }}</p>
+    <h3>请假原因</h3><p>{{ row.reason|linebreaksbr }}</p>
     {% if row.approval_method == "SOLE_LEADER" %}<p>唯一负责人免审批</p>{% endif %}
     {% if row.reviewed_at %}<p>处理时间 {{ row.reviewed_at|date:"Y-m-d H:i:s" }}</p>{% endif %}
-    {% if row.review_reason %}<p>驳回原因</p><p>{{ row.review_reason|linebreaksbr }}</p>{% endif %}
+    {% if row.review_reason %}<h3>驳回原因</h3><p>{{ row.review_reason|linebreaksbr }}</p>{% endif %}
 {% if decide %}
+    <h3>审批操作</h3>
     <p>批准会取消申请人在本实验室与请假重叠的整笔未执行预约。</p>
-    <form method="post" action="{% url 'leave:approve' lab.id row.id %}">{% csrf_token %}<button class="button">批准</button></form>
+    <form method="post" action="{% url 'leave:approve' lab.id row.id %}">{% csrf_token %}<button class="button" type="submit">批准</button></form>
     <form method="post" action="{% url 'leave:reject' lab.id row.id %}">
         {% csrf_token %}{% include "components/form_fields.html" %}
-        <button class="button button--secondary">驳回</button>
+        <button class="button button--danger" type="submit">驳回</button>
     </form>
 {% elif withdraw %}
-    <form method="post" action="{% url 'leave:withdraw' lab.id row.id %}">{% csrf_token %}<button class="button">撤回申请</button></form>
+    <form class="form-actions" method="post" action="{% url 'leave:withdraw' lab.id row.id %}">{% csrf_token %}<button class="button button--secondary" type="submit">撤回申请</button></form>
 {% elif cancel %}
-    <form method="post" action="{% url 'leave:cancel' lab.id row.id %}">{% csrf_token %}<button class="button">取消请假</button></form>
+    <form class="form-actions" method="post" action="{% url 'leave:cancel' lab.id row.id %}">{% csrf_token %}<button class="button button--danger" type="submit">取消请假</button></form>
 {% elif early %}
-    <form method="post" action="{% url 'leave:early' lab.id row.id %}">{% csrf_token %}<button class="button">提前结束</button></form>
+    <form class="form-actions" method="post" action="{% url 'leave:early' lab.id row.id %}">{% csrf_token %}<button class="button button--secondary" type="submit">提前结束</button></form>
 {% endif %}
 </section>
-{% if history %}{% url 'leave:history' as back %}
-{% elif review %}{% url 'leave:reviews' lab.id as back %}
-{% else %}{% url 'leave:mine' lab.id as back %}{% endif %}
-<p><a href="{{ back }}">返回列表</a></p>
 {% endblock %}

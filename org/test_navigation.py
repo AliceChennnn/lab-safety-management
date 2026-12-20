@@ -133,7 +133,7 @@ class NavigationTests(SimpleTestCase):
             notice = render_to_string("notice/notification_detail.html", {
                 "item": {"id": 7}, "target_url": target,
             }, self.request(reverse("notice:notification_detail", args=[7])))
-            self.assertIn('aria-current="page">通知中心', notice)
+            self.assertIn('aria-current="page">我的通知', notice)
             self.assertIn(f'href="{target}"', notice)
             html = render_to_string("usage/detail.html", {
                 "lab": lab, "item": {"id": 8, "reservation": {"equipment_id": 1}},

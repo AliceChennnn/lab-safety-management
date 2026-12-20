@@ -10,10 +10,10 @@
     {% if labs.unstaffed %}<p class="message message--warning">有 {{ labs.unstaffed }} 个运行中实验室缺少有效负责人，请核查负责人或账号状态。</p>{% endif %}
     {% if not pending_count and not labs.unstaffed %}<p class="board-note">暂无治理待办。</p>{% endif %}
     <nav class="board-links" aria-label="平台快捷入口">
-        <a href="{% url 'org:creation_review_list' %}">实验室创建审批{% include "components/pending_badge.html" %}</a>
-        <a href="{% url 'accounts:platform_accounts' %}">账号管理</a>
-        <a href="{% url 'org:governance_labs' %}">实验室治理</a>
-        <a href="{% url 'audit:platform_list' %}">审计查询</a>
+        <a class="button button--secondary button--compact" href="{% url 'org:creation_review_list' %}">实验室创建审批{% include "components/pending_badge.html" %}</a>
+        <a class="button button--secondary button--compact" href="{% url 'accounts:platform_accounts' %}">账号管理</a>
+        <a class="button button--secondary button--compact" href="{% url 'org:governance_labs' %}">实验室治理</a>
+        <a class="button button--secondary button--compact" href="{% url 'audit:platform_list' %}">审计查询</a>
     </nav>
 </section>
 <section class="card">

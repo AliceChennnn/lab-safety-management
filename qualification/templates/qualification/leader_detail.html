@@ -2,17 +2,23 @@
 {% block title %}资格详情{% endblock %}
 {% block content %}
 <h1>{{ lab.name }} · 资格 #{{ qualification.id }}</h1>
-<p>成员：{{ qualification.username }}；类别：{{ qualification.category_name }}；
-状态：{{ qualification.status }}{% if qualification.invalidated_reason %}（{{ qualification.invalidated_reason }}）{% endif %}</p>
-<p>培训版本：{{ qualification.training_version }}；有效期：{{ qualification.valid_from }} 至
-{{ qualification.expires_at|default:"永久" }}；授予时间：{{ qualification.granted_at }}</p>
+<dl class="card">
+    <dt>成员</dt><dd>{{ qualification.username }}</dd>
+    <dt>设备类别</dt><dd>{{ qualification.category_name }}</dd>
+    <dt>状态</dt><dd>{% include "qualification/status.html" with status=qualification.status only %}</dd>
+    {% if qualification.invalidated_reason %}<dt>终止原因</dt><dd>{% include "qualification/end_reason.html" with reason=qualification.invalidated_reason only %}</dd>{% endif %}
+    <dt>培训版本</dt><dd>{{ qualification.training_version }}</dd>
+    <dt>生效时间</dt><dd>{{ qualification.valid_from|date:"Y-m-d H:i" }}</dd>
+    <dt>到期时间</dt><dd>{% if qualification.expires_at %}{{ qualification.expires_at|date:"Y-m-d H:i" }}{% else %}永久{% endif %}</dd>
+    <dt>授予时间</dt><dd>{{ qualification.granted_at|date:"Y-m-d H:i" }}</dd>
+</dl>
 {% if qualification.status == "ACTIVE" %}
 <form method="post" action="{% url 'qualification:revoke' lab.id qualification.id %}" class="card">
 {% csrf_token %}
 <p>主动撤销将终止当前资格并联动未执行预约及实际使用重评，历史记录不会删除。</p>
-<button class="button" type="submit">确认主动撤销资格</button>
+<button class="button button--danger" type="submit">确认主动撤销资格</button>
 </form>
 {% endif %}
-<p><a class="button" href="{% url 'qualification:regrant' lab.id qualification.id %}">重新授予／变更期限</a>
+<p class="form-actions"><a class="button" href="{% url 'qualification:regrant' lab.id qualification.id %}">重新授予／变更期限</a>
 <a class="button button--secondary" href="{% url 'qualification:leader_list' lab.id %}">返回资格管理</a></p>
 {% endblock %}

@@ -1,29 +1,60 @@
 {% extends "workspace.html" %}
 {% block title %}{{ item.name }}{% endblock %}
-{% block content %}<h1>{{ item.name }}</h1>
-<p><a href="{% url 'equipment:equipment_list' lab.id %}">返回设备列表</a></p>
-<section class="card"><p>资产编号：{{ item.asset_code }}</p><p>类别：<a href="{% url 'equipment:category_detail' lab.id item.category_id %}">{{ item.category__name }}</a></p>
-<p>型号：{{ item.model|default:"未填写" }}</p><p>位置：{{ item.location|default:"未填写" }}</p>
-<p>设备健康状态：{% if item.status == 'AVAILABLE' %}健康{% elif item.status == 'SUSPECTED_FAULT' %}疑似故障{% elif item.status == 'FAULTED' %}故障{% elif item.status == 'ARCHIVED' %}已归档{% else %}暂无法确认{% endif %}</p>
-<p>预约开放：{% if open_for_booking is None %}暂无法确认{% elif open_for_booking %}已开放{% else %}未开放{% endif %}</p>
-<p>{{ item.description|default:"暂无描述"|linebreaksbr }}</p>
-<p>资格要求：{% if category.requires_qualification %}要求资格{% else %}无需资格{% endif %}</p>
-<p>审批方式：{% if category.approval_mode == 'MANUAL' %}人工审批{% else %}自动审批{% endif %}</p>
-{% if category.training_requirement %}<p>培训要求：{{ category.training_requirement|linebreaksbr }}</p>{% endif %}
-{% if category.requires_qualification %}
-<p>本人资格：{% if grant %}当前有效，{% if grant.expires_at %}有效至 {{ grant.expires_at }}{% else %}永久有效{% endif %}{% else %}当前无有效资格{% endif %}</p>
-{% if latest_qualification_request %}<p><a href="{% url 'qualification:request_detail' lab.id latest_qualification_request.id %}">{% if pending_qualification %}查看待审资格申请{% else %}查看最近资格申请{% endif %}</a> · {% if latest_qualification_request.status == 'PENDING' %}待审核{% elif latest_qualification_request.status == 'APPROVED' %}已批准{% elif latest_qualification_request.status == 'REJECTED' %}已驳回{% else %}已失效{% endif %}</p>{% endif %}
-{% if not pending_qualification and not grant and item.status != 'ARCHIVED' %}<p><a href="{% url 'qualification:request_create' lab.id %}?category={{ item.category_id }}">申请资格</a></p>{% endif %}
+{% block content %}
+{% url 'equipment:equipment_list' lab.id as list_url %}
+{% include "components/page_header.html" with heading=item.name parent_url=list_url parent_label="设备列表" only %}
+<section class="card" aria-label="设备详情">
+    <dl>
+        <dt>资产编号</dt><dd>{{ item.asset_code }}</dd>
+        <dt>类别</dt><dd><a href="{% url 'equipment:category_detail' lab.id item.category_id %}">{{ item.category__name }}</a></dd>
+        <dt>型号</dt><dd>{{ item.model|default:"未填写" }}</dd>
+        <dt>位置</dt><dd>{{ item.location|default:"未填写" }}</dd>
+        <dt>描述</dt><dd>{{ item.description|default:"暂无描述"|linebreaksbr }}</dd>
+    </dl>
+    <p>{% include "equipment/health_status.html" with status=item.status labelled=True only %}</p>
+    <p><span class="status {% if open_for_booking is None %}status--warning{% elif open_for_booking %}status--success{% else %}status--history{% endif %}">预约开放：{% if open_for_booking is None %}暂无法确认{% elif open_for_booking %}已开放{% else %}未开放{% endif %}</span></p>
+    <p><span class="status {% if occupation.state == 'occupied' %}status--info{% elif occupation.state == 'free' %}status--history{% else %}status--warning{% endif %}">实际占用：{% if occupation.state == 'occupied' %}有实际占用{% elif occupation.state == 'free' %}无实际占用{% else %}暂无法确认{% endif %}</span></p>
+    {% if occupation.username %}
+        <p>当前使用者：{{ occupation.username }}</p>
+        <p class="form-actions"><a class="button button--secondary" href="{% url 'usage:manage_detail' lab.id occupation.usage_id %}">查看使用管理详情</a></p>
+    {% elif occupation.own %}
+        <p class="form-actions"><a class="button button--secondary" href="{% url 'usage:current' %}">我的当前使用</a></p>
+    {% endif %}
+    <p class="muted">当前状态仅供参考，预约及开始使用时仍需重新校验。</p>
+    <p class="form-actions">
+        {% if item.status != 'ARCHIVED' %}<a class="button" href="{% url 'reservation:availability' lab.id item.id %}">查询预约时段</a>{% endif %}
+        <a class="button button--secondary" href="{% url 'fault:device_status' lab.id item.id %}">故障状态</a>
+        {% if item.status != 'ARCHIVED' %}<a class="button button--secondary" href="{% url 'fault:report' lab.id %}?equipment_id={{ item.id }}">报告故障</a>{% endif %}
+    </p>
+</section>
+<section class="card">
+    <h2>预约条件</h2>
+    <p>资格要求：{% if category.requires_qualification %}要求资格{% else %}无需资格{% endif %}</p>
+    <p>审批方式：{% if category.approval_mode == 'MANUAL' %}人工审批{% else %}自动审批{% endif %}</p>
+    {% if category.training_requirement %}<p>培训要求：{{ category.training_requirement|linebreaksbr }}</p>{% endif %}
+    {% if category.requires_qualification %}
+        <p>本人资格：{% if grant %}当前有效，{% if grant.expires_at %}有效至 {{ grant.expires_at|date:"Y-m-d H:i" }}{% else %}永久有效{% endif %}{% else %}当前无有效资格{% endif %}</p>
+        {% if latest_qualification_request %}
+            <p class="form-actions">
+                <a class="button button--secondary" href="{% url 'qualification:request_detail' lab.id latest_qualification_request.id %}">{% if pending_qualification %}查看待审资格申请{% else %}查看最近资格申请{% endif %}</a>
+                {% include "components/request_status.html" with status=latest_qualification_request.status only %}
+            </p>
+        {% endif %}
+        {% if not pending_qualification and not grant and item.status != 'ARCHIVED' %}
+            <p class="form-actions"><a class="button" href="{% url 'qualification:request_create' lab.id %}?category={{ item.category_id }}">申请资格</a></p>
+        {% endif %}
+    {% endif %}
+</section>
+{% if leader and item.status != 'ARCHIVED' %}
+<section class="card">
+    <h2>设备维护</h2>
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a></p>
+    <form method="post" action="{% url 'equipment:equipment_archive' lab.id item.id %}">
+        {% csrf_token %}
+        <p>普通归档不可恢复；存在实际占用或未关闭故障时将被拒绝。</p>
+        <label><input type="checkbox" name="confirm" value="true"> 确认永久归档</label>
+        <div class="form-actions"><button class="button button--danger" type="submit">归档设备</button></div>
+    </form>
+</section>
 {% endif %}
-<p>实际占用：{% if occupation.state == 'occupied' %}有实际占用{% elif occupation.state == 'free' %}无实际占用{% else %}暂无法确认{% endif %}</p>
-{% if occupation.username %}<p>当前使用者：{{ occupation.username }} · <a href="{% url 'usage:manage_detail' lab.id occupation.usage_id %}">查看使用管理详情</a></p>{% elif occupation.own %}<p><a href="{% url 'usage:current' %}">我的当前使用</a></p>{% endif %}
-<p>当前状态仅供参考，预约及开始使用时仍需重新校验。</p></section>
-<p>{% if item.status != 'ARCHIVED' %}<a href="{% url 'reservation:availability' lab.id item.id %}">查询预约时段</a> · {% endif %}
-<a href="{% url 'fault:device_status' lab.id item.id %}">故障状态</a>
-{% if item.status != 'ARCHIVED' %} · <a href="{% url 'fault:report' lab.id %}?equipment_id={{ item.id }}">报告故障</a>{% endif %}</p>
-{% if leader and item.status != 'ARCHIVED' %}<p><a class="button" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a></p>
-<form class="card" method="post" action="{% url 'equipment:equipment_archive' lab.id item.id %}">{% csrf_token %}
-<p>普通归档不可恢复；存在实际占用或未关闭故障时将被拒绝。</p>
-<label><input type="checkbox" name="confirm" value="true"> 确认永久归档</label>
-<button class="button button--secondary" type="submit">归档设备</button></form>{% endif %}
 {% endblock %}

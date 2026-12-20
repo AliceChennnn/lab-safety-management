@@ -1,0 +1,9 @@
+<span class="status {% if status == 'CONFIRMED' %}status--danger{% elif status == 'REPORTED' %}status--warning{% else %}status--history{% endif %}" data-status="{{ status }}">
+    {% if status == 'REPORTED' %}已报告
+    {% elif status == 'CONFIRMED' %}已确认
+    {% elif status == 'DISMISSED' %}已排除
+    {% elif status == 'RESOLVED' %}已修复
+    {% elif status == 'SCRAPPED' %}已报废
+    {% elif status == 'LAB_CLOSED' %}实验室解散关闭
+    {% else %}暂无法确认{% endif %}
+</span>

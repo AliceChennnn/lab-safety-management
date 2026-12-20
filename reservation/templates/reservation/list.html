@@ -21,5 +21,5 @@
 <p class="empty-state">暂无预约。</p>
 {% endfor %}
 {% include "components/pagination.html" %}
-{% if not history %}<p><a class="button button--secondary" href="{% url 'reservation:my_history' %}">查看本人预约历史</a></p>{% endif %}
+{% if not history %}<p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:my_history' %}">查看本人预约历史</a></p>{% endif %}
 {% endblock %}
