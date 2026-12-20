@@ -1,15 +1,15 @@
 {% extends "workspace.html" %}
 {% block title %}{{ category.name }}{% endblock %}
 {% block content %}
-<h1>{{ category.name }}</h1>
-<p><a href="{% url 'equipment:category_list' lab.id %}">返回设备类别</a></p>
+{% url 'equipment:category_list' lab.id as parent_url %}
+{% include "components/page_header.html" with heading=category.name parent_url=parent_url parent_label="设备类别" only %}
 <section class="card"><p>{{ category.description|default:"暂无简介"|linebreaksbr }}</p>
 <p>使用资格：{% if category.requires_qualification %}需要{% else %}不要求{% endif %}</p>
 <p>预约审核：{% if category.approval_mode == 'AUTO' %}自动{% else %}人工{% endif %}</p>
 <p>培训要求：{{ category.training_requirement|default:"无"|linebreaksbr }}</p></section>
-{% if leader %}<p><a class="button button--secondary" href="{% url 'equipment:category_edit' lab.id category.id %}">编辑普通信息</a>
+{% if leader %}<p class="form-actions"><a class="button button--secondary" href="{% url 'equipment:category_edit' lab.id category.id %}">编辑普通信息</a>
 <a class="button" href="{% url 'equipment:equipment_create' lab.id category.id %}">新增设备</a></p>{% endif %}
 <h2>本类别设备</h2><ul class="card">{% for row in page_obj %}
-<li><a href="{% url 'equipment:equipment_detail' lab.id row.id %}">{{ row.name }}</a> · {{ row.asset_code }} · {{ row.status }}</li>
-{% empty %}<li>暂无设备。</li>{% endfor %}</ul>{% include "components/pagination.html" %}
+<li><a href="{% url 'equipment:equipment_detail' lab.id row.id %}">{{ row.name }}</a> · {{ row.asset_code }} · {% include "equipment/health_status.html" with status=row.status only %}</li>
+{% empty %}<li class="empty-state">暂无设备。</li>{% endfor %}</ul>{% include "components/pagination.html" %}
 {% endblock %}

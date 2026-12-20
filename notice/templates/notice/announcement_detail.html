@@ -1,7 +1,10 @@
 {% extends "workspace.html" %}
 {% block title %}{{ row.title }} · 公告{% endblock %}
 {% block content %}
-<p>{% if manage %}<a href="{{ manage_url }}">返回公告管理</a>{% else %}<a href="{{ list_url }}">返回公告列表</a>{% endif %}</p>
+<nav class="breadcrumbs" aria-label="面包屑">
+    {% if manage %}<a href="{{ manage_url }}">公告管理</a>{% else %}<a href="{{ list_url }}">公告列表</a>{% endif %}
+    <span aria-hidden="true">/</span><span aria-current="page">公告详情</span>
+</nav>
 <article class="card">
     <p>{% if lab %}{{ lab.name }}{% else %}全平台{% endif %} · {% if row.source == "SYSTEM" %}系统公告{% else %}手动公告{% endif %}</p>
     <h1>{{ row.title }}</h1>
@@ -9,7 +12,7 @@
         {% if row.updated_at %} · 更新于 {{ row.updated_at|date:"Y-m-d H:i" }}{% endif %}
         {% if manage %} · 第 {{ row.revision_no }} 版{% endif %}
     </p>
-    {% if row.status == "WITHDRAWN" %}<p>已撤回 · {{ row.withdrawn_at|date:"Y-m-d H:i" }}，仅供管理者查阅。</p>{% endif %}
+    {% if row.status == "WITHDRAWN" %}<p><span class="status status--history">已撤回</span> · {{ row.withdrawn_at|date:"Y-m-d H:i" }}，仅供管理者查阅。</p>{% endif %}
     <p>{{ row.content|linebreaksbr }}</p>
     {% if not manage and manage_url and row.source == "MANUAL" %}
         <a class="button button--secondary" href="{% if lab %}{% url 'announcements:manage_detail' lab.id row.id %}{% else %}{% url 'announcements:manage_detail' row.id %}{% endif %}">编辑或撤回公告</a>
@@ -22,7 +25,7 @@
     </details>
     <details class="card">
         <summary>撤回公告</summary>
-        {% include "notice/announcement_form.html" with form=withdraw_form action=withdraw_url label="确认撤回" %}
+        {% include "notice/announcement_form.html" with form=withdraw_form action=withdraw_url label="确认撤回" destructive=True %}
     </details>
 {% endif %}
 {% endblock %}

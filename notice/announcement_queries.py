@@ -58,6 +58,10 @@ def list_announcements(*, ctx: RequestContext, lab_id):
     return list(_visible(ctx, lab_id, manage=False).values(*_SUMMARY))
 
 
+def recent_announcements(*, ctx: RequestContext, lab_id):
+    return list(_visible(ctx, lab_id, manage=False).values(*_SUMMARY)[:3])
+
+
 def get_announcement(*, ctx: RequestContext, lab_id, announcement_id):
     return _detail(_visible(ctx, lab_id, manage=False), announcement_id)
 

@@ -1,0 +1,8 @@
+<span data-status="{{ status }}" class="status {% if status == 'ACTIVE' %}status--success{% else %}status--history{% endif %}">
+    {% if status == 'ACTIVE' %}有效
+    {% elif status == 'EXPIRED' %}已到期
+    {% elif status == 'REVOKED' %}已撤销
+    {% elif status == 'INVALIDATED' %}已失效
+    {% elif status == 'SUPERSEDED' %}已被新资格替代
+    {% else %}暂无法确认{% endif %}
+</span>

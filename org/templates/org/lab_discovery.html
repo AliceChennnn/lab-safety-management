@@ -9,7 +9,7 @@
             {% if lab.is_member %}<a class="button" href="{% url 'org:lab_home' lab.id %}">进入实验室</a>{% endif %}
         </article>
     {% empty %}
-        <p>暂无可浏览的实验室。</p>
+        <p class="empty-state">暂无可浏览的实验室。</p>
     {% endfor %}
     {% include "components/pagination.html" %}
 {% endblock %}

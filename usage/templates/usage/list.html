@@ -2,7 +2,7 @@
 {% block title %}{% if history %}本人使用历史{% else %}我的使用记录{% endif %}{% endblock %}
 {% block content %}
 <h1>{% if history %}本人使用历史{% else %}我的使用记录{% endif %}</h1>
-<p><a href="{% url 'usage:current' %}">我的当前使用</a></p>
+<p class="form-actions"><a class="button" href="{% url 'usage:current' %}">我的当前使用</a></p>
 {% if lab %}<p><a href="{% url 'org:lab_home' lab.id %}">{{ lab.name }}</a></p>{% endif %}
 {% for item in page_obj %}
 <article class="card">
@@ -11,11 +11,11 @@
     {% else %}
         <h2><a href="{% url 'usage:my_detail' lab.id item.id %}">{{ item.reservation.equipment_name_snapshot }}</a></h2>
     {% endif %}
-    <p>{{ item.started_at|date:"Y-m-d H:i" }} · {% if item.ended_at %}结束于 {{ item.ended_at|date:"Y-m-d H:i" }}{% else %}尚未登记结束{% endif %}</p>
+    <p>{{ item.started_at|date:"Y-m-d H:i" }} · {% if item.ended_at %}结束于 {{ item.ended_at|date:"Y-m-d H:i" }}{% else %}<span class="status status--warning">尚未登记结束</span>{% endif %}</p>
 </article>
 {% empty %}
-<p>暂无使用记录。</p>
+<p class="empty-state">暂无使用记录。</p>
 {% endfor %}
 {% include "components/pagination.html" %}
-{% if not history %}<p><a href="{% url 'usage:my_history' %}">查看本人使用历史</a></p>{% endif %}
+{% if not history %}<p class="form-actions"><a class="button button--secondary" href="{% url 'usage:my_history' %}">查看本人使用历史</a></p>{% endif %}
 {% endblock %}

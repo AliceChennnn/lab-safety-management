@@ -1,22 +1,36 @@
-{% extends "base.html" %}
-{% block title %}账号主页{% endblock %}
-{% block sidebar %}
-    {% if account.account_type == "ADMIN" %}
-        {% include "components/workspace_sidebar.html" with platform=True %}
-    {% elif account.account_type == "BUSINESS" %}
-        {% include "components/workspace_sidebar.html" %}
-    {% endif %}
-{% endblock %}
+{% extends "workspace.html" %}
+{% load static %}
+{% block title %}{% if account.account_type == "ADMIN" %}平台管理工作台{% elif recent_page != None %}近期预约{% else %}个人工作台{% endif %}{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'css/workbench.css' %}?v=2">{% endblock %}
 {% block content %}
-<h1>账号主页</h1>
-<p>当前账号：{{ account.get_username }}</p>
-{% if account.account_type == "ADMIN" %}
-    <p><a class="button" href="{% url 'accounts:platform_accounts' %}">账号管理</a></p>
-    <p><a class="button" href="{% url 'org:creation_review_list' %}">实验室创建审批{% include "components/pending_badge.html" %}</a></p>
-{% endif %}
-<a href="{% url 'accounts:password_change' %}">修改密码</a>
-<form action="{% url 'accounts:logout' %}" method="post">
-    {% csrf_token %}
-    <button type="submit">退出登录</button>
-</form>
+<div class="workbench">
+    {% if account.account_type == "ADMIN" %}
+        {% include "components/page_header.html" with heading="平台管理工作台" %}
+        {% include "workbench/platform.html" %}
+    {% elif account.account_type == "BUSINESS" %}
+        {% if recent_page != None %}
+            <nav class="breadcrumbs" aria-label="面包屑">
+                <a aria-label="返回个人工作台" href="{% url 'accounts:home' %}{% if current %}?lab_id={{ current.lab_id }}{% endif %}">个人工作台</a>
+                <span aria-hidden="true">/</span><span aria-current="page">近期预约</span>
+            </nav>
+            <h1>近期预约</h1>
+            <section class="card">
+                <h2>全部实验室 · 共 {{ recent_page.paginator.count }} 条</h2>
+                {% include "workbench/schedule.html" with items=recent_page %}
+                {% include "components/pagination.html" with page_obj=recent_page %}
+            </section>
+        {% else %}
+            {% include "components/page_header.html" with heading="工作台" %}
+            {% include "workbench/personal.html" %}
+            {% if current %}
+                {% if management %}{% include "workbench/management.html" %}{% endif %}
+                {% include "workbench/lab.html" %}
+            {% elif home_labs %}
+                <p class="empty-state">请从模块导航选择实验室，查看当地公告和可用操作。</p>
+            {% else %}
+                <p class="empty-state">尚未加入实验室。可在<a href="{% url 'org:lab_discovery' %}">实验室发现</a>提交加入申请。</p>
+            {% endif %}
+        {% endif %}
+    {% endif %}
+</div>
 {% endblock %}

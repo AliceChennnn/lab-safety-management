@@ -1,0 +1,45 @@
+<details class="card" open>
+    <summary>
+        <strong>个人工作台 · {{ account.get_username }}</strong>
+        <span>我提交的待审申请 {{ waiting }} · 未读通知 {{ request.unread_count }}</span>
+        {% if usage.attention %}<span class="status status--danger">当前使用异常 {{ usage.attention }}</span>{% endif %}
+        {% if grants.expiring %}<span class="status status--warning">7 天内到期资格 {{ grants.expiring }}</span>{% endif %}
+    </summary>
+    <div class="metrics">
+        <a href="?recent=1{% if current %}&amp;lab_id={{ current.lab_id }}{% endif %}">近期预约<strong>{{ recent_count }}</strong></a>
+        <div>有效资格<strong>{{ grants.total }}</strong>7 天内到期 {{ grants.expiring }}</div>
+        <a href="#submitted">我的待审申请<strong>{{ waiting }}</strong></a>
+        <a href="{% url 'notice:inbox' %}?unread=1">未读通知<strong>{{ request.unread_count }}</strong></a>
+        <a href="{% url 'usage:current' %}">我的当前使用<strong>{{ usage.total }}</strong></a>
+    </div>
+    <div class="board-columns">
+        <section>
+            <h2>近期安排 · 全部实验室</h2>
+            {% include "workbench/schedule.html" with items=recent %}
+            <a class="button button--secondary button--compact" href="?recent=1{% if current %}&amp;lab_id={{ current.lab_id }}{% endif %}">查看更多预约</a>
+        </section>
+        <section>
+            <h2 id="submitted">我提交的待审申请</h2>
+            {% if waiting %}
+                <p><a href="{% url 'org:my_creation_requests' %}">创建 {{ submitted.creation }}</a> ·
+                    <a href="{% url 'org:my_join_requests' %}">加入 {{ submitted.join }}</a> ·
+                    <a href="{% url 'reservation:my_history' %}">预约 {{ submitted.reservation }}</a> ·
+                    <a href="{% url 'leave:history' %}">请假 {{ submitted.leave }}</a> ·
+                    资格 {{ submitted.qualification }} · 设备策略 {{ submitted.policy }}</p>
+            {% else %}<p class="board-note">暂无等待审批的申请。</p>{% endif %}
+            <h2>未读业务提醒</h2>
+            {% for item in reminders %}
+                <p><a href="{% url 'notice:notification_detail' item.id %}">{{ item.title }}</a></p>
+            {% empty %}<p class="board-note">暂无未读的资格、预约或使用提醒。</p>{% endfor %}
+        </section>
+    </div>
+    <nav class="board-links" aria-label="个人快捷入口">
+        <a class="button button--secondary button--compact" href="{% url 'org:lab_discovery' %}">实验室发现</a>
+        <a class="button button--secondary button--compact" href="{% url 'org:my_join_requests' %}">我的加入申请</a>
+        <a class="button button--secondary button--compact" href="{% url 'qualification:my_history' %}">资格历史</a>
+        {% if current %}
+            <a class="button button--secondary button--compact" href="{% url 'equipment:equipment_list' current.lab_id %}">{{ current.lab__name }} · 选择设备并预约</a>
+            <a class="button button--secondary button--compact" href="{% url 'qualification:mine' current.lab_id %}">本实验室资格</a>
+        {% endif %}
+    </nav>
+</details>

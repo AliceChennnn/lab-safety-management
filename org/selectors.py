@@ -1,4 +1,4 @@
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import Count, Exists, OuterRef, QuerySet
 
 from accounts.models import User
 from common.exceptions import ResourceNotFound
@@ -116,6 +116,19 @@ def list_my_labs(*, user_id: int) -> QuerySet:
         _effective_memberships().filter(user_id=user_id)
         .order_by("lab__name", "lab_id")
         .values("lab_id", "lab__name", "role", "joined_at")
+    )
+
+
+def selected_lab(labs, selected):
+    """Only a single canonical ID from the current user's effective labs is selectable."""
+    return next((lab for lab in labs if selected == [str(lab["lab_id"])]), None)
+
+
+def active_lab_counts():
+    """Platform governance only. Reuse the effective leader predicate in one subquery."""
+    leaders = _effective_lab_leaders(OuterRef("pk"))
+    return Lab.objects.filter(status=Lab.Status.ACTIVE).aggregate(
+        running=Count("pk"), unstaffed=Count("pk", filter=~Exists(leaders)),
     )
 
 

@@ -18,6 +18,8 @@ from common.context import DeniedAuditContext
 from common.enums import ActorRole, Scope
 from common.exceptions import AuthRequired, BusinessError, InvalidInput, ServiceUnavailable, StateConflict
 from common.page_responses import protected_page, read_session
+from common.safety_results import render_safety_result
+from common.workbench import business_home, platform_home
 from org.selectors import pending_creation_count
 
 from .forms import BusinessRegistrationForm
@@ -136,6 +138,9 @@ def home(request):
             data = {"account": user}
             if user.account_type == User.AccountType.ADMIN:
                 data["pending_count"] = pending_creation_count()
+                data.update(platform_home(ctx))
+            elif user.account_type == User.AccountType.BUSINESS:
+                data.update(business_home(request, ctx, user.pk))
     except AuthRequired:
         if request_metadata(request).previous_session_key is not None:
             return _require_login(request)
@@ -196,12 +201,31 @@ def _account_target_id(user_id):
     return user_id
 
 
-@protected_page(platform=True, methods=("POST",), result_list="accounts:platform_accounts")
+@protected_page(platform=True, methods=("POST",), result_list="accounts:platform_accounts",
+                result_label="返回账号管理", result_hint="请核对该账号的当前状态及操作审计。")
 def platform_account_disable(request, *, request_ctx, user_id):
     user_id = _account_target_id(user_id)
-    target = account_workflow.disable_account(request_ctx=request_ctx, target_user_id=user_id)
-    messages.success(request, f"账号 {target.get_username()} 已禁用。")
-    return redirect(reverse("accounts:platform_accounts"))
+    result = account_workflow.disable_account_with_result(request_ctx=request_ctx, target_user_id=user_id)
+    account = result.account
+    title = f"账号 {account.get_username()} 已禁用"
+    list_url = reverse("accounts:platform_accounts")
+    if request.GET.get("show_result") == "1":
+        facts = ["停用前签发的所有会话已失效。恢复账号后需要重新登录。"]
+        if account.account_type == User.AccountType.BUSINESS:
+            facts.extend([
+                f"因本次停用取消的未开始预约：{result.cancelled_reservations} 条。",
+                f"因本次停用取消的待审请假：{result.cancelled_pending_leaves} 条。已批准请假按原有效期处理。",
+                f"因本次停用失效的待审设备策略申请：{result.invalidated_policy_requests} 条。",
+                f"本次新增账号停用异常：{result.new_usage_anomalies} 条。",
+                f"停用提交时仍保留的实际占用：{result.retained_occupations} 条。"
+                + ("这些使用的继续授权已终止，须在现场安全停止后登记结束。" if result.retained_occupations else ""),
+            ])
+        facts.append("账号停用成功审计已记录，账号停用通知已写入该账号的站内收件箱。")
+        return render_safety_result(
+            request, title=title, facts=facts, return_url=list_url, return_label="返回账号管理", platform=True,
+        )
+    messages.success(request, f"{title}。")
+    return redirect(list_url)
 
 
 @protected_page(platform=True, methods=("POST",), result_list="accounts:platform_accounts")

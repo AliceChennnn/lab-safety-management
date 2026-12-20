@@ -50,7 +50,7 @@ def current(request, *, user_id, lab_id, review=False):
     for row in rows:
         row["label"] = _label(row, now)
     return {"rows": rows, "review": review, "lab": get_lab_overview(user_id=user_id, lab_id=lab_id),
-            "title": "待我审批的请假" if review else "我的请假"}
+            "title": "请假审批" if review else "我的请假"}
 
 
 @protected_page("leave/detail.html")

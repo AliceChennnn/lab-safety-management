@@ -57,6 +57,58 @@ class StartUsagePagesMySQLTests(BusinessMySQLTestCase):
         token = self.client.cookies[settings.CSRF_COOKIE_NAME].value
         return self.client.post(url, {"csrfmiddlewaretoken": token, **data})
 
+    def _start_without_training(self):
+        EquipmentCategory.objects.filter(pk=self.equipment.category_id).update(requires_qualification=False)
+        return self._post(self.start_url, fault_found="normal")
+
+    def _other_reservation(self, status):
+        return Reservation.objects.create(
+            membership=self.member, equipment=self.equipment, start_at=self.start,
+            end_at=self.start + timedelta(hours=1), effective_end_at=self.start + timedelta(hours=1),
+            status=status, approval_method=Reservation.ApprovalMethod.AUTO,
+            lab_name_snapshot=self.lab.name, equipment_name_snapshot=self.equipment.name,
+        )
+
+    def _assert_no_successful_start(self):
+        self.reservation.refresh_from_db()
+        self.assertEqual(self.reservation.status, Reservation.Status.APPROVED)
+        self.assertEqual(self.reservation.slots.count(), 2)
+        self.assertFalse(AuditLog.objects.filter(action="USAGE_STARTED", result="SUCCESS").exists())
+
+    def test_normal_post_rejects_misplaced_marker_on_finished_history(self):
+        history = self._other_reservation(Reservation.Status.COMPLETED)
+        usage = UsageRecord.objects.create(
+            reservation=history, started_at=self.start, ended_at=self.start, start_condition="NORMAL",
+        )
+        other = Equipment.objects.create(
+            lab=self.lab, category=self.equipment.category, asset_code="START-02", name="Other device",
+        )
+        marker = ActiveUsage.objects.create(equipment=other, usage=usage)
+        self.assertEqual(self._start_without_training().status_code, 503)
+        self._assert_no_successful_start()
+        self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+        self.assertTrue(ActiveUsage.objects.filter(pk=marker.pk).exists())
+
+    def test_normal_post_distinguishes_verified_occupant_from_contradictory_evidence(self):
+        booking = self._other_reservation(Reservation.Status.IN_USE)
+        usage = UsageRecord.objects.create(reservation=booking, started_at=self.start, start_condition="NORMAL")
+        marker = ActiveUsage.objects.create(equipment=self.equipment, usage=usage)
+        self.assertContains(self._start_without_training(), "设备仍有未结束的实际使用", status_code=409)
+        self._other_reservation(Reservation.Status.IN_USE)
+        self.assertEqual(self._post(self.start_url, fault_found="normal").status_code, 503)
+        self._assert_no_successful_start()
+        self.assertFalse(UsageRecord.objects.filter(reservation=self.reservation).exists())
+        self.assertTrue(ActiveUsage.objects.filter(pk=marker.pk).exists())
+
+    def test_normal_post_rejects_existing_finished_history_on_current_reservation(self):
+        history = UsageRecord.objects.create(
+            reservation=self.reservation, started_at=self.start, ended_at=self.start, start_condition="NORMAL",
+        )
+        self.assertEqual(self._start_without_training().status_code, 503)
+        self._assert_no_successful_start()
+        self.assertEqual(UsageRecord.objects.get(reservation=self.reservation).pk, history.pk)
+        self.assertFalse(ActiveUsage.objects.exists())
+
     def test_start_form_preserves_fault_reporting_when_qualification_is_missing(self):
         response = self.client.get(self.start_url)
         self.assertContains(response, "当前资格未覆盖完整预约时段。")

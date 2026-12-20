@@ -1,0 +1,14 @@
+<p class="board-note">未来 14 天的待审、已批准预约，含仍在开始宽限期内的预约。</p>
+{% for item in items %}
+    <div class="board-row">
+        <div>
+            <a href="{% url 'reservation:my_detail' item.membership__lab_id item.id %}">{{ item.membership__lab__name }} · {{ item.equipment__name }}</a>
+            <small>{{ item.start_at|date:"m-d H:i" }} – {{ item.end_at|date:"m-d H:i" }}</small>
+        </div>
+        {% if item.visible_status == "PENDING" %}
+            <span class="status status--warning">待审核</span>
+        {% elif item.visible_status == "APPROVED" %}
+            <span class="status status--success">已批准</span>
+        {% endif %}
+    </div>
+{% empty %}<p class="empty-state">暂无近期预约。</p>{% endfor %}

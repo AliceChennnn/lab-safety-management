@@ -4,16 +4,18 @@
 <h1>{{ heading }}{% if lab %} · {{ lab.name }}{% endif %}</h1>
 <section class="card">
 {% if mode == "labs" %}
-    <ul>{% for row in page_obj %}
+    <ul class="record-list">{% for row in page_obj %}
         <li><a href="{% url 'org:leaders' row.id %}">{{ row.name }}</a></li>
-    {% empty %}<li>暂无有效实验室。</li>{% endfor %}</ul>
+    {% empty %}<li class="empty-state">暂无有效实验室。</li>{% endfor %}</ul>
 {% elif mode == "history" %}
     <p>这里只显示已结束的成员关系。重新加入须重新申请，原授权不会恢复。</p>
-    <table><thead><tr><th>实验室</th><th>加入时间</th><th>结束时间</th><th>结束原因</th></tr></thead>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="{{ heading }}表格">
+        <table class="data-table"><thead><tr><th scope="col">实验室</th><th scope="col">加入时间</th><th scope="col">结束时间</th><th scope="col">结束原因</th></tr></thead>
     <tbody>{% for row in page_obj %}
         <tr><td>{{ row.lab__name }}</td><td>{{ row.joined_at }}</td><td>{{ row.ended_at }}</td>
         <td>{% if row.end_reason == "LEFT" %}主动退出{% elif row.end_reason == "REMOVED" %}被移除{% elif row.end_reason == "LAB_DISSOLVED" %}实验室解散{% else %}已结束{% endif %}</td></tr>
-    {% empty %}<tr><td colspan="4">暂无历史记录。</td></tr>{% endfor %}</tbody></table>
+    {% empty %}<tr><td class="empty-state" colspan="4">暂无历史记录。</td></tr>{% endfor %}</tbody></table>
+    </div>
 {% else %}
     {% if mode == "leaders" %}
         <p>仅列出当前可任免的成员。交接时请先任命新负责人，再免职原负责人。免职会使失去申请权限的待审设备策略申请失效。</p>
@@ -22,24 +24,26 @@
         {% if review_lab %}
             <p>负责人须先完成交接并由管理员免职，才能退出。</p>
         {% else %}
-            <form method="post" action="{% url 'org:exit_lab' lab.id mine.id %}">{% csrf_token %}
+            <form class="form-actions" method="post" action="{% url 'org:exit_lab' lab.id mine.id %}">{% csrf_token %}
                 <label><input type="checkbox" name="confirm" required>确认退出本实验室</label>
-                <button class="button" type="submit">退出实验室</button>
+                <button class="button button--danger" type="submit">退出实验室</button>
             </form>
         {% endif %}
     {% endif %}
     {% if mode == "leaders" or review_lab %}
-        <table><thead><tr><th>账号</th><th>当前角色</th><th>操作</th></tr></thead>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="{{ heading }}表格">
+        <table class="data-table"><thead><tr><th scope="col">账号</th><th scope="col">当前角色</th><th scope="col">操作</th></tr></thead>
         <tbody>{% for row in page_obj %}
-            <tr><td>{{ row.user__username }}</td><td>{% if row.role == "LEADER" %}负责人{% else %}普通成员{% endif %}</td>
+            <tr><td>{{ row.user__username }}</td><td>{% include "org/role.html" with role=row.role only %}</td>
             <td>{% if mode == "leaders" or row.role == "MEMBER" %}
                 <form method="post" action="{% if mode == 'members' %}{% url 'org:remove_member' lab.id row.id %}{% elif row.role == 'LEADER' %}{% url 'org:dismiss_leader' lab.id row.id %}{% else %}{% url 'org:appoint_leader' lab.id row.id %}{% endif %}">
                     {% csrf_token %}
-                    <label><input type="checkbox" name="confirm" required>确认</label>
-                    <button type="submit" class="button">{% if mode == "members" %}移除成员{% elif row.role == "LEADER" %}免职{% else %}任命负责人{% endif %}</button>
+                    <label><input type="checkbox" name="confirm" aria-label="确认对 {{ row.user__username }} 执行下列操作" required>确认</label>
+                    <button type="submit" class="button{% if mode == 'members' or row.role == 'LEADER' %} button--danger{% endif %}">{% if mode == "members" %}移除成员{% elif row.role == "LEADER" %}免职{% else %}任命负责人{% endif %}</button>
                 </form>
             {% else %}不可移除{% endif %}</td></tr>
-        {% empty %}<tr><td colspan="3">暂无可操作成员。</td></tr>{% endfor %}</tbody></table>
+        {% empty %}<tr><td class="empty-state" colspan="3">暂无可操作成员。</td></tr>{% endfor %}</tbody></table>
+    </div>
     {% endif %}
 {% endif %}
 {% if page_obj %}{% include "components/pagination.html" %}{% endif %}
@@ -48,9 +52,9 @@
 <section class="card">
     <h2>解散实验室</h2>
     <p>归档不可撤销。全部成员关系及资格将终止，待审申请失效，未执行预约取消，未完成请假终止，设备停止开放，未关闭故障将按解散关闭并保留历史。仍有实际使用或故障记录不一致时无法解散。</p>
-    <form method="post" action="{% url 'org:dissolve_lab' lab.id %}">{% csrf_token %}
+    <form class="form-actions" method="post" action="{% url 'org:dissolve_lab' lab.id %}">{% csrf_token %}
         <label><input type="checkbox" name="confirm" required>确认永久解散 {{ lab.name }}</label>
-        <button class="button" type="submit">解散实验室</button>
+        <button class="button button--danger" type="submit">解散实验室</button>
     </form>
 </section>
 {% endif %}

@@ -1,9 +1,12 @@
 from datetime import UTC, datetime
 
-from django.db.models import Case, Exists, F, OuterRef, Prefetch, Q, Value, When
+from django.db import DatabaseError, transaction
+from django.db.models import Case, Count, Exists, F, OuterRef, Prefetch, Q, Value, When
 from django.utils.timezone import is_aware
 
 from common.exceptions import InvalidInput, ResourceNotFound, ServiceUnavailable
+from equipment.models import Equipment
+from org.models import Lab, LabMembership
 from org.selectors import list_my_labs
 from reservation.models import Reservation
 from reservation.selectors import _reservations_in_lab
@@ -150,6 +153,127 @@ def get_active_usage(equipment_id: int) -> UsageRecord | None:
     if usage.reservation.equipment_id != equipment_id or usage.ended_at is not None:
         raise ServiceUnavailable()
     return usage
+
+
+def _unmatched_occupation_evidence():
+    # A reservation/use can still be live even when its marker is missing.
+    unmarked = Reservation.objects.filter(
+        Q(status=Reservation.Status.IN_USE) | Q(usagerecord__isnull=False, usagerecord__ended_at__isnull=True),
+        equipment_id=OuterRef("pk"), usagerecord__activeusage__isnull=True,
+    )
+    misplaced = ActiveUsage.objects.filter(usage__reservation__equipment_id=OuterRef("pk")).exclude(
+        equipment_id=F("usage__reservation__equipment_id"),
+    )
+    return Exists(unmarked) | Exists(misplaced)
+
+
+def equipment_is_confirmed_free() -> Q:
+    """Equipment queryset condition for a read that specifically requires zero actual occupancy."""
+    return Q(activeusage__isnull=True, category__lab_id=F("lab_id")) & ~_unmatched_occupation_evidence()
+
+
+def _valid_occupation_marker():
+    return Q(
+        activeusage__usage__ended_at__isnull=True,
+        activeusage__usage__reservation__equipment_id=F("pk"),
+        activeusage__usage__reservation__membership__lab_id=F("lab_id"),
+        activeusage__usage__reservation__status=Reservation.Status.IN_USE,
+        activeusage__usage__reservation__effective_end_at=F("activeusage__usage__reservation__end_at"),
+    )
+
+
+def _inconsistent_occupation():
+    return (
+        ~Q(category__lab_id=F("lab_id"))
+        | _unmatched_occupation_evidence()
+        | (Q(activeusage__isnull=False) & ~_valid_occupation_marker())
+    )
+
+
+def _occupation_state():
+    return Case(
+        When(_inconsistent_occupation(), then=Value("unknown")),
+        When(activeusage__isnull=True, then=Value("free")),
+        default=Value("occupied"),
+    )
+
+
+def get_equipment_occupation_state(equipment_id: int) -> str:
+    """Read the occupancy state of an authorized device without loading any occupant identity."""
+    _validate_id(equipment_id)
+    try:
+        return Equipment.objects.values_list(_occupation_state(), flat=True).get(pk=equipment_id)
+    except Equipment.DoesNotExist:
+        raise ResourceNotFound() from None
+
+
+def confirmed_actual_occupation_count_in_lab(*, lab_id: int) -> int | None:
+    """Count occupied devices for an authorized active lab; return None for an unreliable total."""
+    _validate_id(lab_id)
+    inconsistent = Equipment.objects.filter(_inconsistent_occupation(), lab_id=OuterRef("pk"))
+    try:
+        with transaction.atomic():
+            count, unknown = Lab.objects.filter(pk=lab_id, status=Lab.Status.ACTIVE).annotate(
+                occupied=Count("equipment__activeusage"), unknown=Exists(inconsistent),
+            ).values_list("occupied", "unknown").get()
+    except Lab.DoesNotExist:
+        raise ResourceNotFound() from None
+    except DatabaseError:
+        return None
+    return None if unknown else count
+
+
+def _viewer_occupations(*, user_id, lab_id, equipment_ids, include_details):
+    for value in (user_id, lab_id, *equipment_ids):
+        _validate_id(value)
+    if not equipment_ids:
+        return {}
+    viewer = list_my_labs(user_id=user_id).order_by().values("pk")
+    # Restrict the projection before reading any occupant identity. The effective
+    # viewer membership and all occupation facts are evaluated in the same SELECT.
+    fields = {}
+    if include_details:
+        fields = {
+            "marked_usage": F("activeusage__usage_id"),
+            "viewer_membership": F("lab__memberships__pk"),
+            "using_membership": F("activeusage__usage__reservation__membership_id"),
+            "display_username": Case(When(
+                lab__memberships__role=LabMembership.Role.LEADER,
+                then=F("activeusage__usage__reservation__membership__user__username"),
+            )),
+        }
+    rows = Equipment.objects.filter(
+        pk__in=equipment_ids, lab_id=lab_id, category__lab_id=lab_id, lab__memberships__in=viewer,
+    ).values("pk", state=_occupation_state(), **fields)
+    try:
+        with transaction.atomic():
+            result = {}
+            for row in rows:
+                occupation = {"state": row["state"]}
+                if include_details and row["state"] == "occupied":
+                    if row["display_username"] is not None:
+                        occupation.update(username=row["display_username"], usage_id=row["marked_usage"])
+                    elif row["viewer_membership"] == row["using_membership"]:
+                        occupation["own"] = True
+                result[row["pk"]] = occupation
+            return result
+    except (DatabaseError, ServiceUnavailable):
+        return {pk: {"state": "unknown"} for pk in equipment_ids}
+
+
+def equipment_occupation_states_for_viewer(*, user_id, lab_id, equipment_ids, include_details=False) -> dict:
+    """Project a page in one query. Unknown or out-of-scope devices reveal no details."""
+    ids = tuple(equipment_ids)
+    rows = _viewer_occupations(user_id=user_id, lab_id=lab_id, equipment_ids=ids, include_details=include_details)
+    return {pk: rows.get(pk, {"state": "unknown"}) for pk in ids}
+
+
+def equipment_occupation_for_viewer(*, user_id: int, lab_id: int, equipment_id: int) -> dict:
+    """Read one scoped device with permitted detail; hide inaccessible or missing devices."""
+    rows = _viewer_occupations(user_id=user_id, lab_id=lab_id, equipment_ids=(equipment_id,), include_details=True)
+    if equipment_id not in rows:
+        raise ResourceNotFound()
+    return rows[equipment_id]
 
 
 def has_active_usage_in_lab(lab_id: int) -> bool:

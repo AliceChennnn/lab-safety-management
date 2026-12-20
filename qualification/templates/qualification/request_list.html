@@ -1,15 +1,15 @@
 {% extends "workspace.html" %}
-{% block title %}资格申请审批{% endblock %}
+{% block title %}资格审批{% endblock %}
 {% block content %}
-<h1>{{ lab.name }} · 资格申请</h1>
-<p>
+<h1>{{ lab.name }} · 资格审批</h1>
+<p class="form-actions">
     <a class="button button--secondary" href="{% url 'qualification:mine' lab.id %}">返回我的资格</a>
     <a class="button" href="{% url 'qualification:grant' lab.id %}">直接授予资格</a>
 </p>
-<div class="table-wrap">
+<div class="table-wrap" tabindex="0" role="region" aria-label="资格审批表格">
     <table class="data-table">
         <thead>
-        <tr><th>申请编号</th><th>受益人</th><th>类别</th><th>状态</th><th>提交时间</th><th>详情</th></tr>
+        <tr><th scope="col">申请编号</th><th scope="col">受益人</th><th scope="col">类别</th><th scope="col">状态</th><th scope="col">提交时间</th><th scope="col">详情</th></tr>
         </thead>
         <tbody>
         {% for row in page_obj %}
@@ -17,18 +17,12 @@
             <td>#{{ row.id }}</td>
             <td>{{ row.beneficiary_membership__user__username }}</td>
             <td>{{ row.category__name }}</td>
-            <td>
-                {% if row.status == 'PENDING' %}待审核
-                {% elif row.status == 'APPROVED' %}已批准
-                {% elif row.status == 'REJECTED' %}已驳回
-                {% elif row.status == 'INVALIDATED' %}已失效
-                {% else %}{{ row.status }}{% endif %}
-            </td>
+            <td>{% include "components/request_status.html" with status=row.status only %}</td>
             <td>{{ row.created_at|date:"Y-m-d H:i" }}</td>
-            <td><a href="{% url 'qualification:request_detail' lab.id row.id %}">查看</a></td>
+            <td><a class="button button--secondary button--compact" href="{% url 'qualification:request_detail' lab.id row.id %}">查看</a></td>
         </tr>
         {% empty %}
-        <tr><td colspan="6">暂无资格申请。</td></tr>
+        <tr><td class="empty-state" colspan="6">暂无资格申请。</td></tr>
         {% endfor %}
         </tbody>
     </table>

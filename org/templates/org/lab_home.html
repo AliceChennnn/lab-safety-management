@@ -2,18 +2,25 @@
 {% block title %}{{ lab.name }} · 实验室首页{% endblock %}
 {% block content %}
     <h1>{{ lab.name }}</h1>
-    <p><a class="button" href="{% url 'org:members' lab.id %}">成员关系</a></p>
     <p>我的角色 {% include "org/role.html" %}</p>
-    {% if review_lab %}
-        <p><a class="button" href="{% url 'org:join_review_list' lab.id %}">加入审批{% include "components/pending_badge.html" %}</a></p>
-    {% endif %}
-    <p><a href="{% url 'equipment:equipment_list' lab.id %}">选择设备并预约</a> ·
-       <a href="{% url 'reservation:mine' lab.id %}">我的预约</a> ·
-       <a href="{% url 'usage:mine' lab.id %}">本实验室使用记录</a> ·
-       <a href="{% url 'fault:report' lab.id %}">快速故障报告</a></p>
-    {% if role == "LEADER" %}
-       <p><a href="{% url 'reservation:manage_list' lab.id %}">当地预约管理</a> ·
-          <a href="{% url 'usage:manage_list' lab.id %}">当地实际占用</a> · <a href="{% url 'fault:lab_history' lab.id %}">故障历史</a></p>
+    <nav class="form-actions" aria-label="实验室快捷入口">
+        <a class="button" href="{% url 'equipment:equipment_list' lab.id %}">选择设备并预约</a>
+        <a class="button button--secondary" href="{% url 'reservation:mine' lab.id %}">我的预约</a>
+        <a class="button button--secondary" href="{% url 'usage:mine' lab.id %}">本实验室使用记录</a>
+        <a class="button button--secondary" href="{% url 'fault:report' lab.id %}">快速故障报告</a>
+        <a class="button button--secondary" href="{% url 'org:members' lab.id %}">成员关系</a>
+    </nav>
+    {% if review_lab or role == "LEADER" %}
+        <nav class="form-actions" aria-label="负责人快捷入口">
+            {% if review_lab %}
+                <a class="button button--secondary" href="{% url 'org:join_review_list' lab.id %}">加入审批{% include "components/pending_badge.html" %}</a>
+            {% endif %}
+            {% if role == "LEADER" %}
+                <a class="button button--secondary" href="{% url 'reservation:manage_list' lab.id %}">本实验室预约管理</a>
+                <a class="button button--secondary" href="{% url 'usage:manage_list' lab.id %}">本实验室实际占用</a>
+                <a class="button button--secondary" href="{% url 'fault:lab_history' lab.id %}">故障历史</a>
+            {% endif %}
+        </nav>
     {% endif %}
     <section class="card">
         <h2>实验室简介</h2>

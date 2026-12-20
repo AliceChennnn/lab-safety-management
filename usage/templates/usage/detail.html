@@ -1,19 +1,27 @@
 {% extends "workspace.html" %}
 {% block title %}使用记录{% endblock %}
 {% block content %}
-<h1>使用记录</h1>
-<p><a href="{% if manage %}{% url 'usage:manage_list' lab.id %}{% else %}{% url 'usage:mine' lab.id %}{% endif %}">返回使用记录</a></p>
+{% if manage %}
+    {% url 'usage:manage_list' lab.id as parent_url %}
+    {% include "components/page_header.html" with heading="使用详情" parent_url=parent_url parent_label="本实验室实际占用" only %}
+{% else %}
+    {% url 'usage:mine' lab.id as parent_url %}
+    {% include "components/page_header.html" with heading="使用详情" parent_url=parent_url parent_label="本实验室使用记录" only %}
+{% endif %}
 <section class="card">
     <h2>{{ item.reservation.equipment_name_snapshot }}</h2>
     <p>开始于 {{ item.started_at|date:"Y-m-d H:i" }}</p>
     {% if item.ended_at %}<p>结束于 {{ item.ended_at|date:"Y-m-d H:i" }}</p>{% endif %}
     {% if item.remark %}<p>{{ item.remark }}</p>{% endif %}
-    {% if not item.ended_at and item.authorization_ended_at %}<p>继续使用授权已终止。请安全停止并完成结束登记。</p>{% endif %}
+    {% if not item.ended_at and item.authorization_ended_at %}<p class="message message--danger">继续使用授权已终止。请安全停止并完成结束登记。</p>{% endif %}
 </section>
 {% if not item.ended_at %}
 <h2>{% if delegated %}代结束登记{% else %}结束登记{% endif %}</h2>
-<p>确认设备实际停止后再登记。{% if item.reservation.equipment.status != "ARCHIVED" %}设备仍在使用时，可先<a href="{% url 'fault:report' lab.id %}?equipment_id={{ item.reservation.equipment_id }}">报告设备故障</a>。{% endif %}</p>
-<form method="post" class="card" action="{% if manage %}{% url 'usage:manage_finish' lab.id item.id %}{% else %}{% url 'usage:finish' lab.id item.id %}{% endif %}">
+<p>确认设备实际停止后再登记。</p>
+{% if item.reservation.equipment.status != "ARCHIVED" %}
+<p class="form-actions"><a class="button button--secondary" href="{% url 'fault:report' lab.id %}?equipment_id={{ item.reservation.equipment_id }}">报告设备故障</a></p>
+{% endif %}
+<form method="post" class="card" action="{% if manage %}{% url 'usage:manage_finish' lab.id item.id %}{% else %}{% url 'usage:finish' lab.id item.id %}{% endif %}?show_result=1">
     {% csrf_token %}{% include "components/form_fields.html" %}<button class="button" type="submit">提交结束登记</button>
 </form>
 {% endif %}

@@ -148,3 +148,53 @@ class AccountTemplateTests(SimpleTestCase):
             self.assertNotContains(response, "test-input-only", status_code=400)
             self.assertNotIn("sessionid", response.cookies)
         self.assertEqual(authenticate.call_count, 2)
+
+
+class WorkbenchPresentationTests(SimpleTestCase):
+    def render_main(self, template, **context):
+        request = RequestFactory().get("/")
+        html = render_to_string(template, context, request)
+        return html.split('<main class="site-main"', 1)[1].split("</main>", 1)[0]
+
+    def test_lab_buttons_respect_role(self):
+        lab = {"id": 3, "name": "实验室"}
+        for role in ("LEADER", "MEMBER"):
+            html = self.render_main("org/lab_home.html", lab=lab, role=role)
+            self.assertIn('class="button" href="' + reverse("equipment:equipment_list", args=[3]), html)
+            for route in ("reservation:manage_list", "usage:manage_list", "fault:lab_history"):
+                self.assertEqual(reverse(route, args=[3]) in html, role == "LEADER")
+
+    def test_reservation_actions_keep_csrf_and_scope_in_one_card(self):
+        item = {"id": 2, "equipment_id": 4, "equipment": {"status": "ARCHIVED"}, "visible_status": "PENDING"}
+        for manage in (True, False):
+            html = self.render_main("reservation/detail.html", item=item, lab={"id": 3},
+                                    manage=manage, can_review=manage)
+            self.assertEqual(html.count('class="card"'), 1)
+            card, tail = html.split("</section>")
+            self.assertNotIn("<form", tail)
+            self.assertEqual(card.count('name="csrfmiddlewaretoken"'), 3 if manage else 1)
+            cancel = "reservation:manage_cancel" if manage else "reservation:cancel"
+            self.assertIn(reverse(cancel, args=[3, 2]), card)
+            self.assertNotIn(reverse("fault:report", args=[3]), html)
+
+    def test_audit_snapshot_and_filters_preserve_values(self):
+        row = {"action": "EQUIPMENT_POLICY_CHANGED", "source_ip": "2001:db8::1", "result": "SUCCESS",
+               "before_data": {}, "after_data": {"label": "<sensitive-tag>" + "x" * 150}}
+        html = self.render_main("audit/list.html", page_obj=[row], platform=True,
+                                has_next=True, next_cursor="next")
+        for value in ('tabindex="0"', 'name="lab"', 'name="action"', 'cursor=next',
+                      row["action"], row["source_ip"], "SUCCESS", "{}", "&lt;sensitive-tag&gt;" + "x" * 150):
+            self.assertIn(value, html)
+        self.assertNotIn("<sensitive-tag>", html)
+
+    def test_account_type_labels_and_self_protection(self):
+        from accounts.models import User
+
+        admin = User(pk=7, account_type="ADMIN")
+        member = User(pk=9, account_type="BUSINESS")
+        html = self.render_main("accounts/platform_list.html", page_obj=[admin, member], current_user_id=7)
+        self.assertIn("平台管理员", html)
+        self.assertIn("业务账号", html)
+        self.assertNotIn(reverse("accounts:platform_account_disable", args=[7]), html)
+        self.assertIn(reverse("accounts:platform_account_disable", args=[9]), html)
+        self.assertEqual(html.count('name="csrfmiddlewaretoken"'), 1)

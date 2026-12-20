@@ -127,20 +127,20 @@ class NavigationTests(SimpleTestCase):
         self.assertIn(reverse("reservation:my_detail", args=[1, 4]), html)
         for manage, detail, back, label in (
             (False, "usage:my_detail", "usage:mine", "本实验室使用记录"),
-            (True, "usage:manage_detail", "usage:manage_list", "实际占用"),
+            (True, "usage:manage_detail", "usage:manage_list", "本实验室实际占用"),
         ):
             target = reverse(detail, args=[1, 8])
             notice = render_to_string("notice/notification_detail.html", {
                 "item": {"id": 7}, "target_url": target,
             }, self.request(reverse("notice:notification_detail", args=[7])))
-            self.assertIn('aria-current="page">通知中心', notice)
+            self.assertIn('aria-current="page">我的通知', notice)
             self.assertIn(f'href="{target}"', notice)
             html = render_to_string("usage/detail.html", {
                 "lab": lab, "item": {"id": 8, "reservation": {"equipment_id": 1}},
                 "manage": manage, "form": FinishForm(delegated=manage),
             }, self.request(target))
             self.assertIn('aria-current="page">' + label, html)
-            self.assertIn(f'href="{reverse(back, args=[1])}">返回使用记录', html)
+            self.assertInHTML(f'<a href="{reverse(back, args=[1])}">{label}</a>', html)
             for field in ("confirmed_stopped", "condition", "csrfmiddlewaretoken"):
                 self.assertIn(f'name="{field}"', html)
             self.assertIn('<option value="" selected>请选择现场检查结果</option>', html)

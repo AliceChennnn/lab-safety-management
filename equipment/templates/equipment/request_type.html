@@ -1,0 +1,10 @@
+<span data-request-type="{{ kind }}">
+    {% if kind == 'CREATE_NO_QUALIFICATION_CATEGORY' %}新增免资格类别
+    {% elif kind == 'ADD_EQUIPMENT_TO_EXEMPT_CATEGORY' %}在免资格类别下新增设备
+    {% elif kind == 'CHANGE_CATEGORY_APPROVAL_MODE' %}变更预约审批方式
+    {% elif kind == 'CHANGE_CATEGORY_QUALIFICATION' %}变更资格要求
+    {% elif kind == 'CHANGE_CATEGORY_TRAINING' %}变更培训要求
+    {% elif kind == 'CHANGE_EQUIPMENT_CATEGORY' %}变更设备类别
+    {% elif kind == 'CHANGE_EQUIPMENT_MODEL' %}变更设备型号
+    {% else %}{{ kind }}{% endif %}
+</span>

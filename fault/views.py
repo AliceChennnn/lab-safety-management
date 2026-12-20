@@ -1,19 +1,22 @@
 from django.contrib import messages
 from django.core.paginator import Paginator
 from django.shortcuts import redirect, render
+from django.urls import reverse
 
 from common.exceptions import ResourceNotFound, StateConflict
 from common.page_responses import business_read_page, protected_page
+from common.safety_results import render_safety_result
 from equipment.models import Equipment
 from equipment.selectors import get_equipment_in_lab
 from org.models import LabMembership
 from org.permissions import require_lab_leader, require_lab_member
 from org.selectors import get_lab_overview
 from workflows import fault as workflow
-from workflows.fault_lifecycle import Decision, handle_fault
+from workflows.fault_lifecycle import Decision, apply_fault_decision
 
 from .forms import FaultDecisionForm, FaultReportForm
 from .models import FaultReport
+from .presentation import first_report_facts
 from .selectors import current_fault_detail, get_open_fault, local_fault_reports
 
 
@@ -64,6 +67,14 @@ def report(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
         description=form.cleaned_data["description"],
         occurrence_stage=form.cleaned_data["occurrence_stage"],
     )
+    if request.GET.get("show_result") == "1":
+        return render_safety_result(
+            request, title="故障首报已登记" if result.created else "已有故障报告",
+            facts=first_report_facts(result),
+            return_url=(reverse("fault:detail", args=(lab_id, result.report.pk)) if result.created else
+                        reverse("fault:device_status", args=(lab_id, equipment.pk))),
+            return_label="查看我的故障报告" if result.created else "查看设备故障状态",
+        )
     if result.created:
         messages.success(request, "故障报告已提交，设备已暂停预约。")
         return redirect("fault:detail", lab_id=lab_id, fault_id=result.report.pk)
@@ -138,16 +149,31 @@ def handle(request, *, request_ctx, lab_id, fault_id, scope):
     if not form.is_valid():
         return render(request, "fault/detail.html", {**scope, "form": form}, status=400)
     decision = form.cleaned_data["decision"]
-    cancelled = handle_fault(request_ctx=request_ctx, lab_id=lab_id, fault_id=fault_id,
-                             decision=decision, note=form.cleaned_data.get("note", ""))
-    messages.success(request, {
-        Decision.CONFIRM: f"已确认故障，取消了 {len(cancelled)} 条未执行预约。",
-        Decision.DISMISS: "已关闭误报，设备仍暂停预约。",
-        Decision.REPAIR: "已记录维修完成，设备仍暂停预约。",
-        Decision.REPAIR_AND_REOPEN: "已记录维修完成并恢复预约。",
-        Decision.REOPEN: "设备已恢复预约。",
-        Decision.SCRAP: "设备已报废归档。",
-    }[decision])
+    confirmation = apply_fault_decision(request_ctx=request_ctx, lab_id=lab_id, fault_id=fault_id,
+                                       decision=decision, note=form.cleaned_data.get("note", ""))
+    if confirmation is not None:
+        cancelled_count = len(confirmation.cancelled_ids)
+        if request.GET.get("show_result") == "1":
+            facts = [
+                f"{confirmation.equipment_name}已从疑似故障转为确认故障，预约保持关闭。",
+                f"本次取消了 {cancelled_count} 条未执行预约，已写入 {confirmation.cancellation_notices} 条预约取消站内通知。",
+                f"故障确认已记入审计。实验室系统公告 #{confirmation.announcement_id} 已发布。",
+                ("确认时设备仍有实际占用，请在现场安全停止后登记结束。"
+                 if confirmation.occupied else "确认时未登记实际占用。"),
+            ]
+            return render_safety_result(request, title="故障已确认", facts=facts,
+                                        return_url=reverse("fault:detail", args=(lab_id, fault_id)),
+                                        return_label="查看故障详情")
+        message = f"已确认故障，取消了 {cancelled_count} 条未执行预约。"
+    else:
+        message = {
+            Decision.DISMISS: "已关闭误报，设备仍暂停预约。",
+            Decision.REPAIR: "已记录维修完成，设备仍暂停预约。",
+            Decision.REPAIR_AND_REOPEN: "已记录维修完成并恢复预约。",
+            Decision.REOPEN: "设备已恢复预约。",
+            Decision.SCRAP: "设备已报废归档。",
+        }[decision]
+    messages.success(request, message)
     return redirect("fault:detail", lab_id=lab_id, fault_id=fault_id)
 
 

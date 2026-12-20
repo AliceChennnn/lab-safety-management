@@ -3,7 +3,7 @@
 from django import template
 from django.urls import reverse
 
-from org.selectors import list_my_labs
+from org.selectors import list_my_labs, selected_lab
 
 register = template.Library()
 
@@ -21,10 +21,12 @@ def workspace_navigation(context):
     if user and user.is_authenticated and user.is_active:
         platform = user.account_type == "ADMIN"
         if user.account_type == "BUSINESS":
-            labs = list(list_my_labs(user_id=user.pk))
+            labs = context.get("home_labs") if route == "accounts:home" else None
+            if labs is None:
+                labs = list(list_my_labs(user_id=user.pk))
             # Path scope always wins. Ignore duplicate or non-canonical query IDs.
             selected = [str(path_lab)] if path_lab is not None else request.GET.getlist("lab_id")
-            current = next((lab for lab in labs if selected == [str(lab["lab_id"])]), None)
+            current = selected_lab(labs, selected)
 
     lab_id = current["lab_id"] if current else None
     groups = []
@@ -51,7 +53,7 @@ def workspace_navigation(context):
 
     if platform:
         group("platform", "平台治理", [
-            ("accounts:home", "账号主页"),
+            ("accounts:home", "工作台"),
             ("org:governance_labs", "实验室治理", "org:leaders"),
             ("org:creation_review_list", "实验室创建审批", "org:creation_review_detail"),
             ("accounts:platform_accounts", "账号管理"),
@@ -59,7 +61,7 @@ def workspace_navigation(context):
         ])
     else:
         group("labs", "实验室", [
-            ("accounts:home", "账号主页"),
+            ("accounts:home", "工作台"),
             ("org:my_labs", "我的实验室"),
             ("org:lab_discovery", "实验室发现", "org:lab_overview", "org:join_request_create"),
             ("org:my_creation_requests", "我的创建申请", "org:my_creation_request_detail",
@@ -91,9 +93,9 @@ def workspace_navigation(context):
                     ("qualification:leader_list", "资格管理", "qualification:leader_detail",
                      "qualification:grant", "qualification:regrant", "qualification:revoke"),
                     ("qualification:request_list", "资格审批", "qualification:request_detail"),
-                    ("equipment:request_list", "设备策略申请", "equipment:request_detail", "equipment:policy_create"),
+                    ("equipment:request_list", "设备策略审批", "equipment:request_detail", "equipment:policy_create"),
                     ("reservation:manage_list", "预约管理", "reservation:manage_detail"),
-                    ("usage:manage_list", "实际占用", "usage:manage_detail", "usage:manage_finish"),
+                    ("usage:manage_list", "本实验室实际占用", "usage:manage_detail", "usage:manage_finish"),
                     ("fault:lab_history", "故障历史", "fault:handle"),
                     ("leave:reviews", "请假审批", "leave:review_detail"),
                     ("announcements:manage", "实验室公告管理", "announcements:manage_detail"),
@@ -107,7 +109,7 @@ def workspace_navigation(context):
             ("usage:my_history", "使用历史"),
         ])
     messages = [
-        ("notice:inbox", "通知中心", "notice:notification_detail"),
+        ("notice:inbox", "我的通知", "notice:notification_detail"),
         ("announcements:list", "平台公告", "announcements:detail"),
     ]
     if platform:

@@ -1,0 +1,9 @@
+{% if reason == 'REVOKED' %}负责人主动撤销
+{% elif reason == 'EXPIRED' %}资格自然到期
+{% elif reason == 'SUPERSEDED' %}已重新授予资格
+{% elif reason == 'POLICY_CHANGED' %}设备策略变更
+{% elif reason == 'LAB_DISSOLVED' %}实验室已解散
+{% elif reason == 'MEMBER_EXIT' %}成员已退出实验室
+{% elif reason == 'MEMBER_REMOVED' %}成员已被移除
+{% elif reason == 'ACCOUNT_DISABLED' %}账号已停用
+{% else %}{{ reason }}{% endif %}

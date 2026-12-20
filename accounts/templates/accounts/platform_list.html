@@ -2,9 +2,9 @@
 {% block title %}账号管理{% endblock %}
 {% block content %}
 <h1>账号管理</h1>
-<p class="muted">禁用账号会撤销旧会话、取消未开始的预约、标记继续使用异常并终止继续使用授权，同时使待审请假及设备策略申请失效；实际占用保留，不自动释放设备。恢复账号不会复活旧会话、已取消预约或已终止的授权。</p>
+<p class="muted">禁用会撤销该账号的旧会话。确认前请核对本次操作对预约、请假与使用授权的影响，已发生的实际占用仍须现场停止后登记。</p>
 
-<form class="card audit-filters" method="get">
+<form class="card filter-bar" method="get">
     <label>账号名
         <input type="text" name="q" value="{{ query }}" maxlength="150" placeholder="按账号名筛选">
     </label>
@@ -14,34 +14,42 @@
     </div>
 </form>
 
-<div class="table-scroll">
-<table class="audit-table">
+<div class="table-wrap" tabindex="0" role="region" aria-label="账号管理表格">
+<table class="data-table account-table">
     <thead>
         <tr>
-            <th>账号</th>
-            <th>类型</th>
-            <th>状态</th>
-            <th>操作</th>
+            <th scope="col">账号</th>
+            <th scope="col">类型</th>
+            <th scope="col">状态</th>
+            <th scope="col">操作</th>
         </tr>
     </thead>
     <tbody>
     {% for row in page_obj %}
         <tr>
             <td>{{ row.get_username }}<span class="muted">（#{{ row.pk }}）</span></td>
-            <td>{{ row.get_account_type_display }}</td>
-            <td>{% if row.is_active %}启用{% else %}禁用{% endif %}</td>
+            <td>{% if row.account_type == "ADMIN" %}平台管理员{% elif row.account_type == "BUSINESS" %}业务账号{% else %}{{ row.get_account_type_display }}{% endif %}</td>
+            <td>{% if row.is_active %}<span class="status status--success">启用</span>{% else %}<span class="status status--danger">禁用</span>{% endif %}</td>
             <td>
                 {% if row.pk == current_user_id %}
                     <span class="muted">当前登录账号，不可自我禁用</span>
                 {% elif row.is_active %}
-                    <form method="post" action="{% url 'accounts:platform_account_disable' row.pk %}">
-                        {% csrf_token %}
-                        <button class="button button--secondary" type="submit">禁用</button>
-                    </form>
+                    <details>
+                        <summary class="button button--secondary button--compact" aria-label="禁用账号 {{ row.get_username }}">禁用账号</summary>
+                        <form method="post" action="{% url 'accounts:platform_account_disable' row.pk %}?show_result=1">
+                            {% csrf_token %}
+                            {% if row.account_type == "BUSINESS" %}
+                                {% include "components/confirmation.html" with consequence="停用将撤销旧会话、取消未开始预约和待审请假，并使待审设备策略申请失效。已批准请假按原有效期处理。正在使用的设备须安全停止并登记，实际占用继续保留。恢复账号后仍需重新登录、重新预约。" %}
+                            {% else %}
+                                {% include "components/confirmation.html" with consequence="停用后该管理员的旧会话即刻失效，恢复账号后仍需重新登录。" %}
+                            {% endif %}
+                            <button class="button button--danger" type="submit">确认禁用 {{ row.get_username }}</button>
+                        </form>
+                    </details>
                 {% else %}
                     <form method="post" action="{% url 'accounts:platform_account_restore' row.pk %}">
                         {% csrf_token %}
-                        <button class="button" type="submit">恢复</button>
+                        <button class="button" type="submit" aria-label="恢复账号 {{ row.get_username }}">恢复</button>
                     </form>
                 {% endif %}
             </td>
@@ -53,15 +61,5 @@
 </table>
 </div>
 
-{% if page_obj.has_other_pages %}
-<nav class="pagination" aria-label="分页">
-    {% if page_obj.has_previous %}
-        <a class="button button--secondary" href="?{% if query %}q={{ query|urlencode }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">上一页</a>
-    {% endif %}
-    <span class="pagination__current">第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>
-    {% if page_obj.has_next %}
-        <a class="button button--secondary" href="?{% if query %}q={{ query|urlencode }}&amp;{% endif %}page={{ page_obj.next_page_number }}">下一页</a>
-    {% endif %}
-</nav>
-{% endif %}
+{% include "components/pagination.html" %}
 {% endblock %}

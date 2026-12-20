@@ -13,6 +13,22 @@ AI 辅助内部实现契约候选，涵盖 D83–D92 与一致性修正。各节
 
 ## 2 common（A）
 
+### M4 A-3 工作台（#79 集成）
+
+沿用 `accounts:home` 的 GET / HEAD 和 `read_session`。以下为 `common.workbench` 的页面内部查询，身份取自认证会话。业务账号仅接受单个与本人有效实验室匹配的规范 `lab_id` 作为当地上下文。选择失效时仍可看本人全局事务。管理员忽略实验室选择。查询失败沿用原错误处理，不回填零。
+
+| 首页内容 | 复用接口及范围 | A 增量与跳转 |
+| --- | --- | --- |
+| 近期预约 | `list_my_labs(user_id=…)` 的当前关系主键、`visible_reservations(rows, now=…)` | 设备和类别同实验室、无使用记录。开始早于 now + 14 天，待审到开始时失效，已批准到宽限期末失效。按开始时间、主键升序取 5 条，`?recent=1&page=…` 按同条件每页 20 条，跳各自 `reservation:my_detail` |
+| 有效资格、到期、提醒 | `current_qualification_rows(now=…)` 与本人当前关系，`REMINDER_RULES` 的 7 天窗口。未读数取 `read_session`，提醒取 `list_my_notifications` | 仅展示本人未读提醒的最近 3 个标题，进入 `notice:notification_detail` 后重验目标。资格进度专页待 B |
+| 本人待审 | `list_my_creation_requests`、`list_my_join_requests`、`pending_leaves`、预约可见状态 | 创建、加入、请假、预约、本人资格和本人作为当地负责人提交的设备策略分开计数。待审总数不受近期预约窗口限制 |
+| 当前实验室 | `selected_lab`、`recent_announcements`、`require_lab_leader` | 已发布公告取最近 3 条，负责人通过当地重验后才查管理区 |
+| 待我审批 | `pending_join_count`、`list_qualification_requests_in_lab`、`visible_reservations`、`list_policy_requests_in_lab`、`pending_reviews` | 链接五个原列表，只数待审子集。交叉审批排除本人，资格按有效受益关系、培训版本及申请期限筛选，策略发起人须仍是有效负责人。审批操作仍由各模块复核 |
+| 设备、故障、使用 | `booking_open_equipment_in_lab`、`confirmed_actual_occupation_count_in_lab`（见 §7）、`local_fault_reports`、`my_current_usage_rows`、`lab_usage_monitor_rows` | 开放设备指标链接到同实验室已开放设备筛选。实际占用独立计数，授权终止后仍占用；证据矛盾或指标读取失败显示“暂无法确认”。设备按健康状态另计，待处理故障取 `OPEN_STATUSES`，使用异常按 `needs_attention` 去重，超时为子集。 |
+| 平台治理 | `pending_creation_count`、`active_lab_counts`、`require_platform_admin`、`list_platform_audit_logs`、`record_query_access` | ACTIVE 实验室用有效负责人相关子查询，账号只数启用 BUSINESS。最近 5 条审计只传时间、动作、结果，按摘要实际展示数留痕，沿用 §8 的审计写入边界 |
+
+### 事务接口
+
 | 函数候选 | 返回 | 约束 |
 |---|---|---|
 | `observed_outer_transaction(*, request_id: str \| None = None)` | context manager，yield `TransactionReceipt` | 同步 Django/MySQL 默认库。要求 autocommit 开启，独占最外层 `atomic(durable=True)`，从进入检查到退出回调均拒绝两个受管入口重入。不查询或取得 `SystemWriteLock`，由调用方取得自身需要的行锁。 |
@@ -713,6 +729,18 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 
 ## 7 reservation / usage / fault（C）
 
+### M4 §09 故障和账号停用结果
+
+结果页只在业务事务退出后使用本次 workflow 返回的数据。页面不根据操作前后的总数估算影响。旧调用方仍可使用 `handle_fault(...)` 获取取消预约 ID，使用 `finish_usage(...)` 获取使用记录，使用 `disable_account(...)` 获取账号。
+
+| 业务入口 | 本次结果的依据 | 可见范围 |
+| --- | --- | --- |
+| 快速首报、开始检查、本人结束或负责人代结束时报告 | `report_fault(...)` 返回的 `FaultReportResult.created` 区分首报与已有报告。新增时 `effects` 记录原预约开放状态、实际占用、新增异常及站内通知是否写入。结束页面用 `finish_usage_with_result(...)` 同时取得结束记录和报告结果。 | 首报人能看到是否仍有占用及下一步操作。页面隐藏他人的身份、异常通知条数和报告内容；重复首报不会提供他人报告的详情链接。 |
+| 负责人确认故障 | `workflows.fault_lifecycle.apply_fault_decision(...)` 在确认时返回 `FaultConfirmation`，包含实际取消 ID、相应通知数、公告 ID 和锁内实际占用状态。已自然到期的预约不计入取消。 | 当地负责人看到取消数、通知数和公告编号。首报阶段的异常不计入确认结果。 |
+| 平台管理员停用账号 | `workflows.accounts.disable_account_with_result(*, request_ctx, target_user_id)` 返回 `AccountStateResult`。会话失效按账号版本判断；预约、待审请假、策略申请和使用异常按本次变化计数，占用按锁内仍保留的记录计数。 | 仅平台管理员可见。业务账号展示汇总，管理员账号仅展示账号、会话及其审计通知。 |
+
+页面表单在原 POST 地址携带 `?show_result=1`，沿用 CSRF、Session 和锁内权限校验。成功回执只提供读取链接，不把影响数字放进 URL 或 Session。必要通知及成功审计仍与业务一起提交。已确认回滚、业务拒绝、提交结果未知及提交后异常分别提示；站内通知写入不代表用户已读。
+
 ### M4 事前提醒（C 调度、NOTICE 站内收件箱）
 
 `python manage.py send_business_reminders` 可独立定时调用。以下区间以锁后服务器时间到目标时刻的**剩余时间**为准：
@@ -727,6 +755,21 @@ B01 在同一业务事务内变更账号状态、写入成功审计后调用 `cr
 四个提前量集中在 `notice/reminder_sources.py`。资格进入最后一天只发当天节点。预约提醒核对设备开放、故障、完整时段资格和已批准请假。使用授权已终止或存在异常时沿用原安全处置通知；提醒任务只写站内收件箱，不改变预约、资格、授权或占用。到达开始或结束时刻后不补发相应事前提醒。
 
 C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / LAB`、单一真实收件人、真实目标及空 `data` 调用 `notice.services.create_notification`。收件人和稳定键共同去重；历史同语义重放保留原通知及已读时间。详情中的业务链接按当时的账号、实验室、成员关系和对象权限重新核验。
+
+### M4 开放预约设备数与实际占用（A/B/C）
+
+| 查询 | 调用与返回 |
+| --- | --- |
+| `equipment.selectors.booking_open_equipment_in_lab(*, lab_id)` | 返回当前运行实验室下同属该实验室类别的开放设备 QuerySet。A 在验证统计范围后调用 `.count()`，C 的推荐在此基础上继续筛选。数据库读取失败会抛出异常，工作台应显示“暂无法确认”。 |
+| `equipment.selectors.booking_open_for_display(*, lab_id, equipment_id)` | 已验证设备归属的详情页、时段页用它查询单台设备。返回 `True`、`False` 或读取失败时的 `None`；仅确认开放时提供时段提交入口。 |
+| `usage.selectors.confirmed_actual_occupation_count_in_lab(*, lab_id)` | 调用方先验证当前实验室的统计权限。一条查询返回实际占用设备数，包括已停约或使用授权已终止但现场尚未停用的设备。任何设备占用记录矛盾、类别跨实验室错绑或读取失败均返回 `None`，显示“暂无法确认”。运行实验室确无实际占用时返回 `0`；实验室不存在或已归档时抛出 `ResourceNotFound`。 |
+| `usage.selectors.equipment_occupation_states_for_viewer(*, user_id, lab_id, equipment_ids, include_details=False)` | 设备发现页传入本页设备 ID，用一条查询核实角色和实际占用。默认只返回各设备的 `state`；越出当前范围的 ID 或读取失败返回 `unknown`。需要详情时复用同一查询，按当前有效成员关系和当地角色投影身份字段。 |
+| `usage.selectors.equipment_occupation_for_viewer(*, user_id, lab_id, equipment_id)` | 从已认证请求取 `user_id`。服务验证当前成员关系及设备归属，结果字典的 `state` 取 `free`、`occupied` 或 `unknown`。普通成员只在本人当前成员关系确实占用时得到 `own=True`；当地负责人可得到 `username`、`usage_id`，详情路由再次验证权限。其他成员只得状态。 |
+
+- 开放设备要求 `AVAILABLE`、`booking_open=True`，同时没有开放故障报告（`REPORTED`、`CONFIRMED`）和开放标记。没有标记的开放报告仍会阻止计入。错绑标记涉及的两台设备均排除，已关闭报告在正确移除标记后不影响计数。
+- 正常占用的开放设备可以计入；本人的资格和所选时段的预约冲突属于正式预约和推荐的后续校验。开始受阻时推荐替代设备，还须确认其当前没有实际占用或矛盾记录。
+- 只有一致的未结束使用、实际占用标记和 `IN_USE` 预约才显示“有实际占用”。授权终止后，现场仍在用的记录继续显示占用。矛盾记录或占用查询失败时显示“暂无法确认”，不可将未知设备计作空闲或由此得出零占用。查询结果是页面读取时的快照；提交预约、开始使用仍走原服务端 workflow。
+- 预约即将开始提醒和使用即将结束提醒也核对开放故障记录及标记。单独关闭预约开关不妨碍向仍在正常使用设备的成员发送结束提醒。
 
 ### M4 工作台和同类设备推荐（本地首批，供 A/B 联调）
 
@@ -751,7 +794,7 @@ C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / L
 | `has_usage_leave_conflict(*, membership_id, start_at, end_at, now)` | bool | 同成员同 lab 的未结束实际使用，预约区间重叠或存在未结束超时使用 |
 | `mark_usage_anomaly(*, usage_id, anomaly_type, occurred_at, ctx)` | UsageAnomaly | (usage,type) 唯一；首次终止授权时间/原因不可复活；通知/审计；不得释放 ActiveUsage |
 | `finish_usage(*, usage_id, condition, remark, reason, ctx)` | UsageRecord | 本人有效身份或当地负责人、确认实际安全停止；处理此前到期/超时；释放实际与完整剩余 slot；发现故障由 workflow 协调 |
-| `get_open_fault(equipment_id)` | FaultReport or None | 通过 ActiveFault，内部范围查询 |
+| `get_open_fault(equipment_id)` | FaultReport or None | 对已授权设备同时核对开放报告和 ActiveFault。两侧均无待处理记录时返回 None；缺失、重复、错绑或残留的标记抛出 ServiceUnavailable。 |
 | `report_fault(*, equipment_id, description, occurrence_stage, usage_id=None, ctx)` | FaultReportResult | 有效当地成员（或合法代结束流程），锁内校验有效实验室、设备同 lab 且非 ARCHIVED；不要求资格、有效预约、开始窗口、无请假冲突或空闲；可选 usage_id 必须由服务端核实关联及授权，不允许借此读他人记录；同设备开放事件唯一；重复提示、原报告不覆盖；C 创建 FaultReport 与 ActiveFault，返回 FaultReportResult(report, created) 供同事务的故障 workflow 完成联动 |
 | `close_fault_for_archiving(*, equipment_id, reason, ctx)` | None | 有权归档且无未结束实际使用；报废非修复 |
 | `fault.services.close_fault_for_lab_dissolution(*, equipment_id: int, ctx: OperationContext)` | `int \| None` | A01 在本次已归档的同一事务内逐设备调用，返回实际关闭的故障 ID。无开放故障返回 None |

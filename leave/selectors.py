@@ -156,11 +156,19 @@ def _current(user_id, lab_id, review):
     return LeaveRequest.objects.filter(membership=member)
 
 
+def pending_leaves(rows, *, now):
+    return rows.filter(status=LeaveRequest.Status.PENDING, start_at__gt=now)
+
+
+def pending_reviews(rows, *, user_id, now):
+    return pending_leaves(rows, now=now).exclude(membership__user_id=user_id)
+
+
 def list_current_leaves(*, user_id, lab_id, review=False, now):
     rows = _current(user_id, lab_id, review)
     fields = ["id", "start_at", "end_at", "status", "lab_name_snapshot"]
     if review:
-        rows = rows.filter(status="PENDING", start_at__gt=now).exclude(membership__user_id=user_id)
+        rows = pending_reviews(rows, user_id=user_id, now=now)
         fields.append("membership__user__username")
     return list(rows.order_by("start_at" if review else "-created_at", "pk").values(*fields))
 

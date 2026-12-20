@@ -6,7 +6,9 @@
 <form class="card" method="post">
     {% csrf_token %}
     {% include "components/form_fields.html" %}
-    <button class="button" type="submit">提交申请</button>
-    <a class="button button--secondary" href="{% url 'leave:mine' lab.id %}">返回列表</a>
+    <div class="form-actions">
+        <button class="button" type="submit">提交申请</button>
+        <a class="button button--secondary" href="{% url 'leave:mine' lab.id %}">返回我的请假</a>
+    </div>
 </form>
 {% endblock %}

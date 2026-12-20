@@ -1,5 +1,106 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 C 线设备发现与预约入口联验（Draft #79）
+
+- 在 #78 原提交 `f0f2f8e` 的独立检出上执行 `python manage.py test --noinput --verbosity 1 equipment.test_discovery_mysql`。MySQL 8.0.46/InnoDB 上 25/25 通过，14.980 秒，0 跳过。以下联验对应 #79 的集成提交 `2ef4316`。
+- 开放设备筛选、每行的开放标签、工作台计数和同类推荐共用 `booking_open_equipment_in_lab`。设备当前有人使用，可以开放未来时段；在开始受阻时推荐替代设备，候选必须能确认当前空闲。周视图与预填沿用这些查询，最终预约和开始操作仍由原服务校验。
+- 设备列表按页读取资格和实际占用。列表与详情用同一条 SQL 判定占用状态和当前查看者权限，工作台复用相同的占用判定。新增回归覆盖历史标记错挂到另一设备时两端的结果、成员退出重入后查看旧使用、负责人权限变化，以及从 1 台增加到 20 台不同类别设备时的查询次数边界。
+- 在独立测试实例用 Chrome 核对工作台、列表筛选及使用详情，1440×900 桌面与 390×844 触摸模拟视口共 20 次页面观察、80 项断言。工作台和已开放列表均为 3 台，其中 1 台正在使用；异常占用在三个入口均显示“暂无法确认”。窄屏表格容器宽 356 px，键盘可横向滚动 540 px 到最后一列，整页无横向溢出。[桌面已开放设备](verification/m4-a3/equipment-booking-desktop.png) · [窄屏占用与资格列](verification/m4-a3/equipment-occupation-mobile.png)
+- `2ef4316` 在 macOS arm64、Python 3.13.12、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 1`，**1566/1566 通过，146.764 秒，0 失败、0 错误、0 跳过**。同实例的 `check --database default`、`makemigrations --check --dry-run` 通过，涉及的设备与使用查询 Python 文件通过 Bandit，测试库已销毁。
+
+## 2026-12-20 A-3 工作台和全站 UI 集成（Draft #79）
+
+- 在 A 的 `2d3fff8` 上同步 main `3a62317`，集成 #77 `86f1c16`、#78 `0f03478` 和开放设备/实际占用接口 `0fabf6a`。保留账号停用和故障结果、设备发现以及三条分支的工程记录。UI 提交 `5fcb04e`，使用详情角色面包屑增量 `97e02ae`。A 交付的离线 379/379 仍对应其原始版本。
+- 核查 76 个 HTML 模板，统一业务操作、筛选和分页、详情字段、状态、结果及宽表。对象名称、正文引用、面包屑和页签保留原有导航语义。后续模块接入约定见 [工程指南](development-guide.md#共享模板与样式)。
+- 负责人工作台与设备筛选复用同一开放范围。指标读错或实际占用事实矛盾时显示“暂无法确认”。对照场景中 3 台可预约、1 台正使用；首报一台设备后可预约降为 2，实际占用仍为 1。点工作台数字后，列表内容与计数相符。
+- 在独立测试实例用真实 Chrome 登录普通成员、当地负责人和平台管理员，检查 1440×960 桌面、390×844 触摸视口及 320 px 窄屏边界。核心走查 52 次页面观察、250 项断言。补验另有 23 次观察、57 项断言，覆盖审计宽表键盘滚动、账号禁用和负责人确认实际停止。禁用使旧会话回到登录，实际占用仍为 1；负责人登记停止后占用降至 0。窄屏审计表局部移动 1037 px，整页横向位移为 0。移动证据来自桌面 Chrome 触摸模拟。 [桌面工作台](verification/m4-a3/management-desktop.png) · [窄屏账号禁用结果](verification/m4-a3/account-result-mobile.png) · [窄屏审计表](verification/m4-a3/audit-scroll-mobile.png)
+- `5fcb04e` 第一次全量 1559/1560 通过（143.762 秒）。使用详情改为面包屑后，原测试仍检查通用“返回使用记录”。在 `97e02ae` 明确区分本人的“本实验室使用记录”和负责人的“本实验室实际占用”，测试同时核对链接目标与角色名称。针对该增量另做真实 Chrome 4 次页面观察、6 项断言。
+- 最终 `97e02ae` 在 macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB 执行 `python manage.py test --noinput --verbosity 1`，**1560/1560 通过，143.348 秒，0 失败、0 错误、0 跳过**。临时实例和测试库已清理。Django `check --database default`、`makemigrations --check --dry-run`、工作台和相关查询生产代码的 Bandit 检查、`git diff --check` 均通过。
+
+## 2026-12-20 M4 A-3 阶段交付给 C（IMPLEMENTED，验收未完成）
+
+- A 已实现三类工作台、公告区并完成首轮 UI 整改。交付分支 `feature/m4-a-workbench` 基于 #76 `1aa4cf4`。交接时远端 main 为 `3a62317`，#76 已合并，#77、#78 仍开放。保持分支独立，Draft PR 面向 main。
+- 证据分版本保留。整改前 A 提供真实 MySQL **185/185 通过，468.245 秒**。整改后离线 **379/379 通过，3.949 秒**，静态浏览器抽查见下节。整改后 MySQL、真实登录人工走查及最终集成回归仍待完成。交接阶段仅更新工程记录并复核 Django 和 Git，不追加 UI 修改。
+- C 接手剩余 UI 一致性整改、B/C 新功能集成适配及最终回归。复查详情和操作按钮、侧栏名称、窄屏键盘焦点、表格横向滚动及审计快照。与 B 对齐开放设备统计和筛选，当前实现见 `common/workbench.py` 的 `bookable`，调整和边界复验待办见 PLAN。
+- #77（`86f1c16`）整合时核对账号首页与禁用确认、公共结果页返回工作台文案、故障及停用联动后的异常占用和审计留痕。#78（`0f03478`）整合时核对设备搜索筛选、列表、详情及资格申请进度，原两个设备模板未改。合并工程记录时保留各线证据，在同一提交上完成实库和人工验收后再更新状态。
+
+## 2026-12-20 M4 A-3 首轮人工验收 UI 整改（IMPLEMENTED，待复验）
+
+- A 提供的**整改前**真实 MySQL 工作台专项及相关回归 **185/185 通过，468.245 秒**。人工确认预约提交、批准可用。人工验收进行中，以下 UI 修改尚未重跑实库。
+- 保留原工作树。核对远端 main `3a62317`（#76 已合并），当前分支基点 `1aa4cf4` 未变。#77、#78 开放，均未合入。#77 与账号管理模板同文件，保留其待集成的禁用确认区，公共结果页“返回账号主页”与其修改同一行，留待集成统一。#78 设备列表和详情模板未改。
+- 复用 A-1 按钮、表格、筛选、状态与分页组件。整理实验室及个人快捷入口、五类审批名称、审计快照和账号类型展示，统一预约、请假、资格及策略申请详情操作区。统计、授权、状态机、数据库和事务未改。简介编辑待确认，周视图和预填由 B 负责。
+- 系统检查和 `git diff --check` 通过。首轮离线 374/375，导航测试仍断言旧“实际占用”文案。仅更新该展示预期，保留选中状态检查。新增 4 项页面测试，下方原 375 项同一命令复跑 **379/379 通过，3.949 秒**。定向 `python manage.py test common.test_ui_components.WorkbenchPresentationTests common.test_workbench org.test_navigation --noinput -v 1` 19/19 通过。
+- Playwright + 无头 Edge 静态渲染。320、375、768、1280 px 覆盖工作台四种场景、双范围审计、账号、实验室首页、治理、预约详情、资格、请假详情、故障及使用。无整页横向溢出，检查按钮换行、单卡片、折叠和紧急摘要。直接聚焦后模拟右键曾未滚动，改按 Tab 顺序聚焦并按右方向键，五种表格均实测局部滚动 40 px。待人工复核实际登录及长快照滚动。
+- 建议在独立测试库执行以下定向复验。
+
+```text
+python manage.py test common.test_workbench_mysql accounts.test_account_pages_mysql audit.test_query_pages_mysql org.test_lab_pages_mysql org.test_governance_mysql qualification.test_pages_mysql equipment.test_pages_mysql equipment.test_policy_pages_mysql reservation.test_m2_pages_mysql usage.test_current_pages_mysql fault.test_pages_mysql leave.test_workflows_mysql --noinput -v 2
+```
+
+## 2026-12-20 M4 A-3 工作台（IMPLEMENTED，待 MySQL 与人工验收）
+
+- 开工核对远端 main `b91c4ed`（含 #74、#75）。从 #76 `1aa4cf4` 创建 `feature/m4-a-workbench`，未接入 #77 `86f1c16`。关联 §02、UC-03～07/09/11～14/17～24、BR-ORG-10、BR-AUTH-06/12、BR-RES-24/25、BR-USAGE-23、BR-AUDIT-08/11/13、SEC-REQ-04～06/10/13～15/17/18/20/23。
+- A-3.1～3.3 统计与跳转见 [interfaces §2](interfaces.md#2-commona)。复用同一首页、原导航与业务详情。个人区和管理区默认展开，可分别折叠，保留异常、超时及待办摘要。平台独立呈现，审计查询按原接口追加访问记录。无模型、迁移、业务状态机或事务入口变动。
+- A-3.4 Windows 项目虚拟环境离线检查通过。原 294 项回归通过，工作台专项 5/5（0.102 秒），下方扩展集含上述测试共 375/375（4.039 秒，0 跳过）。导航原测试隔离新增查询，并增加两类首页分派断言。
+
+```text
+python manage.py check
+python manage.py test common.test_workbench --noinput -v 2
+python manage.py test org.test_permissions org.test_governance notice.test_announcements notice.test_announcement_workflows accounts.test_inputs equipment.test_page_forms qualification.test_page_forms org.test_navigation org.test_page_urls org.test_page_forms notice.test_page_urls common.test_ui_components common.tests common.test_context accounts.tests accounts.test_authentication notice.test_announcement_pages org.test_join_pages org.test_governance_pages usage.tests notice.tests common.test_workbench reservation.tests equipment.tests leave.tests leave.test_services leave.test_workflows audit.tests audit.test_announcement_contract audit.test_fault_closed_contract audit.test_org audit.test_qualification_contract org.test_approvals --noinput -v 1
+```
+
+- 临时内存 SQLite 仅检查只读 ORM 聚合和模板。测试数据从 1 个实验室、12 条近期预约扩到 21 个实验室、32 条近期预约，负责人查询与渲染均 22 次，未含真实会话和认证开销。核对五队列、自批排除、截止时间、异常去重及有效负责人。此项不验证 MySQL 事务、锁和约束。
+- 本地临时渲染页面由 Playwright 驱动无头 Edge 检查。负责人、成员、无实验室、管理员在 320/375/768/1280 px 均无页面横向溢出。320 px 用 Tab、Enter、空格验证跳到正文、独立折叠及异常、超时、故障摘要保留。待真实登录浏览器走查。
+- 未提供项目 MySQL 连接环境。仅完成测试发现，新专项 7 项含时间边界、授权列表、角色与关系变化、归档、提醒隔离、占用保留、治理和查询数量。下列命令含专项及相关回归，尚未执行。按 README 确认独立测试库可由 Django 创建及销毁后运行。
+
+```text
+python manage.py test common.test_workbench_mysql org.test_lab_pages_mysql org.test_creation_pages_mysql org.test_join_pages_mysql notice.test_notification_pages_mysql notice.test_announcements_mysql usage.test_current_pages_mysql reservation.test_m2_pages_mysql qualification.test_pages_mysql equipment.test_pages_mysql equipment.test_policy_pages_mysql fault.test_pages_mysql audit.test_query_pages_mysql leave.test_leave_mysql leave.test_workflows_mysql workflows.test_proactive_reminders_mysql --noinput -v 2
+```
+
+- `git diff --check` 通过。Bandit 默认插件缓存目录不可写，两次启动停在临时文件创建，已停止。将进程级 `LOCALAPPDATA` 和 `XDG_CACHE_HOME` 指向可写临时目录后，`python -m bandit -q common/workbench.py accounts/views.py org/selectors.py org/templatetags/navigation.py leave/selectors.py notice/announcement_queries.py` 退出码 0，无报告项。
+- 待 B/C 联调事项见 PLAN。#76、#77 合入后检查账号首页与侧栏切换、原业务详情操作区、账号停用、故障联动、实际占用及审计摘要。未提交、未创建 PR，未做部署或正式文档验收。
+
+## 2026-12-20 M4 设备开放与实际占用（C，本地联验）
+
+- 基于设备发现分支 `0f03478`（含主线 `3a62317`）。C 交付开放设备集合、实际占用总数和按角色读取单台设备占用的查询。设备详情、列表开放筛选、预约时段及同类推荐接入统一条件。工作台接入由 A 负责；签名见 interfaces §7。
+- 独立 MySQL 验证开放故障缺标记、标记残留及错绑设备、额外使用中预约、授权终止后继续占用、成员重入或降权、读取异常与零值的区分。正常开始的服务端重验同时覆盖占用事实矛盾。开放设备数和实际占用数各用一条数据查询，成员与负责人的详情按当前实验室授权展示。
+- 在临时实例用 Chrome 实际走查普通成员、实际使用人和当地负责人，另用独立平台账号执行停用。共记录 37 次页面观察。正在使用的开放设备接受次日空闲时段的预约；停用后旧会话返回登录，旁观成员只见占用，负责人仍可查看实际使用和授权终止。场景结束后清理临时服务与测试数据。
+- 走查发现停约后时段页仍提供“提交预约”，本次已改为显示未开放及故障状态入口；读取失败显示“暂无法确认”，两种情况下均隐藏提交入口。修正后另做 7 次 Chrome 页面观察：普通成员和负责人均能从停约提示进入正确设备的故障状态，健康开放设备仍可进入预约提交页。两项体验待联调：查好时段后进入提交页需要重填起止时间，设备列表行缺少开放与实际占用的并列提示。
+- 最终定向联验使用独立 MySQL 8.0.46/InnoDB、Python 3.13.12 和 Django 5.2.20，182/182 通过（24.207 秒，0 失败、0 错误、0 跳过）。Django `check --database default`、`makemigrations --check --dry-run`、8 个改动生产 Python 文件的 Bandit 检查以及 `git diff --check` 通过。临时测试库已销毁。执行命令如下。
+
+```sh
+python manage.py test --noinput --verbosity 1 \
+  equipment.test_booking_open_scope_mysql equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests \
+  equipment.test_equipment_mysql usage.test_occupation_display_mysql reservation.test_recommendations_mysql \
+  reservation.test_m2_pages_mysql usage.test_start_pages_mysql usage.test_current_pages_mysql \
+  usage.test_usage_mysql usage.test_usage_lifecycle_mysql fault.test_fault_mysql fault.test_report_fault_mysql \
+  fault.test_pages_mysql workflows.test_fault_mysql workflows.test_fault_lifecycle_mysql \
+  workflows.test_reservation_c13_mysql workflows.test_usage_c13_mysql workflows.test_c13_session_qualification_mysql \
+  notice.test_reminder_contract_mysql workflows.test_proactive_reminders_mysql tests.test_m2_integration_mysql
+```
+
+## 2026-12-20 M4 设备发现（PR #78 整改完成，待 A 复核）
+
+- A 评审（`CHANGES_REQUESTED`）整改：新增 `equipment/occupation.py` 按页批量投影实际占用，设备列表与详情共用同一判断；覆盖 `effective_end_at != end_at`、额外 `IN_USE` 预约、缺少占用标记、占用标记指向已结束使用或非当前设备、额外未结束 `UsageRecord` 与跨实验室对象拒绝，读取异常统一显示“暂无法确认”，一致占用即使授权终止仍保留。列表仅展示本人占用入口，不暴露其他使用者身份、记录编号或时间；负责人沿用既有使用管理入口。开放预约展示及筛选统一为设备 `AVAILABLE`、`booking_open=True` 且无开放故障或故障标记；实验室范围由页面授权范围限定。列表改为公共表格、状态标签和表单组件，移动端表格在容器内横向滚动，详情补充“本人资格：无需资格”状态。保留原有服务端权限、预约校验及事务边界，不改已验证业务逻辑。
+- 独立 MySQL 8.0.46/InnoDB 临时实例最终定向回归：`equipment.test_discovery_mysql` **25/25 通过（73.470 秒，0 失败、0 错误、0 跳过）**；测试库已销毁，未连接或迁移开发库。此前 24/24、34/34、2/2 等记录对应中间版本，不累加。
+- 人工浏览器走查使用同一隔离 MySQL 临时实例与种子数据，Chrome 实测桌面 **1440×900**、移动 **390×844** 的设备列表与占用详情：公共筛选表单、表格边框、状态标签、按钮及详情布局正常；移动端页面 `scrollWidth=390` 无横向溢出，表格容器 `clientWidth=356 / scrollWidth=896` 可横向滚动查看全部列。未发现阻断问题。
+- 原 PR #78 待补交本次整改说明并申请 A 最终确认；本轮未提交、未推送、未合并。
+
+## 2026-12-20 M4 设备发现（开发中，待评审）
+
+- 同步 `main@3a62317`（#76），保留导航、提醒和设备发现记录。设备与资格生产代码保持原样；主线新增侧栏“我的当前使用”使原本检查整页文字的隐私测试误报，调整为检查设备详情上下文不含他人使用入口，并保留姓名及使用记录 ID 隐私断言。独立 MySQL 8.0.46/InnoDB 联合回归 `equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests qualification.test_pages_mysql.QualificationPagesMySQLTests org.test_navigation` 首轮 32/33 通过（73.141 秒，1 失败，0 错误、0 跳过）；修正断言后单项复验 1/1 通过（3.511 秒）。各轮不累加。测试库已销毁，未使用开发库。
+
+- 基于 main `b91c4ed`，设备列表增加实验室内名称、编号、型号、位置搜索及类别、健康状态、预约开放筛选；默认隐藏归档，归档筛选和历史详情保留。详情区分安全策略、本人资格和实际占用；普通成员不显示他人身份，负责人链接既有使用管理。查询异常显示暂无法确认；预约与实际使用依旧分别由原服务校验。
+- 独立临时 MySQL 8.0.46/InnoDB、Python 3.13、Django 5.2.20。初版设备页面及新增测试 `equipment.test_discovery_mysql` 20/20 通过（59.690 秒）。之后新增资格和隐私测试，首轮 3 项中 1 项因测试用户名与 HTML 路径重合导致断言失败；修正测试数据及占用查询异常降级后，最终以下 3 项 3/3 通过（9.207 秒，0 失败、0 错误、0 跳过）。各轮有重叠，不累加；未执行全量。Django check、迁移一致性通过。测试库正常创建和销毁，未连接开发库。
+
+```powershell
+python manage.py test equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_search_filter_and_archived_detail equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_occupation_privacy_pending_and_unknown equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_current_qualification_is_scoped_by_membership_time_and_version --noinput -v 1
+```
+
+- 待 A/C 评审；实际占用和设备开放数供工作台复用时须确认读取范围、异常降级和统计时点。预约周视图、推荐预填与页面联调另批交付；尚未做浏览器人工走查。
+
+- 之后补充筛选分页测试，MySQL 定向 4/4 通过（11.927 秒）。再调整资格申请进度及按当前类别预选申请表单；首次最终联合回归因环境自动审批未完成而未执行。后续在同一独立 MySQL 8.0.46/InnoDB 测试实例复验：`python manage.py test equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests qualification.test_pages_mysql.QualificationPagesMySQLTests --noinput -v 1`，23/23 通过（82.086 秒，0 失败、0 错误、0 跳过），包含既有设备页面和资格页面测试。测试数据库正常销毁；未连接开发库。上述结果各轮有重叠，不累加。
+
 ## 2026-12-20 PR #76 A-2 接入 #75（待评审）
 
 - A 提供的 MySQL 增量验收首轮 115/116 通过（178.980 秒）。归档设备预约详情测试误匹配侧栏的实验室级快速报障链接。将操作断言限定在 `main#main-content`，补查直接预约入口，保留后端拒绝测试和侧栏入口。人工复测 116/116 通过（177.164 秒，OK）。
@@ -25,6 +126,28 @@ python manage.py test org.test_permissions org.test_governance notice.test_annou
 ```
 
 - Chrome 示例页 9 项交互检查通过，含多组展开、独立收起、当前项、窄屏宽度、折叠偏好写入和 Escape 恢复焦点。多标签隔离以同一用户交替请求不同 URL 模拟。实际登录多标签与跨浏览器走查待执行。
+
+## 2026-12-20 M4 §09 故障首报、故障确认与账号停用（C，定向验收通过，待人工评审）
+
+[PR #75](https://github.com/AliceChennnn/lab-safety-management/pull/75) 已合入 main。首批 `e5c44ef` 定向 126/126 通过，提醒批 `f7d98cb` 定向 132/132 通过。同步 A 的公共页面后，PR HEAD `8a5407e` 在独立 MySQL 上复核 24/24 通过，耗时 0.996 秒。§09 在 `feature/m4-c-safety-results` 独立交付；main 合并提交 `b91c4ed` 的文件内容与定向验收使用的基线 `8a5407e` 一致。
+
+- **报告人**能看到设备是否因首报暂停新预约、是否新增使用异常、授权和占用的状态，以及站内通知是否写入。重复报告不重复生成异常或通知。首报保留实际占用；在本人结束或负责人代结束时报告，只有同次成功登记安全停止才显示已释放。单负责人实验室的测试覆盖负责人和普通成员各自使用设备时，第三方报告人看到的通知反馈相同。
+- **实验室负责人**确认故障后看到实际取消的有效未执行预约数、对应的站内通知数、真实公告编号和是否仍有实际占用。已过期预约与首报已记的使用异常不算入此次处理。公告失败时，确认、取消、成功审计及通知一起回滚。
+- **平台管理员**停用业务账号后看到旧会话失效、实际取消的预约与待审请假、失效的设备策略申请、新增异常及仍保留的实际占用。自然到期不算作停用取消，已批准请假按原有效期处理。恢复再停用时，原异常不重复计数，旧会话仍失效。
+- 页面保留业务拒绝、已确认回滚、提交结果未知和提交后处理失败的区别。回滚提示只使用当前请求的业务事务回执；未确认的异常仅提示核对状态。通知表述为站内写入，不推断已读。字段与页面权限见 [公共接口 §7](interfaces.md#7-reservation--usage--faultc)。
+
+macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB、REPEATABLE-READ。下列定向套件 **157/157 通过，29.002 秒，0 失败、0 错误、0 跳过**。其中含本批新页面和回执测试 18 项。`manage.py check --database default`、`makemigrations --check --dry-run`、修改的生产代码 Bandit 和 Git 差异检查通过。测试数据库、临时实例均已清理。
+
+```sh
+python manage.py test common.test_safety_results common.test_ui_components common.test_transactions_mysql \
+  accounts.test_account_pages_mysql workflows.test_account_disable_mysql \
+  fault.test_confirmation_result_mysql fault.test_first_report_results_mysql fault.test_pages_mysql \
+  workflows.test_fault_mysql workflows.test_fault_lifecycle_mysql workflows.test_usage_c13_mysql \
+  workflows.test_qualification_expiry_mysql workflows.test_c_independent_audit_contract_mysql \
+  workflows.test_c_operation_audit_mysql workflows.test_c13_session_qualification_mysql \
+  usage.test_start_pages_mysql usage.test_current_pages_mysql reservation.test_m2_pages_mysql \
+  fault.test_repair_lifecycle_mysql tests.test_m2_integration_mysql
+```
 
 ## 2026-12-20 M4 §06 主动提醒（C，定向 TESTED，已随 #75 合入）
 

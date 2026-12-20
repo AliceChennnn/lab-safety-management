@@ -3,30 +3,23 @@
 {% block content %}
 <h1>本人资格历史</h1>
 <p>这里仅保留规则允许的摘要信息，不恢复已离开实验室的当前成员权限，也不展示培训证明等详情。</p>
-<div class="table-wrap">
+<div class="table-wrap" tabindex="0" role="region" aria-label="资格历史表格">
     <table class="data-table">
         <thead>
-        <tr><th>实验室</th><th>设备类别</th><th>状态</th><th>授予时间</th><th>到期时间</th><th>培训版本</th></tr>
+        <tr><th scope="col">实验室</th><th scope="col">设备类别</th><th scope="col">状态</th><th scope="col">授予时间</th><th scope="col">到期时间</th><th scope="col">培训版本</th></tr>
         </thead>
         <tbody>
         {% for row in page_obj %}
         <tr>
             <td>{{ row.lab_name_snapshot }}</td>
             <td>{{ row.category_name_snapshot }}</td>
-            <td>
-                {% if row.status == 'ACTIVE' %}有效
-                {% elif row.status == 'EXPIRED' %}已到期
-                {% elif row.status == 'REVOKED' %}已撤销
-                {% elif row.status == 'INVALIDATED' %}已失效
-                {% elif row.status == 'SUPERSEDED' %}已被新资格替代
-                {% else %}{{ row.status }}{% endif %}
-            </td>
+            <td>{% include "qualification/status.html" with status=row.status only %}</td>
             <td>{{ row.granted_at|date:"Y-m-d H:i" }}</td>
             <td>{% if row.expires_at %}{{ row.expires_at|date:"Y-m-d H:i" }}{% else %}永久{% endif %}</td>
             <td>{{ row.training_version }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="6">暂无资格历史。</td></tr>
+        <tr><td class="empty-state" colspan="6">暂无资格历史。</td></tr>
         {% endfor %}
         </tbody>
     </table>

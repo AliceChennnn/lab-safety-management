@@ -9,7 +9,7 @@
             {% else %}选择实验室{% endif %}
         </summary>
         {% for item in menu.labs %}
-            <a class="nav-link" href="{% url 'org:lab_home' item.lab_id %}">{{ item.lab__name }}</a>
+            <a class="nav-link" href="{% if request.resolver_match.view_name == 'accounts:home' %}{% url 'accounts:home' %}?lab_id={{ item.lab_id }}{% else %}{% url 'org:lab_home' item.lab_id %}{% endif %}">{{ item.lab__name }}</a>
         {% endfor %}
     </details>
 {% endif %}

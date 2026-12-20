@@ -1,5 +1,8 @@
 from django.core.paginator import Paginator
+from django import forms
+from django.db.models import Exists, F, OuterRef, Q
 from django.shortcuts import redirect, render
+from django.utils import timezone
 
 from common.exceptions import InvalidInput, StateConflict
 from common.page_responses import ObjectAccessDenied, business_read_page, protected_page
@@ -13,7 +16,11 @@ from .forms import (
     ArchiveEquipmentForm, CategoryCreateForm, CategoryEditForm, EquipmentCreateForm,
     EquipmentEditForm, PolicyChangeForm, RejectionForm, StrictForm,
 )
-from .models import EquipmentPolicyRequest
+from .models import Equipment, EquipmentPolicyRequest
+from qualification.models import QualificationRequest
+from qualification.selectors import current_qualification_rows
+from usage.selectors import equipment_occupation_for_viewer
+from .occupation import occupation_by_equipment
 
 
 def _member(user_id, lab_id):
@@ -21,7 +28,7 @@ def _member(user_id, lab_id):
     if not lab["is_member"]:
         raise ObjectAccessDenied()
     member = require_lab_member(user_id, lab_id)
-    return {"lab": lab, "role": member.role, "leader": member.role == "LEADER"}
+    return {"lab": lab, "role": member.role, "leader": member.role == "LEADER", "membership_id": member.pk}
 
 
 def _leader_scope(*, user_id, lab_id, category_id=None, equipment_id=None, request_id=None):
@@ -53,19 +60,89 @@ def category_detail(request, *, user_id, lab_id, category_id):
     scope = _member(user_id, lab_id)
     category = selectors.get_category_in_lab(lab_id=lab_id, category_id=category_id)
     return {**scope, "category": category,
-            "page_obj": _page(request, selectors.list_equipment_in_lab(lab_id=lab_id, category_id=category_id))}
+            "page_obj": _page(request, selectors.list_equipment_in_lab(lab_id=lab_id, category_id=category_id)
+                              .exclude(status=Equipment.Status.ARCHIVED))}
 
 
 @business_read_page("equipment/equipment_list.html")
 def equipment_list(request, *, user_id, lab_id):
     scope = _member(user_id, lab_id)
-    return {**scope, "page_obj": _page(request, selectors.list_equipment_in_lab(lab_id=lab_id))}
+    categories = list(selectors.list_categories_in_lab(lab_id=lab_id))
+    form = EquipmentFilterForm(request.GET or None, categories=categories)
+    rows = selectors.list_equipment_in_lab(lab_id=lab_id)
+    if not form.is_valid():
+        if request.GET:
+            raise InvalidInput()
+        data = {}
+    else:
+        data = form.cleaned_data
+    query = data.get("q", "")
+    if query:
+        rows = rows.filter(Q(name__icontains=query) | Q(asset_code__icontains=query)
+                           | Q(model__icontains=query) | Q(location__icontains=query))
+    if data.get("category"):
+        rows = rows.filter(category_id=data["category"])
+    status = data.get("status")
+    rows = rows.filter(status=status) if status else rows.exclude(status=Equipment.Status.ARCHIVED)
+    open_devices = selectors.booking_open_equipment_in_lab(lab_id=lab_id)
+    rows = rows.annotate(
+        booking_open_effective=Exists(open_devices.filter(pk=OuterRef("pk"))),
+        requires_qualification=F("category__requires_qualification"),
+    )
+    if data.get("booking"):
+        rows = rows.filter(booking_open_effective=data["booking"] == "open")
+    page = _page(request, rows)
+    category_ids = {row["category_id"] for row in page.object_list}
+    qualified = set(current_qualification_rows(now=timezone.now()).filter(
+        membership_id=scope["membership_id"], category_id__in=category_ids,
+    ).values_list("category_id", flat=True))
+    occupations = occupation_by_equipment(lab_id=lab_id, user_id=user_id,
+                                          equipment_ids=[row["id"] for row in page.object_list])
+    for row in page.object_list:
+        row["qualification"] = "exempt"
+        if row["requires_qualification"]:
+            row["qualification"] = "valid" if row["category_id"] in qualified else "missing"
+        row["occupation"] = occupations[row["id"]]
+    return {**scope, "form": form, "page_obj": page}
+
+
+class EquipmentFilterForm(forms.Form):
+    q = forms.CharField(label="搜索设备", required=False, max_length=100, strip=True)
+    category = forms.ChoiceField(label="类别", required=False)
+    status = forms.ChoiceField(label="设备状态", required=False, choices=(
+        ("", "未归档"), ("AVAILABLE", "健康"), ("SUSPECTED_FAULT", "疑似故障"),
+        ("FAULTED", "故障"), ("ARCHIVED", "已归档"),
+    ))
+    booking = forms.ChoiceField(label="预约开放", required=False, choices=(
+        ("", "全部"), ("open", "已开放"), ("closed", "未开放"),
+    ))
+
+    def __init__(self, *args, categories=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["category"].choices = [("", "全部类别")] + [
+            (str(row["id"]), row["name"]) for row in categories
+        ]
 
 
 @business_read_page("equipment/equipment_detail.html")
 def equipment_detail(request, *, user_id, lab_id, equipment_id):
-    return {**_member(user_id, lab_id),
-            "item": selectors.get_equipment_details(lab_id=lab_id, equipment_id=equipment_id)}
+    scope = _member(user_id, lab_id)
+    item = selectors.get_equipment_details(lab_id=lab_id, equipment_id=equipment_id)
+    category = selectors.get_category_in_lab(lab_id=lab_id, category_id=item["category_id"])
+    now = timezone.now()
+    grant = current_qualification_rows(now=now).filter(
+        membership_id=scope["membership_id"], category_id=item["category_id"],
+    ).values("id", "expires_at").first()
+    requests = QualificationRequest.objects.filter(
+        beneficiary_membership_id=scope["membership_id"], category_id=item["category_id"],
+    ).order_by("-created_at", "-pk")
+    pending = requests.filter(status=QualificationRequest.Status.PENDING).values("id", "status").first()
+    latest_request = pending or requests.values("id", "status").first()
+    open_for_booking = selectors.booking_open_for_display(lab_id=lab_id, equipment_id=equipment_id)
+    occupation = equipment_occupation_for_viewer(user_id=user_id, lab_id=lab_id, equipment_id=equipment_id)
+    return {**scope, "item": item, "category": category, "grant": grant,
+            "pending_qualification": pending, "latest_qualification_request": latest_request,
+            "open_for_booking": open_for_booking, "occupation": occupation}
 
 
 def _form_result(request, scope, form, title):

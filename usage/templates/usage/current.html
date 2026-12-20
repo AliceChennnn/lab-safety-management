@@ -1,30 +1,30 @@
 {% extends "workspace.html" %}
-{% block title %}{% if manage %}当地实际占用{% else %}我的当前使用{% endif %}{% endblock %}
+{% block title %}{% if manage %}本实验室实际占用{% else %}我的当前使用{% endif %}{% endblock %}
 {% block content %}
-<h1>{% if manage %}当地实际占用{% else %}我的当前使用{% endif %}</h1>
+<h1>{% if manage %}本实验室实际占用{% else %}我的当前使用{% endif %}</h1>
 {% if manage %}<p><a href="{% url 'org:lab_home' lab.id %}">{{ lab.name }}</a></p>{% endif %}
 {% for item in page_obj %}
 <article class="card">
     <h2>{{ item.reservation.equipment.name }}</h2>
     <p>{% if manage %}使用人 · {{ item.reservation.membership.user.username }}{% else %}{{ item.reservation.membership.lab.name }}{% endif %}</p>
     <p>开始于 {{ item.started_at|date:"Y-m-d H:i" }} · 预约结束 {{ item.reservation.end_at|date:"Y-m-d H:i" }}
-        {% if item.is_overdue %}<strong>超时未结束</strong>{% else %} · 剩余约 {{ item.remaining_minutes }} 分钟{% endif %}</p>
+        {% if item.is_overdue %}<strong class="status status--danger">超时未结束</strong>{% else %} · 剩余约 {{ item.remaining_minutes }} 分钟{% endif %}</p>
     {% if item.occupation_consistent %}<p>设备仍在实际占用。</p>
-    {% else %}<p>占用登记不一致，请勿接手设备。请联系现场负责人核实。</p>{% endif %}
+    {% else %}<p class="message message--danger">占用登记不一致，请勿接手设备。请联系现场负责人核实。</p>{% endif %}
     {% if item.anomaly_labels %}<p>已记录异常 · {{ item.anomaly_labels|join:"、" }}</p>{% endif %}
-    {% if item.authorization_ended_at %}<p>继续使用授权已终止。请安全停止并登记。</p>
-    {% elif item.is_overdue %}<p>已到预约结束时间，继续使用授权已终止。请安全停止并登记。</p>
+    {% if item.authorization_ended_at %}<p class="message message--danger">继续使用授权已终止。请安全停止并登记。</p>
+    {% elif item.is_overdue %}<p class="message message--danger">已到预约结束时间，继续使用授权已终止。请安全停止并登记。</p>
     {% elif item.occupation_consistent and not item.has_anomaly %}<p>尚无继续使用授权终止记录。</p>{% endif %}
     {% if item.occupation_consistent %}
-        <a href="{% if manage %}{% url 'usage:manage_detail' lab.id item.id %}{% else %}{% url 'usage:my_detail' item.reservation.membership.lab_id item.id %}{% endif %}">{% if manage %}查看与处置{% else %}登记结束使用{% endif %}</a>
+        <a class="button" href="{% if manage %}{% url 'usage:manage_detail' lab.id item.id %}{% else %}{% url 'usage:my_detail' item.reservation.membership.lab_id item.id %}{% endif %}">{% if manage %}查看与处置{% else %}登记结束使用{% endif %}</a>
     {% endif %}
     {% if item.reservation.equipment.status != "ARCHIVED" %}
-        <a href="{% url 'fault:report' item.reservation.membership.lab_id %}?equipment_id={{ item.reservation.equipment_id }}">报告设备故障</a>
+        <a class="button button--secondary" href="{% url 'fault:report' item.reservation.membership.lab_id %}?equipment_id={{ item.reservation.equipment_id }}">报告设备故障</a>
     {% endif %}
 </article>
 {% empty %}
-<p>{% if manage %}本实验室当前没有未结束的使用记录。{% else %}暂无已登记的当前占用。{% endif %}</p>
+<p class="empty-state">{% if manage %}本实验室当前没有未结束的使用记录。{% else %}暂无已登记的当前占用。{% endif %}</p>
 {% endfor %}
 {% include "components/pagination.html" %}
-{% if not manage %}<p><a href="{% url 'usage:my_history' %}">查看本人使用历史</a></p>{% endif %}
+{% if not manage %}<p class="form-actions"><a class="button button--secondary" href="{% url 'usage:my_history' %}">查看本人使用历史</a></p>{% endif %}
 {% endblock %}

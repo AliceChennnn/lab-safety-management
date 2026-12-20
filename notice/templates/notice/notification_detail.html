@@ -4,10 +4,13 @@
 <h1>通知详情</h1>
 <article class="card">
     <h2>{{ item.title }}</h2>
-    <p class="form-help">{{ item.created_at|date:"Y-m-d H:i" }} · {% if item.read_at %}已读 {{ item.read_at|date:"Y-m-d H:i" }}{% else %}未读{% endif %}</p>
+    <p class="muted"><time datetime="{{ item.created_at|date:'c' }}">{{ item.created_at|date:"Y-m-d H:i" }}</time> ·
+        {% if item.read_at %}<span class="status status--history">已读</span> {{ item.read_at|date:"Y-m-d H:i" }}
+        {% else %}<span class="status status--info">未读</span>{% endif %}
+    </p>
     <p>{{ item.content|linebreaksbr }}</p>
-    {% if target_url %}<p><a href="{{ target_url }}">查看关联申请</a></p>{% endif %}
     <div class="form-actions">
+        {% if target_url %}<a class="button button--secondary" href="{{ target_url }}">查看关联记录</a>{% endif %}
         {% if not item.read_at %}
         <form method="post" action="{% url 'notice:mark_read' item.id %}">
             {% csrf_token %}

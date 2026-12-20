@@ -1,9 +1,0 @@
-{% if item.status == "PENDING" %}
-    <span class="status status--info">待审批</span>
-{% elif item.status == "APPROVED" %}
-    <span class="status status--success">已批准</span>
-{% elif item.status == "REJECTED" %}
-    <span class="status status--danger">已驳回</span>
-{% else %}
-    <span class="status status--warning">已失效</span>
-{% endif %}

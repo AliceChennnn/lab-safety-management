@@ -1,0 +1,32 @@
+{% with lab_id=current.lab_id m=management %}
+<details class="card" open>
+    <summary>
+        <strong>实验室管理工作台 · {{ current.lab__name }}</strong>
+        <span class="status {% if m.usage.attention %}status--danger{% else %}status--success{% endif %}">使用异常 {{ m.usage.attention }}，其中超时 {{ m.usage.overdue }}</span>
+        <span class="status {% if m.faults %}status--warning{% else %}status--info{% endif %}">待处理故障 {{ m.faults }}</span>
+        <span>待我审批 {{ m.pending }}</span>
+        {% if m.usage.occupied is None %}<span class="status status--warning">实际占用暂无法确认</span>{% endif %}
+    </summary>
+    <div class="metrics">
+        <a href="{% url 'usage:manage_list' lab_id %}">使用异常<strong>{{ m.usage.attention }}</strong>含超时 {{ m.usage.overdue }}</a>
+        <a href="{% url 'fault:lab_history' lab_id %}">待处理故障<strong>{{ m.faults }}</strong></a>
+        <a href="{% url 'usage:manage_list' lab_id %}">实际占用设备<strong>{{ m.usage.occupied|default_if_none:"暂无法确认" }}</strong></a>
+        <a href="{% url 'equipment:equipment_list' lab_id %}?booking=open">开放预约设备<strong>{{ m.devices.bookable|default_if_none:"暂无法确认" }}</strong></a>
+    </div>
+    <p class="board-note">实际占用不代表有权继续使用。确认实际停止前，占用仍保留。</p>
+    <h2>待我审批</h2>
+    <div class="metrics">
+        {% for label, route, count in m.reviews %}
+            <a href="{% url route lab_id %}">{{ label }}<strong>{{ count }}</strong>{% if route == "reservation:manage_list" %}待审批{% endif %}</a>
+        {% endfor %}
+    </div>
+    {% if not m.pending %}<p class="board-note">暂无待审批事项。</p>{% endif %}
+    <h2>设备状态概览</h2>
+    <div class="board-links">
+        <span class="status status--success">健康 {{ m.devices.AVAILABLE }}</span>
+        <span class="status status--warning">疑似故障 {{ m.devices.SUSPECTED_FAULT }}</span>
+        <span class="status status--danger">故障 {{ m.devices.FAULTED }}</span>
+        <span class="status status--history">已归档 {{ m.devices.ARCHIVED }}</span>
+    </div>
+</details>
+{% endwith %}

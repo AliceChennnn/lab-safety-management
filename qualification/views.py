@@ -96,7 +96,9 @@ def request_create(request, *, lab_id, user_id=None, request_ctx=None, scope=Non
     categories = selectors.list_grant_categories(lab_id=lab_id)
     if request.method != "POST":
         scope = _member_scope(user_id=user_id, lab_id=lab_id)
-        return _request_form_context(scope, QualificationRequestForm(categories=categories))
+        selected = request.GET.get("category")
+        initial = {"category_id": selected} if any(str(row["id"]) == selected for row in categories) else {}
+        return _request_form_context(scope, QualificationRequestForm(categories=categories, initial=initial))
     form = QualificationRequestForm(request.POST, categories=categories)
     if not form.is_valid():
         return render(request, "qualification/request_form.html",
