@@ -94,15 +94,25 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
         @require_http_methods(methods)
         @wraps(load)
         def page(request, **kwargs):
-            def failure(status, message):
+            def failure(status, message, *, heading=None):
                 result_url = None
                 if result_list and status in (409, 500, 503) and delegated:
                     result_url = reverse(result_list, kwargs={key: kwargs[key] for key in result_params})
                 return render(request, "components/operation_result.html", {
                     "message": message, "result_url": result_url, "result_label": result_label,
+                    "result_heading": heading if show_result else None, "platform": platform,
                     "result_hint": result_hint if delegated and status in (500, 503) else None,
                 }, status=status)
 
+            def technical_failure(error, status, message):
+                heading = "暂时无法核实结果"
+                if (show_result and delegated
+                        and getattr(error, "rolled_back_request_id", None) == ctx.request_id):
+                    heading = "本次操作未提交"
+                    message = "本次业务更改已回滚，请先核对当前状态。"
+                return failure(status, message, heading=heading)
+
+            show_result = request.method == "POST" and request.GET.get("show_result") == "1"
             account = None
             delegated = False
             try:
@@ -142,17 +152,21 @@ def protected_page(template=None, *, platform=False, methods=("GET", "HEAD"),
             except (InvalidInput, SuspiciousOperation):
                 return failure(400, InvalidInput().safe_message)
             except (StateConflict, ResourceConflict) as error:
-                return failure(409, error.safe_message)
-            except TransactionManagementError:
-                return failure(500, "系统内部错误，请联系管理员。")
-            except (CommitOutcomeUnknown, PostCommitError, ServiceUnavailable) as error:
-                return failure(503, error.safe_message)
-            except Error:
-                return failure(503, "服务暂时不可用，请先查询当前状态。")
+                return failure(409, error.safe_message, heading="当前状态不允许这项操作")
+            except TransactionManagementError as error:
+                return technical_failure(error, 500, "系统内部错误，请联系管理员。")
+            except CommitOutcomeUnknown as error:
+                return failure(503, error.safe_message, heading="提交结果待核实")
+            except PostCommitError as error:
+                return failure(503, error.safe_message, heading="事务已提交，请核对结果")
+            except ServiceUnavailable as error:
+                return failure(503, error.safe_message, heading="本次操作未提交")
+            except Error as error:
+                return technical_failure(error, 503, "服务暂时不可用，请先查询当前状态。")
             except Exception as error:
                 logger.error("PAGE_ERROR request_id=%s type=%s",
                              request_metadata(request).request_id, type(error).__name__)
-                return failure(500, "系统内部错误，请联系管理员。")
+                return technical_failure(error, 500, "系统内部错误，请联系管理员。")
 
         return page
     return decorate

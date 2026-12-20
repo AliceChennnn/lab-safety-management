@@ -3,9 +3,10 @@
 {% block content %}
 <h1>快速报告设备故障</h1>
 <p>请描述观察到的现象。如有安全风险，请按实验室现场规程处理并联系负责人。</p>
-<form method="post" action="{% url 'fault:report' lab.id %}" class="card">
+<form method="post" action="{% url 'fault:report' lab.id %}?show_result=1" class="card">
     {% csrf_token %}
     {% include "components/form_fields.html" %}
+    {% include "components/confirmation.html" with consequence="首报会暂停新预约。有正在进行的使用时，系统会终止继续使用授权；实际占用须在设备安全停止后另行登记结束。" %}
     <div class="form-actions">
         <button class="button" type="submit">提交故障报告</button>
         <a class="button button--secondary" href="{% url 'fault:my_reports' lab.id %}">我的故障报告</a>

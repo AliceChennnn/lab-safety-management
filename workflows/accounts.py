@@ -9,7 +9,7 @@ only changes account state; it never revives old sessions or business facts.
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from django.db import Error
 from django.db.transaction import TransactionManagementError
@@ -34,7 +34,9 @@ from common.exceptions import (
     ServiceUnavailable,
     StateConflict,
 )
-from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
+from common.transactions import (
+    TransactionOutcome, attach_rollback_receipt, business_savepoint, business_transaction, lock_users,
+)
 from equipment.models import EquipmentPolicyRequest
 from equipment.services import invalidate_disabled_user_creation_requests
 from leave.lifecycle import cancel_disabled_user_pending
@@ -54,6 +56,16 @@ from .reservation_expiry import expire_reservations_with_events
 from .usage_overdue import mark_usage_anomalies_with_events
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class AccountStateResult:
+    account: User
+    cancelled_reservations: int = 0
+    cancelled_pending_leaves: int = 0
+    invalidated_policy_requests: int = 0
+    new_usage_anomalies: int = 0
+    retained_occupations: int = 0
 
 
 def _valid_target_id(value) -> bool:
@@ -128,7 +140,12 @@ def _account_notice(*, ctx, target, audit_log, active: bool):
         target_type="USER",
         target_id=target.pk,
     )
-    if notification is None or notification.recipient_id != target.pk:
+    if (
+        not isinstance(notification, Notification) or notification.pk is None
+        or notification.recipient_id != target.pk or notification.lab_id is not None
+        or notification.event_type != event_type or notification.event_key != key
+        or notification.target_type != "USER" or notification.target_id != target.pk
+    ):
         raise ServiceUnavailable()
 
 
@@ -185,6 +202,7 @@ def _leave_changes(*, platform_ctx, target, changes):
 def _invalidate_equipment_requests(*, platform_ctx, target):
     ids = invalidate_disabled_user_creation_requests(ctx=platform_ctx, user_id=target.pk)
     rows = EquipmentPolicyRequest.objects.filter(pk__in=ids, requested_by_id=target.pk).order_by("lab_id", "pk")
+    invalidated_count = 0
     for row in rows:
         if row.status != EquipmentPolicyRequest.Status.INVALIDATED:
             raise ServiceUnavailable()
@@ -203,6 +221,10 @@ def _invalidate_equipment_requests(*, platform_ctx, target):
         )
         if len(deliveries) != 1 or deliveries[0].recipient_id != target.pk:
             raise ServiceUnavailable()
+        invalidated_count += 1
+    if invalidated_count != len(ids):
+        raise ServiceUnavailable()
+    return invalidated_count
 
 
 def _all_unstarted_details(*, lab_id: int, membership_id: int) -> list[dict]:
@@ -387,6 +409,7 @@ def _finish_disable_scope(scope: dict, *, now):
 
 
 def _cancel_disabled_reservations(*, platform_ctx, target, active_memberships, remaining):
+    cancelled_count = 0
     by_membership: dict[int, list[int]] = {}
     for reservation_id in sorted(remaining):
         snapshot = remaining[reservation_id]
@@ -408,6 +431,7 @@ def _cancel_disabled_reservations(*, platform_ctx, target, active_memberships, r
         )
         if sorted(cancelled) != ids:
             raise ServiceUnavailable()
+        cancelled_count += len(cancelled)
         for reservation_id in ids:
             previous_status = remaining[reservation_id]["status"]
             key = f"reservation:{reservation_id}:1:cancelled"
@@ -444,8 +468,11 @@ def _cancel_disabled_reservations(*, platform_ctx, target, active_memberships, r
             ):
                 raise ServiceUnavailable()
 
+    return cancelled_count
+
 
 def _mark_disabled_usages(*, platform_ctx, target, usage_by_lab):
+    new_anomalies = 0
     for lab_id in sorted(usage_by_lab):
         ids = sorted(set(usage_by_lab[lab_id]))
         for offset in range(0, len(ids), MAX_USAGE_EXPIRY_BATCH):
@@ -461,6 +488,8 @@ def _mark_disabled_usages(*, platform_ctx, target, usage_by_lab):
             )
             if set(changed) - set(batch):
                 raise ServiceUnavailable()
+            new_anomalies += len(changed)
+    return new_anomalies
 
 
 def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: bool, action: Action):
@@ -563,7 +592,10 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
                         before_data={"status": before_status},
                         after_data={"status": after_status},
                     )
-                    if account_audit is None or not account_audit.pk:
+                    if (not isinstance(account_audit, AuditLog) or not account_audit.pk
+                            or (account_audit.action, account_audit.result, account_audit.target_type,
+                                account_audit.target_id, account_audit.actor_id, account_audit.request_id)
+                            != (action, Result.SUCCESS, "USER", target.pk, actor.pk, request_ctx.request_id)):
                         raise ServiceUnavailable()
 
                     _account_notice(
@@ -572,9 +604,10 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
                         audit_log=account_audit,
                         active=active,
                     )
-
                     if active is False and target.account_type == User.AccountType.BUSINESS:
-                        _invalidate_equipment_requests(platform_ctx=operation_ctx, target=target)
+                        invalidated_count = _invalidate_equipment_requests(
+                            platform_ctx=operation_ctx, target=target,
+                        )
                         changes = cancel_disabled_user_pending(ctx=operation_ctx, user_id=target.pk)
                         _leave_changes(
                             platform_ctx=operation_ctx,
@@ -582,17 +615,27 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
                             changes=changes,
                         )
                         active_memberships, remaining, usage_by_lab = disable_scope
-                        _cancel_disabled_reservations(
+                        cancelled_count = _cancel_disabled_reservations(
                             platform_ctx=operation_ctx,
                             target=target,
                             active_memberships=active_memberships,
                             remaining=remaining,
                         )
-                        _mark_disabled_usages(
+                        new_anomalies = _mark_disabled_usages(
                             platform_ctx=operation_ctx,
                             target=target,
                             usage_by_lab=usage_by_lab,
                         )
+                        result = AccountStateResult(
+                            account=target,
+                            cancelled_reservations=cancelled_count,
+                            cancelled_pending_leaves=len(changes.changed_ids),
+                            invalidated_policy_requests=invalidated_count,
+                            new_usage_anomalies=new_anomalies,
+                            retained_occupations=sum(len(ids) for ids in usage_by_lab.values()),
+                        )
+                    else:
+                        result = AccountStateResult(target)
 
                     refresh_locked_session(request_ctx, now=now)
             except ExpectedBusinessError as error:
@@ -603,14 +646,16 @@ def _set_active(*, request_ctx: RequestContext, target_user_id: int, active: boo
         raise
     except Exception as error:
         _record_denial(request_ctx, action, verified, locked_target_id, error, receipt)
+        attach_rollback_receipt(error, receipt=receipt, request_id=request_ctx.request_id)
         raise
     if refusal is not None:
         _record_denial(request_ctx, action, verified, locked_target_id, refusal, None)
         raise refusal
-    return target
+    return result
 
 
-def disable_account(*, request_ctx: RequestContext, target_user_id: int) -> User:
+def disable_account_with_result(*, request_ctx: RequestContext, target_user_id: int) -> AccountStateResult:
+    """Return effects of this committed disable; natural expiry is excluded."""
     return _set_active(
         request_ctx=request_ctx,
         target_user_id=target_user_id,
@@ -619,10 +664,14 @@ def disable_account(*, request_ctx: RequestContext, target_user_id: int) -> User
     )
 
 
+def disable_account(*, request_ctx: RequestContext, target_user_id: int) -> User:
+    return disable_account_with_result(request_ctx=request_ctx, target_user_id=target_user_id).account
+
+
 def restore_account(*, request_ctx: RequestContext, target_user_id: int) -> User:
     return _set_active(
         request_ctx=request_ctx,
         target_user_id=target_user_id,
         active=True,
         action=Action.ACCOUNT_RESTORED,
-    )
+    ).account

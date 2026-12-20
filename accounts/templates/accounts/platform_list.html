@@ -2,7 +2,6 @@
 {% block title %}账号管理{% endblock %}
 {% block content %}
 <h1>账号管理</h1>
-<p class="muted">禁用账号会撤销旧会话、取消未开始的预约、标记继续使用异常并终止继续使用授权，同时使待审请假及设备策略申请失效；实际占用保留，不自动释放设备。恢复账号不会复活旧会话、已取消预约或已终止的授权。</p>
 
 <form class="card audit-filters" method="get">
     <label>账号名
@@ -34,10 +33,18 @@
                 {% if row.pk == current_user_id %}
                     <span class="muted">当前登录账号，不可自我禁用</span>
                 {% elif row.is_active %}
-                    <form method="post" action="{% url 'accounts:platform_account_disable' row.pk %}">
-                        {% csrf_token %}
-                        <button class="button button--secondary" type="submit">禁用</button>
-                    </form>
+                    <details>
+                        <summary>禁用账号</summary>
+                        <form method="post" action="{% url 'accounts:platform_account_disable' row.pk %}?show_result=1">
+                            {% csrf_token %}
+                            {% if row.account_type == "BUSINESS" %}
+                                {% include "components/confirmation.html" with consequence="停用将撤销旧会话、取消未开始预约和待审请假，并使待审设备策略申请失效。已批准请假按原有效期处理。正在使用的设备须安全停止并登记，实际占用继续保留。恢复账号后仍需重新登录、重新预约。" %}
+                            {% else %}
+                                {% include "components/confirmation.html" with consequence="停用后该管理员的旧会话即刻失效，恢复账号后仍需重新登录。" %}
+                            {% endif %}
+                            <button class="button button--secondary" type="submit">确认禁用 {{ row.get_username }}</button>
+                        </form>
+                    </details>
                 {% else %}
                     <form method="post" action="{% url 'accounts:platform_account_restore' row.pk %}">
                         {% csrf_token %}

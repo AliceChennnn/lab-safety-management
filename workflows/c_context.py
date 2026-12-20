@@ -20,7 +20,7 @@ from common.exceptions import (
     AccessDenied, AuthRequired, CommitOutcomeUnknown, ExpectedBusinessError, InvalidInput,
     PostCommitError, ResourceNotFound, ServiceUnavailable,
 )
-from common.transactions import TransactionOutcome, business_transaction, lock_users
+from common.transactions import TransactionOutcome, attach_rollback_receipt, business_transaction, lock_users
 from equipment.models import Equipment, EquipmentCategory
 from fault.models import ActiveFault, FaultReport
 from notice.models import Notification
@@ -194,8 +194,10 @@ def lab_operation(*, request_ctx: RequestContext, lab_id: int, plan=None, attemp
             raise refusal
     except (CommitOutcomeUnknown, PostCommitError):
         raise
-    except (ExpectedBusinessError, TransactionManagementError, *_DEPENDENCY_FAILURES) as error:
-        _record_operation_error(request_ctx, actor, attempt, receipt, error)
+    except Exception as error:
+        if isinstance(error, (ExpectedBusinessError, TransactionManagementError, *_DEPENDENCY_FAILURES)):
+            _record_operation_error(request_ctx, actor, attempt, receipt, error)
+        attach_rollback_receipt(error, receipt=receipt, request_id=request_ctx.request_id)
         raise
 
 

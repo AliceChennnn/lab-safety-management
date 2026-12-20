@@ -20,9 +20,19 @@ from .selectors import get_open_fault
 
 
 @dataclass(frozen=True, slots=True)
+class FirstReportEffects:
+    booking_was_open: bool
+    had_active_usage: bool
+    anomaly_created: bool
+    leader_notice_written: bool
+    anomaly_notice_written: bool
+
+
+@dataclass(frozen=True, slots=True)
 class FaultReportResult:
     report: FaultReport
     created: bool
+    effects: FirstReportEffects | None = None
 
 
 def _verify_usage_link(*, usage_id, delegated_usage_id, equipment_id, reporter, occurrence_stage):

@@ -69,6 +69,28 @@ python manage.py test org.test_permissions org.test_governance notice.test_annou
 
 - Chrome 示例页 9 项交互检查通过，含多组展开、独立收起、当前项、窄屏宽度、折叠偏好写入和 Escape 恢复焦点。多标签隔离以同一用户交替请求不同 URL 模拟。实际登录多标签与跨浏览器走查待执行。
 
+## 2026-12-20 M4 §09 故障首报、故障确认与账号停用（C，定向验收通过，待人工评审）
+
+[PR #75](https://github.com/AliceChennnn/lab-safety-management/pull/75) 已合入 main。首批 `e5c44ef` 定向 126/126 通过，提醒批 `f7d98cb` 定向 132/132 通过。同步 A 的公共页面后，PR HEAD `8a5407e` 在独立 MySQL 上复核 24/24 通过，耗时 0.996 秒。§09 在 `feature/m4-c-safety-results` 独立交付；main 合并提交 `b91c4ed` 的文件内容与定向验收使用的基线 `8a5407e` 一致。
+
+- **报告人**能看到设备是否因首报暂停新预约、是否新增使用异常、授权和占用的状态，以及站内通知是否写入。重复报告不重复生成异常或通知。首报保留实际占用；在本人结束或负责人代结束时报告，只有同次成功登记安全停止才显示已释放。单负责人实验室的测试覆盖负责人和普通成员各自使用设备时，第三方报告人看到的通知反馈相同。
+- **实验室负责人**确认故障后看到实际取消的有效未执行预约数、对应的站内通知数、真实公告编号和是否仍有实际占用。已过期预约与首报已记的使用异常不算入此次处理。公告失败时，确认、取消、成功审计及通知一起回滚。
+- **平台管理员**停用业务账号后看到旧会话失效、实际取消的预约与待审请假、失效的设备策略申请、新增异常及仍保留的实际占用。自然到期不算作停用取消，已批准请假按原有效期处理。恢复再停用时，原异常不重复计数，旧会话仍失效。
+- 页面保留业务拒绝、已确认回滚、提交结果未知和提交后处理失败的区别。回滚提示只使用当前请求的业务事务回执；未确认的异常仅提示核对状态。通知表述为站内写入，不推断已读。字段与页面权限见 [公共接口 §7](interfaces.md#7-reservation--usage--faultc)。
+
+macOS arm64、Python 3.13.12、Django 5.2.20、独立 MySQL 8.0.46/InnoDB、REPEATABLE-READ。下列定向套件 **157/157 通过，29.002 秒，0 失败、0 错误、0 跳过**。其中含本批新页面和回执测试 18 项。`manage.py check --database default`、`makemigrations --check --dry-run`、修改的生产代码 Bandit 和 Git 差异检查通过。测试数据库、临时实例均已清理。
+
+```sh
+python manage.py test common.test_safety_results common.test_ui_components common.test_transactions_mysql \
+  accounts.test_account_pages_mysql workflows.test_account_disable_mysql \
+  fault.test_confirmation_result_mysql fault.test_first_report_results_mysql fault.test_pages_mysql \
+  workflows.test_fault_mysql workflows.test_fault_lifecycle_mysql workflows.test_usage_c13_mysql \
+  workflows.test_qualification_expiry_mysql workflows.test_c_independent_audit_contract_mysql \
+  workflows.test_c_operation_audit_mysql workflows.test_c13_session_qualification_mysql \
+  usage.test_start_pages_mysql usage.test_current_pages_mysql reservation.test_m2_pages_mysql \
+  fault.test_repair_lifecycle_mysql tests.test_m2_integration_mysql
+```
+
 ## 2026-12-20 M4 §06 主动提醒（C，定向 TESTED，已随 #75 合入）
 
 首批使用流程及推荐查询已单独提交为 `e5c44ef`。本批在其上实现三个业务提醒、四个时间节点，沿用站内收件箱及原业务详情权限。B 可按 [README 调度说明](../README.md#主动提醒调度m4) 每分钟运行 `python manage.py send_business_reminders`，四类稳定键与窗口见 [公共接口](interfaces.md#7-reservation--usage--faultc)。

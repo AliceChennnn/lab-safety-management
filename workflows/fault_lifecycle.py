@@ -1,5 +1,5 @@
 """Leader decisions for an existing fault. Every effect shares the business savepoint."""
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from audit import services as audit
@@ -31,6 +31,15 @@ class Decision(StrEnum):
     SCRAP = "scrap"
 
 
+@dataclass(frozen=True, slots=True)
+class FaultConfirmation:
+    equipment_name: str
+    cancelled_ids: tuple[int, ...]
+    cancellation_notices: int
+    announcement_id: int
+    occupied: bool
+
+
 def _plan(lab_id, fault_id, decision):
     # Resolve the device through the report, never from a browser-supplied device ID.
     fault = selectors.local_fault_reports(lab_id).filter(pk=fault_id).first()
@@ -54,7 +63,9 @@ def _record(ctx, action, target_type, pk, before, after, reason=""):
         )
     except ValueError as error:
         raise ServiceUnavailable() from error
-    if log is None:
+    if (log is None or log.pk is None or log.result != Result.SUCCESS
+            or (log.action, log.target_type, log.target_id, log.lab_id, log.actor_id, log.request_id)
+            != (action, target_type, pk, ctx.lab_id, ctx.actor_id, ctx.request_id)):
         raise ServiceUnavailable()
 
 
@@ -68,12 +79,14 @@ def _publish(ctx, fault_id, event, recovery=None):
                                           data=data, ctx=replace(ctx, event_key=key))
     except AnnouncementEventConflict as error:
         raise ServiceUnavailable() from error
-    if row is None or row.lab_id != ctx.lab_id or row.event_key != key:
+    if row is None or row.pk is None or row.lab_id != ctx.lab_id or row.event_key != key:
         raise ServiceUnavailable()
+    return row.pk
 
 
 def _cancel_bookings(ctx, equipment_id):
     ids = list_unstarted_reservation_ids(lab_id=ctx.lab_id, equipment_id=equipment_id)
+    notices = 0
     for offset in range(0, len(ids), 100):
         batch = ids[offset:offset + 100]
         before = list(Reservation.objects.filter(pk__in=batch).order_by("pk").values_list(
@@ -87,16 +100,15 @@ def _cancel_bookings(ctx, equipment_id):
             event = replace(ctx, event_key=f"reservation:{pk}:1:cancelled_by_fault")
             _record(event, Action.RESERVATION_CANCELLED, "RESERVATION", pk,
                     {"status": status}, {"status": "CANCELLED"}, "FAULT_CONFIRMED")
-            notify_fault_recipients(ctx=event, recipient_ids=(owner_id,),
-                                    event_type="RESERVATION_CANCELLED_BY_FAULT",
-                                    target_type="RESERVATION", target_id=pk)
-    return ids
+            notices += notify_fault_recipients(ctx=event, recipient_ids=(owner_id,),
+                                               event_type="RESERVATION_CANCELLED_BY_FAULT",
+                                               target_type="RESERVATION", target_id=pk)
+    return tuple(ids), notices
 
 
-def _apply(ctx, fault, decision, note):
+def _apply(ctx, fault, decision, note, *, occupied):
     target = dict(ctx=ctx, fault_id=fault.pk, equipment_id=fault.equipment_id)
     recovery = None
-    cancelled = []
     if decision == Decision.CONFIRM:
         lifecycle.confirm_fault_report(**target, confirmation_note=note)
         action, status = Action.FAULT_CONFIRMED, FaultReport.Status.CONFIRMED
@@ -109,7 +121,7 @@ def _apply(ctx, fault, decision, note):
     elif decision == Decision.REOPEN:
         recovery = lifecycle.reopen_fault_booking(**target)
         if recovery is None:
-            return cancelled  # Already open, no new audit or announcement.
+            return None  # Already open, no new audit or announcement.
     elif decision in (Decision.REPAIR, Decision.REPAIR_AND_REOPEN):
         combined = decision == Decision.REPAIR_AND_REOPEN
         recovery = lifecycle.complete_fault_repair(**target, closure_note=note, reopen_booking=combined)
@@ -124,8 +136,9 @@ def _apply(ctx, fault, decision, note):
         _record(event, action, "FAULT_REPORT", fault.pk, {"status": fault.status}, {"status": status})
 
     if decision == Decision.CONFIRM:
-        cancelled = _cancel_bookings(ctx, fault.equipment_id)
-        _publish(ctx, fault.pk, "FAULT_CONFIRMED")
+        cancelled, notices = _cancel_bookings(ctx, fault.equipment_id)
+        announcement = _publish(ctx, fault.pk, "FAULT_CONFIRMED")
+        return FaultConfirmation(fault.equipment.name, cancelled, notices, announcement, occupied)
     elif decision == Decision.DISMISS:
         owners = selectors.get_fault_dismissal_recipient_ids(lab_id=ctx.lab_id, fault_id=fault.pk, now=ctx.now)
         require_planned_users(*owners)
@@ -137,11 +150,11 @@ def _apply(ctx, fault, decision, note):
         _record(ctx, Action.EQUIPMENT_BOOKING_REOPENED, "EQUIPMENT", fault.equipment_id,
                 {"booking_open": False}, {"booking_open": True})
         _publish(ctx, fault.pk, "REPAIR_AND_REOPEN" if recovery.with_repair else "BOOKING_REOPENED", recovery)
-    return cancelled
+    return None
 
 
-def handle_fault(*, request_ctx, lab_id, fault_id, decision, note="") -> list[int]:
-    """Return actual cancelled booking IDs. The caller may safely show their count."""
+def apply_fault_decision(*, request_ctx, lab_id, fault_id, decision, note="") -> FaultConfirmation | None:
+    """Return facts from this committed confirmation, or None for a different decision."""
     valid_id(fault_id)
     try:
         decision = Decision(decision)
@@ -166,6 +179,14 @@ def handle_fault(*, request_ctx, lab_id, fault_id, decision, note="") -> list[in
             raise ResourceNotFound()
         ids = list_unstarted_reservation_ids(lab_id=lab_id, equipment_id=fault.equipment_id)
         expire_in_scope(ctx=ctx, reservation_ids=ids)
-        synchronize_overdue_usage(usage=get_active_usage(fault.equipment_id), ctx=ctx)
+        active_usage = get_active_usage(fault.equipment_id)
+        synchronize_overdue_usage(usage=active_usage, ctx=ctx)
         with business_savepoint():
-            return _apply(ctx, fault, decision, note)
+            return _apply(ctx, fault, decision, note, occupied=active_usage is not None)
+
+
+def handle_fault(*, request_ctx, lab_id, fault_id, decision, note="") -> list[int]:
+    """Return the actual cancelled booking IDs for existing workflow consumers."""
+    confirmation = apply_fault_decision(request_ctx=request_ctx, lab_id=lab_id, fault_id=fault_id,
+                                       decision=decision, note=note)
+    return list(confirmation.cancelled_ids) if confirmation is not None else []
