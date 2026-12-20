@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 from unittest.mock import patch
 from uuid import uuid4
@@ -219,11 +220,18 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
         Equipment.objects.filter(pk=self.equipment.pk).update(status=Equipment.Status.ARCHIVED, booking_open=False)
         Reservation.objects.filter(pk=self.reservation.pk).update(status=Reservation.Status.CANCELLED)
         response = self.owner_client.get(reverse("reservation:my_detail", args=(self.lab.pk, self.reservation.pk)))
-        self.assertContains(response, "设备已归档，无法提交新的故障报告")
-        self.assertNotContains(response, reverse("fault:report", args=(self.lab.pk,)))
-        self.assertNotContains(response, reverse("reservation:availability", args=(self.lab.pk, self.equipment.pk)))
-        self.assertNotContains(response, reverse("usage:start", args=(self.lab.pk, self.reservation.pk)))
-        self.assertContains(response, reverse("equipment:equipment_list", args=(self.lab.pk,)))
+        self.assertEqual(response.status_code, 200)
+        # 侧栏有实验室级快速报障和设备列表，设备操作只检查预约详情正文。
+        main = re.search(r'<main\b[^>]*\sid="main-content"[^>]*>(.*?)</main>', response.text, re.S)
+        self.assertIsNotNone(main)
+        body = main.group(1)
+        self.assertIn("设备已归档，无法提交新的故障报告", body)
+        self.assertNotIn(reverse("fault:report", args=(self.lab.pk,)), body)
+        equipment_args = (self.lab.pk, self.equipment.pk)
+        self.assertNotIn(reverse("reservation:availability", args=equipment_args), body)
+        self.assertNotIn(reverse("reservation:create", args=equipment_args), body)
+        self.assertNotIn(reverse("usage:start", args=(self.lab.pk, self.reservation.pk)), body)
+        self.assertIn(reverse("equipment:equipment_list", args=(self.lab.pk,)), body)
 
     def test_availability_is_read_only_and_post_conflict_returns_409(self):
         equipment_args = (self.lab.pk, self.equipment.pk)
