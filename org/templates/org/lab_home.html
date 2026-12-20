@@ -9,7 +9,7 @@
     {% endif %}
     <p><a href="{% url 'equipment:equipment_list' lab.id %}">选择设备并预约</a> ·
        <a href="{% url 'reservation:mine' lab.id %}">我的预约</a> ·
-       <a href="{% url 'usage:mine' lab.id %}">我的使用</a> ·
+       <a href="{% url 'usage:mine' lab.id %}">本实验室使用记录</a> ·
        <a href="{% url 'fault:report' lab.id %}">快速故障报告</a></p>
     {% if role == "LEADER" %}
        <p><a href="{% url 'reservation:manage_list' lab.id %}">当地预约管理</a> ·

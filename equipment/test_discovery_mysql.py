@@ -67,7 +67,7 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
         self.assertContains(page, "有实际占用")
         self.assertNotContains(page, self.member.username)
         self.assertNotContains(page, "查看使用管理详情")
-        self.assertNotContains(page, "我的当前使用")
+        self.assertNotIn("own", page.context["occupation"])
         self.assertNotIn("usage_id", page.context["occupation"])
         page = self.owner_client.get(url)
         self.assertContains(page, f"/qualification-requests/{request.pk}/")

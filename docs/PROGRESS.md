@@ -2,6 +2,8 @@
 
 ## 2026-12-20 M4 设备发现（开发中，待评审）
 
+- 同步 `main@3a62317`（#76），保留导航、提醒和设备发现记录。设备与资格生产代码保持原样；主线新增侧栏“我的当前使用”使原本检查整页文字的隐私测试误报，调整为检查设备详情上下文不含他人使用入口，并保留姓名及使用记录 ID 隐私断言。独立 MySQL 8.0.46/InnoDB 联合回归 `equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests qualification.test_pages_mysql.QualificationPagesMySQLTests org.test_navigation` 首轮 32/33 通过（73.141 秒，1 失败，0 错误、0 跳过）；修正断言后单项复验 1/1 通过（3.511 秒）。各轮不累加。测试库已销毁，未使用开发库。
+
 - 基于 main `b91c4ed`，设备列表增加实验室内名称、编号、型号、位置搜索及类别、健康状态、预约开放筛选；默认隐藏归档，归档筛选和历史详情保留。详情区分安全策略、本人资格和实际占用；普通成员不显示他人身份，负责人链接既有使用管理。查询异常显示暂无法确认；预约与实际使用依旧分别由原服务校验。
 - 独立临时 MySQL 8.0.46/InnoDB、Python 3.13、Django 5.2.20。初版设备页面及新增测试 `equipment.test_discovery_mysql` 20/20 通过（59.690 秒）。之后新增资格和隐私测试，首轮 3 项中 1 项因测试用户名与 HTML 路径重合导致断言失败；修正测试数据及占用查询异常降级后，最终以下 3 项 3/3 通过（9.207 秒，0 失败、0 错误、0 跳过）。各轮有重叠，不累加；未执行全量。Django check、迁移一致性通过。测试库正常创建和销毁，未连接开发库。
 
@@ -13,7 +15,33 @@ python manage.py test equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTest
 
 - 之后补充筛选分页测试，MySQL 定向 4/4 通过（11.927 秒）。再调整资格申请进度及按当前类别预选申请表单；首次最终联合回归因环境自动审批未完成而未执行。后续在同一独立 MySQL 8.0.46/InnoDB 测试实例复验：`python manage.py test equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests qualification.test_pages_mysql.QualificationPagesMySQLTests --noinput -v 1`，23/23 通过（82.086 秒，0 失败、0 错误、0 跳过），包含既有设备页面和资格页面测试。测试数据库正常销毁；未连接开发库。上述结果各轮有重叠，不累加。
 
-## 2026-12-20 M4 §06 主动提醒（C，本地定向 TESTED）
+## 2026-12-20 PR #76 A-2 接入 #75（待评审）
+
+- A 提供的 MySQL 增量验收首轮 115/116 通过（178.980 秒）。归档设备预约详情测试误匹配侧栏的实验室级快速报障链接。将操作断言限定在 `main#main-content`，补查直接预约入口，保留后端拒绝测试和侧栏入口。人工复测 116/116 通过（177.164 秒，OK）。
+
+- #75 已合入 main（`b91c4ed`）。在 `cb344fe` 上执行 `git merge --no-commit origin/main`，仅 PLAN、PROGRESS 同段冲突。保留 A 的导航证据和 C 的使用、推荐、首报风险及主动提醒记录，更新过期状态。
+- §1.2、§07、§08。设备与预约组始终为业务账号提供 `usage:current`。URL 中的实验室选择只影响导航，跨实验室查询继续由 C 的视图负责。个人详情返回当地记录，管理详情返回当地监控。提醒复用通知中心和原目标授权。
+- Windows 离线 `python manage.py check` 通过。下方 262 项回归命令追加 `usage.tests notice.tests`，含新增导航用例共 294/294 通过（2.767 秒）。验证两实验室记录跳转、无当前实验室、成员和管理员隔离、通知详情、开始及结束确认表单。新增带 lab_id 的跨实验室实库断言及失权后全局入口断言已纳入增量回归。原 69 项及 C 的实测仅对应各自原版本。
+
+## 2026-12-20 M4 A-2 导航及公告历史（TESTED，待 PR 评审）
+
+- PR #74 合并后已快进至主线 `c3526ca`，与原基点 `05b1ff3` 文件内容一致。A 提供的人工 MySQL 专项验收结果为 69/69 通过（149.215 秒，OK），覆盖新增的角色降级、退出、移除及归档测试。执行命令如下。
+
+```text
+python manage.py test org.test_lab_pages_mysql org.test_creation_pages_mysql org.test_join_pages_mysql notice.test_notification_pages_mysql notice.test_announcements_mysql --noinput -v 2
+```
+
+- PR #74 开始核查时仍开放。分支 `feature/m4-a-navigation` 基于其最新提交 `05b1ff3`，当时远端 main 为 `94812df`。关联 §1.2、§08、UC-03～05/20/21、BR-ORG-10、BR-NOTICE-01～04、SEC-REQ-04～06/13～15/24。
+- 复用请求身份与 `org.selectors.list_my_labs`。实验室路径优先，全局侧栏链接可携带单一有效 `lab_id`，不写 Session。失效或非法选择不显示当地菜单。保留原业务页授权、审批及未读角标，归类五类已有历史，手动公告详情按管理权限链接至原管理页。
+- 首轮 93 项中加入审批角标断言失败 1 项。补齐模拟身份和成员查询，保留原断言。扩展后 Windows 项目虚拟环境 `python manage.py check` 及 `git diff --check` 通过，以下离线回归 262/262 通过（2.969 秒），含 A-1 的 161 项。
+
+```text
+python manage.py test org.test_permissions org.test_governance notice.test_announcements notice.test_announcement_workflows accounts.test_inputs equipment.test_page_forms qualification.test_page_forms org.test_navigation org.test_page_urls org.test_page_forms notice.test_page_urls common.test_ui_components common.tests common.test_context accounts.tests accounts.test_authentication notice.test_announcement_pages org.test_join_pages org.test_governance_pages --noinput -v 2
+```
+
+- Chrome 示例页 9 项交互检查通过，含多组展开、独立收起、当前项、窄屏宽度、折叠偏好写入和 Escape 恢复焦点。多标签隔离以同一用户交替请求不同 URL 模拟。实际登录多标签与跨浏览器走查待执行。
+
+## 2026-12-20 M4 §06 主动提醒（C，定向 TESTED，已随 #75 合入）
 
 首批使用流程及推荐查询已单独提交为 `e5c44ef`。本批在其上实现三个业务提醒、四个时间节点，沿用站内收件箱及原业务详情权限。B 可按 [README 调度说明](../README.md#主动提醒调度m4) 每分钟运行 `python manage.py send_business_reminders`，四类稳定键与窗口见 [公共接口](interfaces.md#7-reservation--usage--faultc)。
 
@@ -29,7 +57,7 @@ python manage.py test --noinput workflows.test_proactive_reminders_mysql notice.
     qualification.test_policy_contract_mysql qualification.test_mysql common.test_due_events_mysql
 ```
 
-## 2026-12-20 M4 C 线首批（本地，基于 #73 `94812df`）
+## 2026-12-20 M4 C 线首批（已随 #75 合入，基于 #73 `94812df`）
 
 - **§10 故障首报。** C 建议 M4 沿用现有事务。`workflows/fault.py:report_fault_in_transaction` 在同一保存点登记首报及开放标记、将设备设为疑似故障并停约、有实际使用时登记异常和终止继续使用授权、写成功审计与适用的必要站内通知。实际占用保留。同一故障的重复报告沿用原记录。`notice.services.create_notifications` 直接写本库收件箱，消息写入、本人阅读是两个不同事实。独立 MySQL 实测最后一条必要通知失败会一并撤销这次首报的所有写入。已知剩余风险是其他成员仍可能看到原开放状态；现场应停止操作并联系负责人，提交结果未知时先查状态。若以后单独为首报引入可靠待投递事件，需覆盖待投递落库失败、幂等消费、重试及结果展示，粗估 3–5 人日含联验，待组内决策。
 - **§07 使用。** 预约详情和写入口共用正常开始条件，开始和结束均须显式确认设备状态。结束仍须确认实际停止。普通成员从「我的使用记录」或「本人使用历史」进入「我的当前使用」；工作台可直接接 `usage:current`。负责人在原「当地实际占用」入口先看到异常或超时记录。已复用 RSI 一期的开始检查与安全提示，正式 M4 工作在独立目录进行。

@@ -97,6 +97,37 @@ class LabPageMySQLTests(BusinessMySQLTestCase):
         self.assertContains(self.client.get(self.home), "普通成员")
         self.assertContains(self.client.get(f"/labs/{self.other.pk}/"), "负责人")
 
+    def test_navigation_tracks_role_loss_and_ended_memberships(self):
+        self.login()
+        other = LabMembership.objects.create(user=self.user, lab=self.other, role="LEADER")
+        leader_url = f"/?lab_id={self.other.pk}"
+        queue = f"/labs/{self.other.pk}/join-requests/"
+        self.assertContains(self.client.get(leader_url), queue)
+        self.assertNotContains(self.client.get(self.home + f"?lab_id={self.other.pk}"), queue)
+        self.assertContains(self.client.get(leader_url), queue)
+        LabMembership.objects.filter(pk=other.pk).update(role="MEMBER")
+        self.assertNotContains(self.client.get(leader_url), queue)
+        self.assertContains(self.client.get(leader_url), "我的当前使用")
+        self.assertEqual(self.client.get(queue).status_code, 403)
+        for row, reason in ((self.member, "LEFT"), (other, "REMOVED")):
+            LabMembership.objects.filter(pk=row.pk).update(
+                status="ENDED", active_marker=None, ended_at=timezone.now(), end_reason=reason,
+            )
+            self.assertNotContains(self.client.get(f"/?lab_id={row.lab_id}"), "实验室事务")
+            self.assertContains(self.client.get(f"/?lab_id={row.lab_id}"), "我的当前使用")
+            self.assertEqual(self.client.get(f"/labs/{row.lab_id}/").status_code, 404)
+        self.assertNotContains(self.client.get("/"), "lab-switch")
+
+    def test_archived_lab_cannot_be_selected_on_global_page(self):
+        self.login()
+        url = f"/?lab_id={self.lab.pk}"
+        self.assertContains(self.client.get(url), "实验室事务")
+        Lab.objects.filter(pk=self.lab.pk).update(status="ARCHIVED", archived_at=timezone.now())
+        response = self.client.get(url)
+        self.assertNotContains(response, "实验室事务")
+        self.assertContains(response, "我的当前使用")
+        self.assertNotContains(response, "&lt;Local&gt;")
+
     def test_public_projection_and_cross_lab_denial(self):
         self.login()
         path = f"/labs/{self.other.pk}/"
