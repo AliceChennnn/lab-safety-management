@@ -1,0 +1,33 @@
+[Unit]
+Description=Lab Safety Management daily MySQL logical backup
+Documentation=https://github.com/AliceChennnn/lab-safety-management
+After=network.target mysql.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+User=lab-safety
+Group=lab-safety
+WorkingDirectory=/opt/lab-safety/current/app
+Environment=BACKUP_MY_CNF=/etc/lab-safety/backup-my.cnf
+Environment=BACKUP_DIR=/var/backups/lab-safety
+Environment=MYSQL_DATABASE=lab_safety_prod
+Environment=RETENTION_DAYS=14
+UMask=0077
+ExecStart=/bin/bash /opt/lab-safety/current/app/deploy/scripts/backup-mysql.sh
+TimeoutStartSec=300
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/backups/lab-safety
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=256M
+TasksMax=32
+LimitNOFILE=2048

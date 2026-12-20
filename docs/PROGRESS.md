@@ -1,5 +1,15 @@
 # 项目进度与任务跟踪
 
+## 2026-12-20 PR #80 B 侧评审与 M4.B01 部署准备
+
+- **分支状态**：PR #80（`fix/user-flow-feedback`，HEAD `37d6597`，基线 `9e6ff78`）仍为 OPEN、未合并；已在独立 worktree `work/lab-safety-pr80-review` 评审，未改动 C 的远程分支或提交 Review。PR #81（`feature/reservation-week-view`，Draft，HEAD `c960c77`）保持不变，未提前同步或合并 #80。部署准备分支 `feature/m4-b01-deployment-prep` 本轮提交并推送，另建独立 Draft PR，不合并。
+- **#80 B 侧结论**：建议 APPROVE（无阻断项），B 侧定向回归在 PR #80 最新 HEAD `37d6597`、独立临时 MySQL 8.0.46/InnoDB 上执行 108/108 通过（136.045s，0 失败/错误/跳过），覆盖 `qualification.test_pages_mysql`、`qualification.test_services_mysql`、`qualification.test_mysql`、`qualification.test_page_forms`、`equipment.test_discovery_mysql`、`equipment.test_pages_mysql`、`reservation.test_m2_pages_mysql`、`reservation.test_recommendations_mysql`、`usage.test_start_pages_mysql`。
+  - 已确认：资格申请绑定当前有效成员关系，退出重入后旧待审/旧资格不可复用且旧申请详情拒绝访问；旧表单重复提交定位当前成员待审申请；设备详情、预约创建 409、预约详情开始引导和开始使用缺失资格时共用 `qualification_application_action`；预约冲突 409 保留原时段，推荐设备链接提交仍走完整服务端校验。
+  - 非阻断建议：①`reservation/views.py::availability` 与 `create` GET 未展示资格提示/入口，仅设备详情、提交 409 与开始使用阻断时展示，建议按 C 的统一入口预期确认是否补充前置提示；②`_conflict_alternatives` 未捕获推荐查询可能抛出的 `ResourceNotFound`/`AccessDenied`，成员或设备在冲突后恰好变化时可能把已知 409 变成错误页，建议捕获并降级为 `alternatives_unavailable`；③新增测试未显式覆盖 `REVOKED`/`EXPIRED` 状态的页面提示与入口，代码使用当前成员任意历史 `Qualification` 记录覆盖，建议补两条页面断言。
+- **#80/#81 交叉整合**：重叠文件为 `reservation/page_forms.py`、`reservation/views.py`、`reservation/templates/reservation/create.html`、`availability.html`、`equipment/templates/equipment/equipment_detail.html`、`docs/PLAN.md`、`docs/PROGRESS.md`，须手工整合。保留 #80 的 `IntervalForm.interval_query`、409 改时段/资格入口、冲突降级及重复报障/资格进度、未入组首页、请假纠错等独立功能；保留 #81 的周视图/连续选段、统一 `reservation.prefill.create_prefill_url` 预填契约、列表详情占用展示与推荐链接。推荐链接优先复用 `create_prefill_url`，合并时调整 #80 当前本地无时区 `interval_query` 链接及其精确断言，避免两套互斥提交表单。
+- **M4.B01 部署准备整改**：生产设置加强 DEBUG/密钥/ALLOWED_HOSTS/CSRF/HTTPS 重定向/HSTS/静态目录校验；Nginx `/static/` 补齐独立安全响应头并关闭 autoindex；备份 systemd 改为非 root `lab-safety`，备份脚本改为临时文件原子发布、SHA-256 校验后才保留目标、失败清理部分文件、限制 `lab_safety_` 库名与配置权限；恢复脚本强制校验 `.sha256`/gzip/目标不存在，拒绝生产库/Lab4，并检查非 InnoDB/空库/空迁移；MySQL 模板新增仅作用于 `lab_safety_restore_*` 的隔离恢复账号替代本地 DBA；手册补充固定 SHA、停损/人工确认点、非 root 备份权限和云端未执行边界；新增 `deploy/tests/test_deployment_config.py` 与 `deploy/tests/test_deployment_scripts.sh`。
+- **本轮实际检查（仅本地，非云端验收）**：`deploy/tests/test_deployment_config.py` 11/11 通过（Python 3.13.2）；Git Bash 5.3.9 下 `bash -n` 4 个部署脚本及测试脚本通过，`deploy/tests/test_deployment_scripts.sh` 的备份/恢复模拟命令用例全部通过（非 Linux 跳过文件权限位断言）；`python -m py_compile config/production_settings.py` 通过；`python manage.py check --deploy --settings=config.production_settings` 退出 0，仅 1 条预期 `security.W004`（HSTS 初始 0）；`git diff --check` 通过。未执行真实 systemd/Nginx/Gunicorn/MySQL 运行、HTTPS 验证、备份恢复演练或 Lab4 隔离复测；未安装依赖、未迁移、未发布、未影响 Lab4，维护窗口仍需云服务器连接条件与 A/C 确认。
+
 ## 2026-12-20 C 线设备发现与预约入口联验（Draft #79）
 
 - 在 #78 原提交 `f0f2f8e` 的独立检出上执行 `python manage.py test --noinput --verbosity 1 equipment.test_discovery_mysql`。MySQL 8.0.46/InnoDB 上 25/25 通过，14.980 秒，0 跳过。以下联验对应 #79 的集成提交 `2ef4316`。

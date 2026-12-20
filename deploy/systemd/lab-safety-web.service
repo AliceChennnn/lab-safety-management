@@ -1,0 +1,51 @@
+[Unit]
+Description=Lab Safety Management Django application (Gunicorn)
+Documentation=https://github.com/AliceChennnn/lab-safety-management
+After=network.target mysql.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=lab-safety
+Group=lab-safety
+WorkingDirectory=/opt/lab-safety/current/app
+EnvironmentFile=/etc/lab-safety/lab-safety.env
+Environment=DJANGO_SETTINGS_MODULE=config.production_settings
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0027
+ExecStart=/opt/lab-safety/venv/bin/gunicorn config.wsgi:application \
+  --bind 127.0.0.1:8001 \
+  --workers 2 \
+  --threads 1 \
+  --worker-class sync \
+  --timeout 30 \
+  --graceful-timeout 30 \
+  --keep-alive 5 \
+  --max-requests 1000 \
+  --max-requests-jitter 100 \
+  --forwarded-allow-ips 127.0.0.1 \
+  --access-logfile - \
+  --error-logfile - \
+  --log-level info
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=512M
+TasksMax=64
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target
