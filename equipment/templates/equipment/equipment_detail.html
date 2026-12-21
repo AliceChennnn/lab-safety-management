@@ -51,7 +51,10 @@
 {% if leader and item.status != 'ARCHIVED' %}
 <section class="card">
     <h2>设备维护</h2>
-    <p class="form-actions"><a class="button button--secondary" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a></p>
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'equipment:equipment_edit' lab.id item.id %}">编辑普通信息</a>
+        <a class="button button--secondary" href="{% url 'equipment:equipment_policy' lab.id item.id 'model' %}">变更设备型号</a>
+        <a class="button button--secondary" href="{% url 'equipment:equipment_policy' lab.id item.id 'category_id' %}">变更所属类别</a>
+        <a class="button button--secondary" href="{% url 'equipment:category_policy' lab.id item.category_id 'approval_mode' %}">变更本类别预约审批方式</a></p>
     <form method="post" action="{% url 'equipment:equipment_archive' lab.id item.id %}">
         {% csrf_token %}
         <p>普通归档不可恢复；存在实际占用或未关闭故障时将被拒绝。</p>

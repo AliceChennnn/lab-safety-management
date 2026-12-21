@@ -8,7 +8,12 @@
 <p>预约审核：{% if category.approval_mode == 'AUTO' %}自动{% else %}人工{% endif %}</p>
 <p>培训要求：{{ category.training_requirement|default:"无"|linebreaksbr }}</p></section>
 {% if leader %}<p class="form-actions"><a class="button button--secondary" href="{% url 'equipment:category_edit' lab.id category.id %}">编辑普通信息</a>
-<a class="button" href="{% url 'equipment:equipment_create' lab.id category.id %}">新增设备</a></p>{% endif %}
+<a class="button" href="{% url 'equipment:equipment_create' lab.id category.id %}">新增设备</a></p>
+<section class="card"><h2>类别策略</h2><div class="form-actions">
+<a class="button button--secondary" href="{% url 'equipment:category_policy' lab.id category.id 'approval_mode' %}">变更预约审批方式</a>
+<a class="button button--secondary" href="{% url 'equipment:category_policy' lab.id category.id 'requires_qualification' %}">变更资格要求</a>
+<a class="button button--secondary" href="{% url 'equipment:category_policy' lab.id category.id 'training_requirement' %}">变更培训要求</a>
+</div></section>{% endif %}
 <h2>本类别设备</h2><ul class="card">{% for row in page_obj %}
 <li><a href="{% url 'equipment:equipment_detail' lab.id row.id %}">{{ row.name }}</a> · {{ row.asset_code }} · {% include "equipment/health_status.html" with status=row.status only %}</li>
 {% empty %}<li class="empty-state">暂无设备。</li>{% endfor %}</ul>{% include "components/pagination.html" %}

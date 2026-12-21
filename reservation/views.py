@@ -13,6 +13,7 @@ from common.page_responses import business_read_page, protected_page
 from equipment.forms import StrictForm
 from equipment.models import Equipment
 from equipment.selectors import booking_open_for_display, get_equipment_in_lab
+from leave.selectors import cancelling_leave_id
 from org.permissions import require_lab_leader, require_lab_member
 from qualification.selectors import QualificationIntervalNotCovered, qualification_application_action
 from usage.selectors import equipment_occupation_states_for_viewer
@@ -24,7 +25,7 @@ from .page_forms import CancellationForm, IntervalForm, ReservationForm, ReviewF
 from .prefill import create_prefill_url, parse_prefill_query
 from .recommendations import recommend_for_reservation_conflict
 from .selectors import (
-    _reservations_in_lab, current_reservation_detail, has_reservation_conflict, visible_reservations,
+    _reservations_in_lab, current_reservation_detail, has_reservation_conflict, rebookable_equipment, visible_reservations,
 )
 from .validation import START_GRACE_PERIOD, validate_reservation_interval
 from .weekly import build_week_projection, current_week_start, parse_week_start, week_label
@@ -260,7 +261,16 @@ def my_detail(request, *, user_id, lab_id, reservation_id):
     member = require_lab_member(user_id, lab_id)
     now = timezone.now()
     item = current_reservation_detail(member, reservation_id, now=now)
-    return {"lab": member.lab, "item": item, **_start_guidance(item, user_id=user_id, now=now)}
+    guidance = _start_guidance(item, user_id=user_id, now=now)
+    if guidance.get("can_find_slot"):
+        guidance["rebook_open"] = rebookable_equipment(
+            user_id=user_id, lab_id=lab_id, membership_id=member.pk,
+        ).filter(pk=item.equipment_id).exists()
+    if item.status == Reservation.Status.CANCELLED and item.cancel_reason == "LEAVE_APPROVED":
+        guidance["cancelling_leave_id"] = cancelling_leave_id(
+            reservation_id=item.pk, membership_id=member.pk, user_id=user_id, lab_id=lab_id,
+        )
+    return {"lab": member.lab, "item": item, **guidance}
 
 
 def _start_guidance(item, *, user_id, now):

@@ -19,7 +19,13 @@
     <li class="notice-row{% if not row.read_at %} notice-row--unread{% endif %}">
         {% if row.read_at %}<span class="status status--history">已读</span>
         {% else %}<span class="status status--info">未读</span>{% endif %}
-        <a href="{% url 'notice:notification_detail' row.id %}">{{ row.title }}</a>
+        <div>
+            <a href="{% url 'notice:notification_detail' row.id %}">{{ row.title }}</a>
+            {% if row.device_target %}
+                <div>{% include "notice/device_summary.html" with target=row.device_target only %}</div>
+                <a class="button button--secondary button--compact" href="{{ row.device_target.url }}">{{ row.device_target.label }}</a>
+            {% endif %}
+        </div>
         <time datetime="{{ row.created_at|date:'c' }}">{{ row.created_at|date:"Y-m-d H:i" }}</time>
     </li>
     {% empty %}

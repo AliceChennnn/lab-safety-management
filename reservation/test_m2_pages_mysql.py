@@ -149,7 +149,7 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
         detail = reverse("reservation:my_detail", args=(self.lab.pk, self.reservation.pk))
         start = reverse("usage:start", args=(self.lab.pk, self.reservation.pk))
         report = reverse("fault:report", args=(self.lab.pk,))
-        rebook = reverse("reservation:availability", args=(self.lab.pk, self.equipment.pk))
+        rebook = reverse("reservation:week", args=(self.lab.pk, self.equipment.pk))
         with patch("reservation.views.timezone", wraps=timezone) as clock:
             clock.now.return_value = self.begin
             response = self.owner_client.get(detail)

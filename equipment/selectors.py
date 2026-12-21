@@ -8,6 +8,7 @@ from fault.models import FaultReport
 from org.models import Lab
 
 from .models import Equipment, EquipmentCategory, EquipmentPolicyRequest
+from .policy_fields import FIELD_FOR_KIND, FIELD_LABELS, policy_value_label
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,7 +140,7 @@ def get_equipment_details(*, lab_id, equipment_id):
 def list_policy_requests_in_lab(*, lab_id):
     _validate_id(lab_id)
     return EquipmentPolicyRequest.objects.filter(lab_id=lab_id).order_by("-created_at", "-pk").values(
-        "id", "status", "created_at", "requested_by__username",
+        "id", "request_type", "status", "created_at", "requested_by__username",
     )
 
 
@@ -148,17 +149,29 @@ def get_policy_request_in_lab(*, lab_id, request_id):
     _validate_id(lab_id)
     row = EquipmentPolicyRequest.objects.filter(pk=request_id, lab_id=lab_id).values(
         "id", "request_type", "status", "created_at", "requested_by_id", "requested_by__username",
-        "reason", "target_type", "target_id", "proposed_changes", "expected_category_version",
+        "reason", "target_type", "target_id", "proposed_changes", "comparison_snapshot", "expected_category_version",
         "expected_policy_version", "expected_training_version", "expected_target_category_version",
         "reviewed_at", "review_reason", "reviewed_by__username",
     ).first()
     if row is None:
         raise ResourceNotFound()
-    if row["target_type"] == EquipmentPolicyRequest.Target.EQUIPMENT:
+    if row["request_type"] == EquipmentPolicyRequest.Kind.ADD_EQUIPMENT:
         changes = row["proposed_changes"]
         category_id = changes.get("category_id") if isinstance(changes, dict) else None
         if type(category_id) is int and 0 < category_id < 2**63:
             row["proposed_category"] = EquipmentCategory.objects.filter(lab_id=lab_id, pk=category_id).values(
                 "id", "name", "requires_qualification", "policy_version",
             ).first()
+    field = FIELD_FOR_KIND.get(row["request_type"])
+    if field is not None:
+        snapshot = row["comparison_snapshot"] or {}
+        changes = row["proposed_changes"]
+        before = "旧申请未保存原设置"
+        if "previous_value" in snapshot:
+            before = policy_value_label(field, snapshot["previous_value"])
+        after = policy_value_label(field, changes[field]) if field in changes else "暂无法确认"
+        if field == "category_id":
+            before = snapshot.get("previous_category_name", before)
+            after = snapshot.get("proposed_category_name", after)
+        row["comparison"] = {"setting": FIELD_LABELS[field], "before": before, "after": after}
     return row

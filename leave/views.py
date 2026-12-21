@@ -41,7 +41,8 @@ def history(request, *, user_id):
 @protected_page("leave/detail.html")
 def history_detail(request, *, user_id, leave_id):
     row = selectors.history_detail(user_id=user_id, leave_id=leave_id)
-    return {"row": row, "history": True, "label": _label(row, timezone.now())}
+    return {"row": row, "history": True, "label": _label(row, timezone.now()),
+            "impact": selectors.approval_impact(row, user_id=user_id)}
 
 
 @protected_page("leave/list.html")
@@ -63,6 +64,7 @@ def detail(request, *, user_id, lab_id, leave_id, review=False):
     return {
         "lab": get_lab_overview(user_id=user_id, lab_id=lab_id),
         "review": review, "row": row, "label": _label(row, now), "form": RejectForm(),
+        "impact": selectors.approval_impact(row, user_id=user_id, review=review),
         "decide": review and pending and row["membership__user_id"] != user_id,
         "withdraw": not review and pending,
         "cancel": not review and approved and row["start_at"] > now,
@@ -95,7 +97,9 @@ def new(request, *, lab_id, user_id=None, request_ctx=None):
             form.add_error("start_at", "这段时间与本人待审批或已批准的请假重叠，请调整时段。")
             status = 409
         else:
-            messages.success(request, "请假已免审批通过。" if row.status == "APPROVED" else "请假申请已提交。")
+            message = (f"请假已免审批通过，本次实际取消 {row.cancelled_reservation_count} 笔预约。"
+                       if row.status == "APPROVED" else "请假申请已提交。")
+            messages.success(request, message)
             return redirect("leave:detail", lab_id, row.pk)
     return render(request, "leave/new.html", {"lab": lab, "form": form}, status=status)
 
@@ -108,14 +112,14 @@ def _action(operation, message, *, review=False, form_class=StrictForm):
         form = _form(request, form_class)
         if not form.is_valid():
             raise InvalidInput()
-        operation(request_ctx=request_ctx, lab_id=lab_id, leave_id=leave_id, **form.cleaned_data)
-        messages.success(request, message)
+        row = operation(request_ctx=request_ctx, lab_id=lab_id, leave_id=leave_id, **form.cleaned_data)
+        messages.success(request, message.format(count=row.cancelled_reservation_count))
         return redirect(destination, lab_id, leave_id)
 
     return post
 
 
-approve = _action(leave.approve_leave, "请假已批准。", review=True)
+approve = _action(leave.approve_leave, "请假已批准，本次实际取消 {count} 笔预约。", review=True)
 reject = _action(leave.reject_leave, "请假已驳回。", review=True, form_class=RejectForm)
 withdraw = _action(leave.withdraw_leave, "申请已撤回。")
 cancel = _action(leave.cancel_future_leave, "请假已取消，原预约不会恢复。")

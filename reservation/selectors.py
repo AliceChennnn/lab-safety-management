@@ -4,6 +4,8 @@ from django.db.models import Case, CharField, DateTimeField, ExpressionWrapper, 
 from django.utils import timezone
 
 from common.exceptions import InvalidInput, ResourceNotFound
+from equipment.selectors import booking_open_equipment_in_lab
+from org.selectors import list_my_labs
 
 from .models import Reservation, ReservationSlot
 from .validation import (
@@ -13,6 +15,12 @@ from .validation import (
 
 _UNSTARTED_STATUSES = (Reservation.Status.PENDING, Reservation.Status.APPROVED)
 MAX_RESERVATION_EXPIRY_BATCH = 100
+
+
+def rebookable_equipment(*, user_id, lab_id, membership_id):
+    """Bind current membership and equipment openness in the same database read."""
+    member = list_my_labs(user_id=user_id).filter(pk=membership_id, lab_id=lab_id)
+    return booking_open_equipment_in_lab(lab_id=lab_id).filter(lab__memberships__in=member.values("pk"))
 
 
 def _reservations_in_lab(lab_id: int):

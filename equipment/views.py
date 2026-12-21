@@ -4,7 +4,7 @@ from django.db.models import Exists, F, OuterRef, Q
 from django.shortcuts import redirect, render
 from django.utils import timezone
 
-from common.exceptions import InvalidInput, StateConflict
+from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
 from common.page_responses import ObjectAccessDenied, business_read_page, protected_page
 from org.permissions import require_lab_leader, require_lab_member
 from org.selectors import get_lab_overview
@@ -14,9 +14,10 @@ from workflows import equipment_policy as policy_workflow
 from . import selectors
 from .forms import (
     ArchiveEquipmentForm, CategoryCreateForm, CategoryEditForm, EquipmentCreateForm,
-    EquipmentEditForm, PolicyChangeForm, RejectionForm, StrictForm,
+    EquipmentEditForm, PolicyChangeForm, RejectionForm, ScopedPolicyForm, StrictForm,
 )
 from .models import Equipment, EquipmentPolicyRequest
+from .policy_fields import CATEGORY_POLICIES, EQUIPMENT_POLICIES, FIELD_LABELS, policy_value_label
 from qualification.models import QualificationRequest
 from qualification.selectors import current_qualification_rows, qualification_application_action
 from usage.selectors import equipment_occupation_for_viewer
@@ -256,19 +257,52 @@ def _policy_redirect(result, lab_id):
                 result_list="equipment:request_list", result_params=("lab_id",), result_label="查询策略申请")
 def policy_create(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
     if request.method != "POST":
-        return {**_leader_scope(user_id=user_id, lab_id=lab_id), "form": PolicyChangeForm(), "title": "提交安全策略变更"}
+        return {**_leader_scope(user_id=user_id, lab_id=lab_id), "title": "选择策略变更对象"}
+    # Keep existing direct POST clients functional; interactive forms bind the target in the route.
     form = PolicyChangeForm(request.POST)
     if not form.is_valid():
-        return _form_result(request, scope, form, "提交安全策略变更")
+        return render(request, "equipment/policy_form.html", {**scope, "title": "选择策略变更对象",
+                      "selection_error": "请从具体设备或类别重新选择要变更的策略。"}, status=400)
     data = form.cleaned_data
     try:
         value = _policy_value(data["kind"], data["value"])
     except InvalidInput:
-        form.add_error("value", "目标值格式不符合该策略类型。")
-        return _form_result(request, scope, form, "提交安全策略变更")
+        return render(request, "equipment/policy_form.html", {**scope, "title": "选择策略变更对象",
+                      "selection_error": "变更值无效，请从设备或类别页面重新选择。"}, status=400)
     result = policy_workflow.submit_policy_change(
         request_ctx=request_ctx, lab_id=lab_id, kind=data["kind"],
         target_id=data["target_id"], value=value, reason=data["reason"],
+    )
+    return _policy_redirect(result, lab_id)
+
+
+def _scoped_policy(*, user_id, lab_id, field, category_id=None, equipment_id=None):
+    scope = _leader_scope(user_id=user_id, lab_id=lab_id, category_id=category_id, equipment_id=equipment_id)
+    kinds = CATEGORY_POLICIES if category_id is not None else EQUIPMENT_POLICIES
+    if field not in kinds:
+        raise ResourceNotFound()
+    target = scope["category"] if category_id is not None else scope["item"]
+    current = target["category__name"] if field == "category_id" else policy_value_label(field, target[field])
+    return {**scope, "target": target, "current": current, "kind": kinds[field], "title": "变更" + FIELD_LABELS[field]}
+
+
+@protected_page("equipment/policy_form.html", methods=("GET", "HEAD", "POST"), post_scope=_scoped_policy,
+                result_list="equipment:request_list", result_params=("lab_id",), result_label="查询策略申请")
+def scoped_policy_create(request, *, lab_id, field, category_id=None, equipment_id=None, user_id=None,
+                         request_ctx=None, scope=None):
+    if scope is None:
+        scope = _scoped_policy(user_id=user_id, lab_id=lab_id, field=field, category_id=category_id, equipment_id=equipment_id)
+    if request.method != "POST" and scope["target"].get("status") == Equipment.Status.ARCHIVED:
+        raise StateConflict("已归档设备不能变更安全策略。")
+    categories = selectors.list_categories_in_lab(lab_id=lab_id) if field == "category_id" else ()
+    form = ScopedPolicyForm(request.POST if request.method == "POST" else None, field=field, categories=categories)
+    context = {**scope, "form": form}
+    if request.method != "POST":
+        return context
+    if not form.is_valid():
+        return render(request, "equipment/policy_form.html", context, status=400)
+    result = policy_workflow.submit_policy_change(
+        request_ctx=request_ctx, lab_id=lab_id, kind=scope["kind"], target_id=scope["target"]["id"], **form.cleaned_data,
     )
     return _policy_redirect(result, lab_id)
 

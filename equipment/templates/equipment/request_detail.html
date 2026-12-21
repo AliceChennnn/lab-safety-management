@@ -11,16 +11,13 @@
 {% if item.proposed_category %}<p>目标类别：<a href="{% url 'equipment:category_detail' lab.id item.proposed_category.id %}">{{ item.proposed_category.name }}</a></p>
 <p>申请时类别版本：{{ item.expected_category_version }} · 当前版本：{{ item.proposed_category.policy_version }}</p>{% else %}<p>目标类别不可用，审批时将重新核验。</p>{% endif %}
 {% else %}
-<p>目标类型：{% if item.target_type == 'CATEGORY' %}设备类别{% elif item.target_type == 'EQUIPMENT' %}设备{% else %}{{ item.target_type }}{% endif %} · 目标编号：{{ item.target_id }}</p>
+<p>变更对象：{% if item.comparison_snapshot.target_name %}{{ item.comparison_snapshot.target_name }}{% if item.comparison_snapshot.asset_code %} · {{ item.comparison_snapshot.asset_code }}{% endif %}{% else %}{% if item.target_type == 'CATEGORY' %}设备类别{% else %}设备{% endif %} #{{ item.target_id }}{% endif %}</p>
+<div class="table-wrap" tabindex="0" role="region" aria-label="策略变更对照"><table class="data-table">
+    <caption>{{ item.comparison.setting }}</caption>
+    <thead><tr><th scope="col">申请时原设置</th><th scope="col">申请的新设置</th></tr></thead>
+    <tbody><tr><td>{{ item.comparison.before|linebreaksbr }}</td><td>{{ item.comparison.after|linebreaksbr }}</td></tr></tbody>
+</table></div>
 <p>原策略版本：{{ item.expected_policy_version }}{% if item.expected_training_version %} · 原培训版本：{{ item.expected_training_version }}{% endif %}{% if item.expected_target_category_version %} · 目标类别版本：{{ item.expected_target_category_version }}{% endif %}</p>
-{% for key, value in item.proposed_changes.items %}
-<p>{% if key == 'approval_mode' %}预约审批：{% if value == 'AUTO' %}自动审批{% elif value == 'MANUAL' %}人工审批{% else %}{{ value }}{% endif %}
-{% elif key == 'requires_qualification' %}使用资格：{% if value %}需要{% else %}不要求{% endif %}
-{% elif key == 'training_requirement' %}培训要求：{{ value|default:"无"|linebreaksbr }}
-{% elif key == 'category_id' %}类别编号：{{ value }}
-{% elif key == 'model' %}设备型号：{{ value }}
-{% else %}{{ key }}：{{ value }}{% endif %}</p>
-{% endfor %}
 {% endif %}
 {% if item.review_reason %}<p>驳回意见：{{ item.review_reason|linebreaksbr }}</p>{% endif %}
 {% if item.status == 'APPROVED' %}<p>审批人：{{ item.reviewed_by__username|default:"-" }} · 审批时间：{{ item.reviewed_at|date:"Y-m-d H:i" }} · 生效目标编号：{{ item.target_id }}</p>{% endif %}

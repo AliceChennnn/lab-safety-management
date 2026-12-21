@@ -31,6 +31,28 @@ python manage.py test org.test_lab_description_mysql org.test_lab_pages_mysql or
 - 独立临时 Django/MySQL 服务与 Chrome 无头浏览器，通过真实 HTTP、真实登录和 DOM 操作验证负责人进入编辑、预填、取消、超长输入的就地错误及原值保留、纠正保存、多行及脚本文字的安全显示、普通成员读取最新简介且无编辑入口。编辑页、错误页和长正文首页均在 320/390/1280px 实际视口检测无横向溢出，按钮无下划线。临时服务、数据库及浏览器配置已清理。此为自动业务走查。A 随后确认网页人工查看效果通过，并报告本地 MySQL 回归 123/123 通过（153.959 秒，OK）；未单独记录键盘操作结果。
 - `python -m bandit -q org/forms.py org/services.py org/views.py org/urls.py workflows/org.py audit/services.py audit/lifecycle_contract.py` 报告 1 项既有 B105 LOW/MEDIUM（`audit/services.py` 的动作名 `AUTH_CHANGE_PASSWORD`，与基点相同）；其余 6 个文件定向检查退出码 0，新增代码无报告项。`git diff --check` 通过。A 本地验收已通过，授权提交并推送功能分支，待 B/C 人工评审及合并。
 
+## 2026-12-21 PR #84 周视图入口与数据库迁移复验
+
+同步 main `3975d7e`（含 #81～#83）。请假详情和已取消预约详情中的重新预约入口进入对应实验室、对应设备的周视图，沿用既有可见性检查。
+
+- 独立 MySQL 8.0.46/InnoDB 定向测试 109/109 通过，23.976 秒，0 跳过。执行 `python manage.py test reservation.test_week_pages_mysql reservation.test_m2_pages_mysql reservation.test_recommendations_mysql leave.test_workflows_mysql equipment.test_discovery_mysql reservation.test_merge_prefill_mysql org.test_lab_description_mysql`。
+- 空库完成迁移并启动测试站。另从旧结构执行 equipment.0005、leave.0002、leave.0003，核对两笔有审计依据的取消关联、缺少依据的历史影响保留未知、旧策略申请保留拟变更值。升级后无待执行迁移，Django check 和 makemigrations --check --dry-run 通过。
+- Chrome 通过真实 HTTP 登录成员和负责人账号，完成两台设备预约、请假批准及取消、从回执进入原设备周视图、选时段、核对预填并正式提交。8 项断言通过。测试使用临时实例。
+
+## 负责人流程走查整改
+
+2026-12-20，基于 #80 的 `37d6597`，本地分支 `fix/manager-workflow-feedback`。
+
+独立 MySQL 8.0.46/InnoDB 上执行 `python manage.py test --noinput --verbosity 1`，最终 **1588/1588 通过，150.892 秒，0 失败、0 错误、0 跳过**。首轮发现策略列表字段、通知链接文案的旧断言以及撤权测试夹具问题，修正后完整复跑通过。
+
+- **故障处理**。负责人从故障单直接进入这台设备当前的使用记录，现场确认安全停止并登记结束后，回到故障单可恢复开放。实际占用或标记不一致时，提交仍会在设备锁内受阻。状态无法核实时只给核对入口。
+- **请假批准**。人工批准和免审批准都在同一事务记录实际取消的预约及数量。负责人看计数；本人在请假详情核对原设备和时段，仍有原成员权限且设备开放时可重新预约。取消请假后，原取消记录保留。新迁移仅回填能同时由成功审计、取消记录、成员关系和原区间证实的旧决定，其他旧批准单显示“暂无法核对”。
+- **设备策略**。从设备或类别详情选择要变更的设置，审批方式和资格要求以中文选项展示。申请在锁内保存对照快照，其他负责人可看到申请时原值和新值。旧申请缺少原值会标明“旧申请未保存原设置”。
+- **通知与公告**。本人收件箱内的设备摘要和业务链接按当前权限生成。预约摘要包含设备及原时段，使用与故障链接直达真实对象。故障确认属于实验室系统公告，工作台和公告列表显示发布时的设备信息。
+- **浏览器验收**。独立 MySQL、真实 HTTP、桌面 Chrome 1440×900，1 名成员和 2 名负责人走完上述 4 条流程，25 次页面观察、24 项断言通过。实际核对了两笔请假取消、另一位负责人批准“人工审批 → 自动审批”，以及同一分钟内不同设备的首报通知和确认公告。
+- **迁移验收**。在独立 MySQL 8.0.46/InnoDB 先建立旧结构并写入旧记录，再运行 `equipment.0005`、`leave.0002`、`leave.0003`。可信旧审批恢复两笔预约关联，缺失证据的旧审批保留未知，旧策略单保留申请值。迁移完成后系统检查及迁移一致性检查通过，测试实例已清理。
+
+
 ## 2026-12-21 PR #82 主线集成复验
 
 - 合入 `origin/main@36b461b`（#81 已合并），手工合并 PLAN、PROGRESS 的双方记录，保留周视图及部署准备、两轮部署整改证据。接口文档随主线同步。部署配置测试 28/28 通过（10.823 秒），Git Bash 脚本语法检查及部署脚本本地模拟测试通过；Windows 跳过 Linux 文件权限位断言。`git diff --check` 通过。M4.B01 仍为 IN_PROGRESS，云端只读预检、实际 Linux 部署、HTTPS、备份恢复及回滚演练待执行。

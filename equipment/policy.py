@@ -13,6 +13,7 @@ from org.permissions import (
 from qualification.lifecycle import invalidate_category_qualifications
 
 from .models import Equipment, EquipmentCategory, EquipmentPolicyRequest
+from .policy_fields import FIELD_FOR_KIND
 from .selectors import get_equipment_in_lab
 from .services import _leader_context, _text
 
@@ -68,13 +69,7 @@ def _validated_value(kind, value):
 
 
 def _field_for(kind):
-    return {
-        EquipmentPolicyRequest.Kind.CHANGE_APPROVAL_MODE: "approval_mode",
-        EquipmentPolicyRequest.Kind.CHANGE_QUALIFICATION: "requires_qualification",
-        EquipmentPolicyRequest.Kind.CHANGE_TRAINING: "training_requirement",
-        EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_CATEGORY: "category_id",
-        EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_MODEL: "model",
-    }.get(kind)
+    return FIELD_FOR_KIND.get(kind)
 
 
 def _locked_target(ctx, kind, target_id):
@@ -86,7 +81,7 @@ def _locked_target(ctx, kind, target_id):
             raise ResourceNotFound()
         return category
     equipment = Equipment.objects.select_for_update().filter(
-        pk=target_id, lab_id=ctx.lab_id,
+        pk=target_id, lab_id=ctx.lab_id, category__lab_id=ctx.lab_id,
     ).select_related("category").first()
     if equipment is None:
         raise ResourceNotFound()
@@ -153,6 +148,7 @@ def _make_request(ctx, *, kind, target_id, value, reason):
     field = _field_for(kind)
     if getattr(target, field) == value:
         raise StateConflict("策略值未发生变化。")
+    snapshot = {"target_name": target.name, "previous_value": getattr(target, field)}
     if kind in _CATEGORY_KINDS:
         target_type = EquipmentPolicyRequest.Target.CATEGORY
         extra = {
@@ -161,12 +157,15 @@ def _make_request(ctx, *, kind, target_id, value, reason):
         }
     else:
         target_type = EquipmentPolicyRequest.Target.EQUIPMENT
+        snapshot["asset_code"] = target.asset_code
         extra = {"expected_policy_version": target.policy_version}
         if kind is EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_CATEGORY:
             new_category = EquipmentCategory.objects.filter(pk=value, lab_id=ctx.lab_id).first()
             if new_category is None:
                 raise ResourceNotFound()
             extra["expected_target_category_version"] = new_category.policy_version
+            snapshot["previous_category_name"] = target.category.name
+            snapshot["proposed_category_name"] = new_category.name
         else:
             extra["expected_training_version"] = None
     if (kind is EquipmentPolicyRequest.Kind.CHANGE_EQUIPMENT_MODEL
@@ -175,7 +174,7 @@ def _make_request(ctx, *, kind, target_id, value, reason):
     return EquipmentPolicyRequest.objects.create(
         lab_id=ctx.lab_id, requested_by_id=ctx.actor_id, request_type=kind,
         target_type=target_type, target_id=target.pk, proposed_changes={field: value},
-        reason=reason, created_at=ctx.now, **extra,
+        comparison_snapshot=snapshot, reason=reason, created_at=ctx.now, **extra,
     )
 
 

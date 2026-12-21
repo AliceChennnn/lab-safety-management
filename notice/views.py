@@ -21,14 +21,17 @@ def inbox(request, *, account):
     rows = selectors.list_my_notifications(user_id=account.pk, unread_only=unread)
     page = Paginator(rows, 20).get_page(request.GET.get("page"))
     page.object_list = list(page.object_list)
+    summaries = targets.inbox_device_targets(account=account, notification_ids=[row["id"] for row in page])
+    for row in page:
+        row["device_target"] = summaries.get(row["id"])
     return {"page_obj": page, "unread_only": unread, **_navigation(account)}
 
 
 @protected_page("notice/notification_detail.html", platform=None)
 def notification_detail(request, *, account, notification_id):
     item = selectors.get_my_notification(user_id=account.pk, notification_id=notification_id)
-    url = targets.resolve_notification_target(account=account, notification_id=notification_id)
-    return {"item": item, "target_url": url, **_navigation(account)}
+    target = targets.notification_target(account=account, notification_id=notification_id)
+    return {"item": item, "target": target, "target_url": target.get("url"), **_navigation(account)}
 
 
 @protected_page(platform=None, methods=("POST",), result_list="notice:notification_detail",

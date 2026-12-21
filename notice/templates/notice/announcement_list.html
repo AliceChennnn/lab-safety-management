@@ -27,7 +27,9 @@
             {% if row.status == "WITHDRAWN" %}<span class="status status--history">已撤回</span>
             {% else %}<span class="status status--success">已发布</span>{% endif %}
         {% else %}<span class="notice-state">{% if row.source == "SYSTEM" %}系统公告{% else %}手动公告{% endif %}</span>{% endif %}
-        <a href="{{ row.url }}">{{ row.title }}</a>
+        <div><a href="{{ row.url }}">{{ row.title }}</a>
+            {% if row.system_summary %}<div>{{ row.system_summary }}</div>{% endif %}
+        </div>
         <time datetime="{{ row.published_at|date:'c' }}">{{ row.published_at|date:"Y-m-d H:i" }}</time>
     </li>
     {% empty %}

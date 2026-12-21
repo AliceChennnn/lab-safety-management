@@ -8,8 +8,7 @@ from org.permissions import (
     ReviewAction, SoleLeaderAction, is_sole_leader_exception_applicable,
     require_cross_approval, require_lab_leader, require_lab_member,
 )
-from usage.models import ActiveUsage, UsageRecord
-from reservation.models import Reservation
+from usage.selectors import get_equipment_occupation_state
 
 from .models import Equipment, EquipmentCategory, EquipmentPolicyRequest
 from .selectors import get_equipment_in_lab
@@ -132,11 +131,16 @@ def _require_no_open_fault_reports(equipment: Equipment, *, exclude_fault_id: in
         raise StateConflict("存在未解决故障。")
 
 
+class EquipmentOccupationConflict(StateConflict):
+    """A transition requires confirmed vacancy while the equipment is locked."""
+
+
 def _require_no_active_usage(equipment: Equipment) -> None:
-    if (ActiveUsage.objects.filter(equipment_id=equipment.pk).exists()
-            or UsageRecord.objects.filter(reservation__equipment_id=equipment.pk, ended_at__isnull=True).exists()
-            or Reservation.objects.filter(equipment_id=equipment.pk, status=Reservation.Status.IN_USE).exists()):
-        raise StateConflict("存在未结束实际使用。")
+    state = get_equipment_occupation_state(equipment.pk)
+    if state == "occupied":
+        raise EquipmentOccupationConflict("存在未结束实际使用。")
+    if state != "free":
+        raise EquipmentOccupationConflict("暂无法确认实际占用，请先核对使用记录。")
 
 
 def _require_latest_fault(equipment, fault):

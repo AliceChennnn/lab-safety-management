@@ -38,4 +38,24 @@
     <form class="form-actions" method="post" action="{% url 'leave:early' lab.id row.id %}">{% csrf_token %}<button class="button button--secondary" type="submit">提前结束</button></form>
 {% endif %}
 </section>
+{% if impact %}
+<section class="card" aria-labelledby="leave-impact">
+    <h2 id="leave-impact">批准请假对预约的影响</h2>
+    {% if impact.unknown %}
+        <p>这次批准的取消记录不完整，暂无法核对实际取消数量。</p>
+    {% else %}
+        <p>本次批准实际取消 {{ impact.count }} 笔预约。</p>
+        {% if impact.count %}<p>取消请假或提前结束请假后，原预约不会自动恢复。</p>{% endif %}
+        {% if impact.reservations %}
+        <ul class="record-list">
+            {% for reservation in impact.reservations %}
+            <li><strong>{{ reservation.equipment_name_snapshot }}</strong> · {{ reservation.start_at|date:"Y-m-d H:i" }} 至 {{ reservation.end_at|date:"Y-m-d H:i" }}
+                {% if reservation.rebook_equipment_id %}<a class="button button--secondary button--compact" href="{% url 'reservation:week' row.membership__lab_id reservation.rebook_equipment_id %}">重新预约</a>{% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+    {% endif %}
+</section>
+{% endif %}
 {% endblock %}

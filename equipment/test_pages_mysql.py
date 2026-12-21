@@ -71,7 +71,10 @@ class EquipmentPagesMySQLTests(BusinessMySQLTestCase):
         listing = self.other_client.get(self.root + "requests/")
         self.assertContains(listing, f"申请 #{req.pk}")
         self.assertNotContains(listing, "<script>x</script>")
-        self.assertEqual(set(listing.context["page_obj"][0]), {"id", "status", "created_at", "requested_by__username"})
+        self.assertContains(listing, "新增免资格类别")
+        self.assertEqual(set(listing.context["page_obj"][0]), {
+            "id", "request_type", "status", "created_at", "requested_by__username",
+        })
         self.assertContains(self.other_client.get(response.url), "批准")
         self.assertNotContains(self.owner_client.get(response.url), ">批准</button>")
         self.assertEqual(self.post(self.owner_client, response.url + "approve/").status_code, 403)

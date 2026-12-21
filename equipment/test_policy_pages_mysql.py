@@ -46,6 +46,69 @@ class PolicyPagesMySQLTests(BusinessMySQLTestCase):
             value="MANUAL", reason="manual safety",
         )
 
+    def test_scoped_approval_choice_and_comparison_survive_changes_and_legacy_rows(self):
+        page = self.root + f"categories/{self.category.pk}/"
+        url = page + "policies/approval_mode/"
+        self.assertContains(self.leader_client.get(page), f'href="{url}"')
+        self.assertNotContains(self.member_client.get(page), url)
+        form = self.leader_client.get(url)
+        self.assertContains(form, '<option value="MANUAL">人工审批</option>', html=True)
+        self.assertContains(form, "当前设置：自动审批")
+        self.assertNotContains(form, 'name="target_id"')
+        self.assertNotContains(form, 'name="kind"')
+        self.assertEqual(self.post(self.leader_client, url, value="MANUAL", reason="换模式",
+                                   target_id=self.category.pk).status_code, 400)
+        result = self.post(self.leader_client, url, value="MANUAL", reason="换模式")
+        self.assertEqual(result.status_code, 302)
+        request = EquipmentPolicyRequest.objects.get()
+        comparison = self.reviewer_client.get(result.url)
+        self.assertContains(comparison, "<tr><td>自动审批</td><td>人工审批</td></tr>", html=True)
+        self.assertEqual(self.post(self.reviewer_client, result.url + "approve/").status_code, 302)
+        EquipmentCategory.objects.filter(pk=self.category.pk).update(name="新名称")
+        historical = self.reviewer_client.get(result.url)
+        self.assertContains(historical, "<tr><td>自动审批</td><td>人工审批</td></tr>", html=True)
+        self.assertContains(historical, "变更对象：Cat")
+        EquipmentPolicyRequest.objects.filter(pk=request.pk).update(comparison_snapshot=None)
+        legacy = self.reviewer_client.get(result.url)
+        self.assertContains(legacy, "<tr><td>旧申请未保存原设置</td><td>人工审批</td></tr>", html=True)
+
+    def test_device_category_choices_scoped_and_snapshot_uses_labels_at_submission(self):
+        equipment = Equipment.objects.create(lab=self.lab, category=self.category, name="光谱仪", asset_code="SP-1")
+        alternative = EquipmentCategory.objects.create(lab=self.lab, name="测量设备")
+        foreign_lab = Lab.objects.create(name="另一实验室", created_by=self.outsider)
+        foreign = EquipmentCategory.objects.create(lab=foreign_lab, name="外部设备类别")
+        page = self.root + f"devices/{equipment.pk}/"
+        url = page + "policies/category_id/"
+        self.assertContains(self.leader_client.get(page), f'href="{url}"')
+        self.assertEqual(self.member_client.get(url).status_code, 403)
+        self.assertEqual(self.leader_client.get(page + "policies/approval_mode/").status_code, 404)
+        form = self.leader_client.get(url)
+        self.assertContains(form, "当前设置：Cat")
+        self.assertContains(form, f'<option value="{alternative.pk}">测量设备</option>', html=True)
+        self.assertNotContains(form, foreign.name)
+        self.assertEqual(self.post(self.leader_client, url, value=foreign.pk, reason="换类别").status_code, 400)
+        result = self.post(self.leader_client, url, value=alternative.pk, reason="换类别")
+        self.assertEqual(result.status_code, 302)
+        EquipmentCategory.objects.filter(pk=alternative.pk).update(name="已改名")
+        detail = self.reviewer_client.get(result.url)
+        self.assertContains(detail, "光谱仪 · SP-1")
+        self.assertContains(detail, "<tr><td>Cat</td><td>测量设备</td></tr>", html=True)
+
+    def test_scoped_text_and_qualification_forms_bind_the_field(self):
+        category_url = self.root + f"categories/{self.category.pk}/policies/"
+        training_url = category_url + "training_requirement/"
+        page = self.leader_client.get(training_url)
+        self.assertContains(page, "当前设置：Old")
+        self.assertContains(page, "<textarea", count=2)
+        result = self.post(self.leader_client, training_url, value="新培训要求", reason="课程调整")
+        self.assertContains(self.reviewer_client.get(result.url), "<tr><td>Old</td><td>新培训要求</td></tr>", html=True)
+        url = category_url + "requires_qualification/"
+        page = self.leader_client.get(url)
+        self.assertContains(page, '<option value="false">无需资格</option>', html=True)
+        self.assertEqual(self.post(self.leader_client, url, value="not-boolean", reason="切换").status_code, 400)
+        result = self.post(self.leader_client, url, value="false", reason="切换")
+        self.assertContains(self.reviewer_client.get(result.url), "<tr><td>要求资格</td><td>无需资格</td></tr>", html=True)
+
     def test_policy_create_approve_history_and_permissions(self):
         self.assertEqual(self.member_client.get(self.root + "policies/new/").status_code, 403)
         self.assertEqual(self.outsider_client.get(self.root + "requests/").status_code, 404)

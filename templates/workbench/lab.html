@@ -3,6 +3,7 @@
     {% for item in announcements %}
         <div class="board-row">
             <a href="{% url 'announcements:detail' current.lab_id item.id %}">{{ item.title }}</a>
+            {% if item.system_summary %}<span>{{ item.system_summary }}</span>{% endif %}
             <small>{{ item.published_at|date:"Y-m-d H:i" }}</small>
         </div>
     {% empty %}<p class="board-note">暂无实验室公告。</p>{% endfor %}

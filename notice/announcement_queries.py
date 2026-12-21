@@ -1,6 +1,6 @@
 """Read-only, explicit scope. lab_id=None selects platform announcements only."""
 from django.core.paginator import Paginator
-from django.db.models import Max
+from django.db.models import Case, F, Max, TextField, When
 
 from accounts.models import User
 from accounts.permissions import require_authenticated
@@ -46,8 +46,8 @@ def _detail(rows, announcement_id, fields=_SUMMARY):
 
 
 def announcement_page(*, ctx: RequestContext, lab_id, manage, number):
-    fields = _MANAGEMENT if manage else _SUMMARY
-    rows = _visible(ctx, lab_id, manage=manage).values(*fields)
+    rows = _visible(ctx, lab_id, manage=manage)
+    rows = rows.values(*_MANAGEMENT) if manage else _public_summaries(rows)
     page = Paginator(rows, 20).get_page(number)
     # Evaluate while the protected page still holds the read session.
     page.object_list = list(page.object_list)
@@ -58,8 +58,15 @@ def list_announcements(*, ctx: RequestContext, lab_id):
     return list(_visible(ctx, lab_id, manage=False).values(*_SUMMARY))
 
 
+def _public_summaries(rows):
+    # The immutable system text identifies the device as it was named when published.
+    return rows.values(*_SUMMARY, system_summary=Case(
+        When(source=Announcement.Source.SYSTEM, then=F("content")), output_field=TextField(),
+    ))
+
+
 def recent_announcements(*, ctx: RequestContext, lab_id):
-    return list(_visible(ctx, lab_id, manage=False).values(*_SUMMARY)[:3])
+    return list(_public_summaries(_visible(ctx, lab_id, manage=False))[:3])
 
 
 def get_announcement(*, ctx: RequestContext, lab_id, announcement_id):

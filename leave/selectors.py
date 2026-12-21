@@ -1,14 +1,17 @@
 from datetime import UTC, datetime
 
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.utils.timezone import is_aware
 
 from accounts.permissions import require_business_account
 from common.context import RequestContext
 from common.exceptions import InvalidInput, ResourceNotFound
 from org.permissions import require_lab_leader, require_lab_member
+from org.selectors import list_my_labs
+from reservation.models import Reservation
+from reservation.selectors import rebookable_equipment
 
-from .models import LeaveRequest
+from .models import LeaveRequest, LeaveReservationCancellation
 
 
 def _query_interval(
@@ -143,7 +146,7 @@ def history_detail(*, user_id, leave_id, lab_id=None):
     rows = LeaveRequest.objects.filter(membership__user_id=user_id)
     if lab_id is not None:
         rows = rows.filter(membership__lab_id=lab_id)
-    return _detail(rows, leave_id)
+    return _detail(rows, leave_id, "membership_id", "membership__lab_id", "cancelled_reservation_count")
 
 
 def _current(user_id, lab_id, review):
@@ -176,4 +179,41 @@ def list_current_leaves(*, user_id, lab_id, review=False, now):
 def current_detail(*, user_id, lab_id, leave_id, review=False):
     rows = _current(user_id, lab_id, review)
     return _detail(rows, leave_id, "approval_method", "created_at",
-                   "membership__user_id", "membership__user__username")
+                   "membership__user_id", "membership__user__username", "membership_id",
+                   "membership__lab_id", "cancelled_reservation_count")
+
+
+def approval_impact(row, *, user_id, review=False):
+    """Present a previously authorized leave detail. History only exposes the owner's snapshots."""
+    count = row["cancelled_reservation_count"]
+    if count is None:
+        was_approved = row["status"] in ("APPROVED", "COMPLETED") or (
+            row["reviewed_at"] is not None and row["status"] in ("CANCELLED", "TERMINATED")
+        )
+        return {"unknown": True} if was_approved else None
+    impact = {"count": count}
+    if review or not count:
+        return impact
+
+    membership_id = row["membership_id"]
+    lab_id = row["membership__lab_id"]
+    records = Reservation.objects.filter(
+        leavereservationcancellation__leave_id=row["id"], membership_id=membership_id,
+        membership__user_id=user_id, status="CANCELLED", cancel_reason="LEAVE_APPROVED",
+    )
+    open_devices = rebookable_equipment(user_id=user_id, lab_id=lab_id, membership_id=membership_id)
+    affected = list(records.order_by("start_at", "pk").values(
+        "equipment_name_snapshot", "start_at", "end_at",
+        rebook_equipment_id=Subquery(open_devices.filter(pk=OuterRef("equipment_id")).order_by().values("pk")[:1]),
+    ))
+    if len(affected) != count:
+        return {"unknown": True}
+    return {**impact, "reservations": affected}
+
+
+def cancelling_leave_id(*, reservation_id, membership_id, user_id, lab_id):
+    """For a reservation already bound to the viewer's current local membership."""
+    return LeaveReservationCancellation.objects.filter(
+        reservation_id=reservation_id, reservation__membership_id=membership_id,
+        leave__membership__in=list_my_labs(user_id=user_id).filter(pk=membership_id, lab_id=lab_id).values("pk"),
+    ).values_list("leave_id", flat=True).first()

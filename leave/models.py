@@ -38,6 +38,8 @@ class LeaveRequest(models.Model):
     terminated_at = models.DateTimeField(null=True, blank=True)
     termination_reason = models.CharField(max_length=64, blank=True, default="")
     lab_name_snapshot = models.CharField(max_length=100)
+    # NULL distinguishes older approvals without verified impact from a real zero.
+    cancelled_reservation_count = models.PositiveIntegerField(null=True, editable=False)
 
     class Meta:
         indexes = [
@@ -63,3 +65,8 @@ class LeaveRequest(models.Model):
                 name="leave_open_interval_nonempty",
             ),
         ]
+
+
+class LeaveReservationCancellation(models.Model):
+    leave = models.ForeignKey(LeaveRequest, on_delete=models.PROTECT, related_name="reservation_cancellations")
+    reservation = models.OneToOneField("reservation.Reservation", on_delete=models.PROTECT, primary_key=True)

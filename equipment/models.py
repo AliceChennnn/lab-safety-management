@@ -121,6 +121,7 @@ class EquipmentPolicyRequest(models.Model):
     expected_target_category_version = models.PositiveBigIntegerField(null=True, blank=True)
     expected_training_version = models.PositiveBigIntegerField(null=True, blank=True)
     proposed_changes = models.JSONField()
+    comparison_snapshot = models.JSONField(null=True, blank=True)
     reason = models.TextField(max_length=500, validators=[MaxLengthValidator(500)])
     status = models.CharField(max_length=16, choices=Status, default=Status.PENDING, db_collation=_EXACT_COLLATION)
     created_at = models.DateTimeField(default=timezone.now)

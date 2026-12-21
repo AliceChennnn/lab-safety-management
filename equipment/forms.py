@@ -1,5 +1,7 @@
 from django import forms
 
+from .policy_fields import APPROVAL_CHOICES, FIELD_LABELS, QUALIFICATION_CHOICES
+
 
 class StrictForm(forms.Form):
     def clean(self):
@@ -72,3 +74,24 @@ class PolicyChangeForm(StrictForm):
 
 class ArchiveEquipmentForm(StrictForm):
     confirm = forms.BooleanField(label="确认永久归档该设备", required=True)
+
+
+class ScopedPolicyForm(StrictForm):
+    reason = RequiredText(label="变更理由", max_length=500, widget=forms.Textarea)
+
+    def __init__(self, *args, field, categories=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        choose = [("", "请选择")]
+        if field == "approval_mode":
+            value = forms.ChoiceField(choices=choose + list(APPROVAL_CHOICES))
+        elif field == "requires_qualification":
+            value = forms.TypedChoiceField(choices=choose + list(QUALIFICATION_CHOICES), coerce=lambda raw: raw == "true")
+        elif field == "category_id":
+            value = forms.TypedChoiceField(choices=choose + [(c["id"], c["name"]) for c in categories], coerce=int)
+        elif field == "training_requirement":
+            value = RequiredText(max_length=2000, widget=forms.Textarea)
+        else:
+            value = forms.CharField(max_length=100, required=False, help_text="留空可清除型号。")
+        value.label = "新的" + FIELD_LABELS[field]
+        self.fields["value"] = value
+        self.order_fields(("value", "reason"))

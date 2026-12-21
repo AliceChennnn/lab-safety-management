@@ -9,8 +9,9 @@
         {% else %}<span class="status status--info">未读</span>{% endif %}
     </p>
     <p>{{ item.content|linebreaksbr }}</p>
+    {% include "notice/device_summary.html" with target=target only %}
     <div class="form-actions">
-        {% if target_url %}<a class="button button--secondary" href="{{ target_url }}">查看关联记录</a>{% endif %}
+        {% if target_url %}<a class="button button--secondary" href="{{ target_url }}">{{ target.label }}</a>{% endif %}
         {% if not item.read_at %}
         <form method="post" action="{% url 'notice:mark_read' item.id %}">
             {% csrf_token %}
