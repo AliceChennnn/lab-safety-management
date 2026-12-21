@@ -117,6 +117,34 @@ class LabDescriptionMySQLTests(BusinessMySQLTestCase):
             self.lab.refresh_from_db()
             self.assertEqual(self.lab.description, value)
 
+    def test_idempotent_save_updates_only_actual_changes(self):
+        client = self.login(self.leader)
+        updates = []
+
+        def observe(execute, sql, params, many, context):
+            if sql.lstrip().upper().startswith("UPDATE") and f"`{Lab._meta.db_table}`" in sql:
+                updates.append(sql)
+            return execute(sql, params, many, context)
+
+        for value, count in (("Original", 0), ("Updated", 1), ("Updated", 1),
+                             ("Updated", 1), ("Original", 2)):
+            with self.subTest(value=value, count=count), connection.execute_wrapper(observe):
+                self.assertRedirects(self.post(client, value), self.home, fetch_redirect_response=False)
+                self.lab.refresh_from_db()
+                self.assertEqual(self.lab.description, value)
+                self.assertEqual(len(updates), count)
+                self.assertEqual(self.events.filter(result=Result.SUCCESS).count(), count)
+        self.assertEqual(list(self.events.values_list("after_data", flat=True)),
+                         [{"changed_fields": ["description"]}] * 2)
+
+    def test_whitespace_changes_are_exact(self):
+        client = self.login(self.leader)
+        for count, value in enumerate(("Original ", "Original \n", "Original\n"), start=1):
+            self.assertRedirects(self.post(client, value), self.home, fetch_redirect_response=False)
+            self.lab.refresh_from_db()
+            self.assertEqual(self.lab.description, value)
+            self.assertEqual(self.events.filter(result=Result.SUCCESS).count(), count)
+
     def test_unauthenticated_and_csrf(self):
         client = self.login(self.leader)
         token = client.cookies[settings.CSRF_COOKIE_NAME].value
@@ -134,6 +162,7 @@ class LabDescriptionMySQLTests(BusinessMySQLTestCase):
                 client = self.login(user)
                 self.assertEqual(client.get(self.url).status_code, status)
                 self.assertEqual(self.post(client).status_code, status)
+                self.assertEqual(self.post(client, "Original").status_code, status)
                 self.assert_original()
 
     def test_archive_after_get(self):
@@ -149,6 +178,7 @@ class LabDescriptionMySQLTests(BusinessMySQLTestCase):
         self.assertEqual(client.get(self.url).status_code, 200)
         LabMembership.objects.filter(pk=self.membership.pk).update(role="MEMBER")
         self.assertEqual(self.post(client).status_code, 403)
+        self.assertEqual(self.post(client, "Original").status_code, 403)
         self.assert_original()
 
     def test_ended_membership_after_get(self):
@@ -181,7 +211,7 @@ class LabDescriptionMySQLTests(BusinessMySQLTestCase):
         def submit():
             try:
                 with connection.execute_wrapper(observe):
-                    edit_lab_description(request_ctx=ctx, lab_id=self.lab.pk, description="New")
+                    edit_lab_description(request_ctx=ctx, lab_id=self.lab.pk, description="Original")
             finally:
                 connection.close()
 

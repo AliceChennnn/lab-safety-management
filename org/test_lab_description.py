@@ -53,6 +53,7 @@ class LabDescriptionTests(SimpleTestCase):
             {"target_id": 4}, {"target_type": "USER"},
             {"before_data": {"description": "old"}},
             {"after_data": {"description": "new"}},
+            {"after_data": {"changed_fields": []}},
             {"after_data": {"changed_fields": ["name"]}},
             {"after_data": {"changed_fields": ["description", "description"]}},
         ):

@@ -60,8 +60,9 @@ def edit_lab_description(*, ctx: OperationContext, description: str) -> Lab:
         description = _validated_text(Lab, "description", description)
         if "\x00" in description:
             raise InvalidInput()
-        lab.description = description
-        lab.save(update_fields=("description",))
+        if lab.description != description:
+            lab.description = description
+            lab.save(update_fields=("description",))
         return lab
 
 

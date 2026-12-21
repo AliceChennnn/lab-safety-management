@@ -203,10 +203,11 @@ def edit_lab_description(*, request_ctx: RequestContext, lab_id: int, descriptio
             with business_savepoint():
                 refresh_locked_session(request_ctx, now=now)
                 updated = org.edit_lab_description(ctx=ctx, description=description)
-                changed = ["description"] if lab.description != updated.description else []
+                if lab.description == updated.description:
+                    return updated
                 log = audit.record_event(
                     ctx=ctx, action=action, target_type="LAB", target_id=lab_id, result=Result.SUCCESS,
-                    after_data={"changed_fields": changed},
+                    after_data={"changed_fields": ["description"]},
                 )
                 if log is None:
                     raise ServiceUnavailable()

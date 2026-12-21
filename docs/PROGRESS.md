@@ -1,5 +1,11 @@
 # 项目进度与任务跟踪
 
+## 2026-12-21 M4.A-3.5 PR #83 B 侧评审整改（TESTED，待复审）
+
+- 在原 `feature/m4-a-lab-description@33d3b5f` 上调整简介编辑幂等语义。原事务锁序、身份与 Session 重验、负责人和实验室状态校验、输入校验及 Session 续期机制继续适用。验证通过后精确比较简介字符串，相同内容正常返回且不执行简介 UPDATE、不新增 `LAB_DESCRIPTION_EDITED` 成功审计；实际修改与成功审计原子提交。成功快照严格为 `{"changed_fields":["description"]}`，拒绝空数组；设备编辑审计口径保持原样。
+- 新增 2 项 MySQL 专项测试，核对直接保存原值、变更后重复保存及恢复原值的实际 UPDATE 和成功审计次数，验证空格及换行均计为变更。补充普通成员、跨实验室账号、管理员及免职后相同简介提交拒绝，双连接锁等待后免职的测试使用相同原值；离线契约覆盖空 `changed_fields` 拒绝，保留实际修改时成功审计失败回滚测试。
+- 使用下方 12 月 20 日记录中的两组定向回归命令复跑整改版。Windows Python 3.13.1 / Django 5.2.20 离线 **210/210 通过（2.733 秒）**；独立 MySQL 8.0.46/InnoDB **125/125 通过（146.718 秒）**，均 0 失败、0 错误、0 跳过。Django `check`、实库 `makemigrations --check --dry-run`（No changes detected）和 `git diff --check` 通过。临时测试实例及测试库已清理。12 月 20 日人工网页验收与本地 123 项复验仍对应原版本，本次整改待 B 复审。
+
 ## 2026-12-20 M4.A-3.5 实验室简介维护（TESTED，A 人工验收通过）
 
 - A 在 `feature/m4-a-lab-description` 基于 `origin/main@f221ffd`（#80 合并提交）实施，#79 已合并。#81 周视图、#82 部署准备均开放，交叉文件为 PLAN、PROGRESS（#81 另含 interfaces）；本项使用原公共 CSS 和导航。新增审计契约见 [interfaces §4](interfaces.md#m4a-35-实验室简介维护待人工评审)，待 B 核对。

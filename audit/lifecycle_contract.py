@@ -62,7 +62,7 @@ def validate_payload(ctx, action, before, after):
         _, role, old, new = _ORG[action]
         if action == "LAB_DESCRIPTION_EDITED":
             if (ctx.actor_role is not role or before is not None
-                    or after not in ({"changed_fields": []}, {"changed_fields": ["description"]})):
+                    or after != {"changed_fields": ["description"]}):
                 raise ValueError("Only the description field name is allowed.")
             return
         if ctx.actor_role is not role or before != old or after != new:
