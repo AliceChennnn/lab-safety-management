@@ -75,7 +75,7 @@ def workspace_navigation(context):
              "equipment:category_create", "equipment:category_edit"),
             ("qualification:mine", "我的资格", "qualification:my_detail", "qualification:request_create"),
             ("reservation:mine", "我的预约", "reservation:my_detail", "reservation:availability",
-             "reservation:create", "usage:start"),
+             "reservation:week", "reservation:create", "usage:start"),
             ("usage:mine", "本实验室使用记录", "usage:my_detail", "usage:finish"),
         ], local=True, global_entries=[("usage:current", "我的当前使用")])
         if current:

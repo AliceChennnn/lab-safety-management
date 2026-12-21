@@ -1,0 +1,7 @@
+# 复制到 /etc/lab-safety/backup-my.cnf，权限 0640 root:lab-safety。
+# 备份服务以非 root 的 lab-safety 运行，仅需读取本文件；不要放 Web 服务账号或迁移账号。
+[client]
+user=lab_safety_backup
+password=CHANGE_ME_BACKUP_PASSWORD
+host=127.0.0.1
+port=3306

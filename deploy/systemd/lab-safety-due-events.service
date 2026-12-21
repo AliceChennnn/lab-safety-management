@@ -1,0 +1,32 @@
+[Unit]
+Description=Lab Safety Management due events processor
+Documentation=https://github.com/AliceChennnn/lab-safety-management
+After=network.target mysql.service
+Wants=network.target
+
+[Service]
+Type=oneshot
+User=lab-safety
+Group=lab-safety
+WorkingDirectory=/opt/lab-safety/current/app
+EnvironmentFile=/etc/lab-safety/lab-safety.env
+Environment=DJANGO_SETTINGS_MODULE=config.production_settings
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0027
+ExecStart=/opt/lab-safety/current/venv/bin/python /opt/lab-safety/current/app/manage.py process_due_events --batch-size 25 --max-batches 10 --settings=config.production_settings
+TimeoutStartSec=50
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=256M
+TasksMax=32
+LimitNOFILE=2048

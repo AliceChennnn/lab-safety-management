@@ -1,0 +1,7 @@
+# 仅在隔离恢复演练时由维护人员创建并保管，权限 0600 root:root。
+# 使用“隔离恢复演练账号”，只允许操作 lab_safety_restore_* 临时库；不要使用 root 或本地 DBA 账号。
+[client]
+user=lab_safety_restore
+password=CHANGE_ME_RESTORE_PASSWORD
+host=127.0.0.1
+port=3306

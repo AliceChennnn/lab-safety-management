@@ -11,6 +11,12 @@
 *.yml   text eol=lf
 *.yaml  text eol=lf
 *.sh    text eol=lf
+deploy/** text eol=lf
+deploy/*.conf text eol=lf
+deploy/*.service text eol=lf
+deploy/*.timer text eol=lf
+deploy/*.txt text eol=lf
+deploy/*.example text eol=lf
 
 *.png   binary
 *.jpg   binary
