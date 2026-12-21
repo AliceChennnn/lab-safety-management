@@ -11,7 +11,8 @@
 - 原始集成日志：[`mysql-discovery22-booking5-20261221.txt`](./mysql-discovery22-booking5-20261221.txt)
 - PR #88 增量日志：[`mysql-sqli03-sqli04-incremental-20261221.txt`](./mysql-sqli03-sqli04-incremental-20261221.txt)
 - 三份主证据 SHA256 清单：[`SHA256SUMS.txt`](./SHA256SUMS.txt)
-- 新增增量日志 SHA256 清单：[`SHA256SUMS-incremental.txt`](./SHA256SUMS-incremental.txt)
+- 新增增量日志与干净副本校验记录清单：[`SHA256SUMS-incremental.txt`](./SHA256SUMS-incremental.txt)
+- 干净 worktree 校验原始记录：[`clean-worktree-sha256-60fbf9a.txt`](./clean-worktree-sha256-60fbf9a.txt)
 
 ## 1. B.4 专项测试表
 
@@ -60,7 +61,7 @@
 - 本目录新增局部 `.gitattributes`，仅对 `docs/verification/m4-b/sql-injection-regression/` 下的 `*.md`、`*.txt` 设置 `text eol=lf`，不改变其他历史证据目录。
 - 证据文本已统一为 LF；`SHA256SUMS.txt` 的三份主证据摘要按 **Git 索引/提交 blob 的实际字节**重新生成，而不是按 Windows 工作区可能被转换的 CRLF 字节生成。
 - 主清单覆盖：`README.md`、`mysql-discovery22-booking5-20261221.txt`、`git-diff-check.txt`；新增增量日志单独列入 `SHA256SUMS-incremental.txt`。
-- 最终提交后使用临时 Git worktree 创建干净副本，并以 Git for Windows 自带 `sha256sum -c` 执行等价于 `shasum -a 256 -c SHA256SUMS.txt` 的校验；实际输出和最终 HEAD 记录在 PR #88 整改评论中。
+- 整改提交 `60fbf9a18ede92d7da50d874beba0e5c973d2a8b` 后，已使用临时 Git worktree 创建 detached 干净副本，并以 Git for Windows 自带 `sha256sum -c` 执行等价于 `shasum -a 256 -c SHA256SUMS.txt` 的校验；三份主证据均为 OK，原始输出归档为 `clean-worktree-sha256-60fbf9a.txt`，归档提交后的最终 HEAD 复验结果同步记录在 PR #88 整改评论中。
 
 ### P2-2：SQLI-03 健康状态筛选独立验证
 
