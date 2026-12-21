@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 按固定顺序回滚到旧 release：停止 Web/timer，等待 oneshot，保存失败现场，
-# 校验并恢复该 release 绑定的 systemd/Nginx 配置，原子切换 current，
-# daemon-reload，配置检查，启动 Web 并完成 HTTP/HTTPS 冒烟，最后才恢复 timer。
+# 按固定顺序回滚到旧 release：停服静默，校验数据库备份与目标配置快照，
+# 保存故障现场（允许当前配置缺失但不允许写入失败），恢复该 release 绑定的
+# systemd/Nginx 配置，原子切换 current，daemon-reload，配置检查并 reload Nginx，
+# 启动 Web 并完成 HTTP/HTTPS 冒烟，最后才恢复 timer。
 # 任一关键步骤失败时保持服务和后台写入停止并记录失败现场，不自动继续开放服务。
 
 usage() {
@@ -50,6 +51,7 @@ SNAPSHOT_ID="${SNAPSHOT_ID:-$TARGET_SHA}"
 [[ "$SNAPSHOT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "snapshot-id 非法。" >&2; exit 2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/backup-verify.sh"
 RELEASES_ROOT="${LAB_SAFETY_RELEASES_ROOT:-/opt/lab-safety/releases}"
 RELEASES_ROOT="${RELEASES_ROOT%/}"
 CURRENT_LINK="${LAB_SAFETY_CURRENT_LINK:-/opt/lab-safety/current}"
@@ -64,6 +66,8 @@ JOURNALCTL_CMD="${LAB_SAFETY_JOURNALCTL:-journalctl}"
 SS_CMD="${LAB_SAFETY_SS:-ss}"
 PGREP_CMD="${LAB_SAFETY_PGREP:-pgrep}"
 HISTORY_LOG="${LAB_SAFETY_ROLLBACK_HISTORY:-/var/lib/lab-safety/rollback-history.log}"
+INCIDENT_ROOT="${LAB_SAFETY_INCIDENT_ROOT:-$CONFIG_BACKUP_ROOT/incidents}"
+INCIDENT_ROOT="${INCIDENT_ROOT%/}"
 WEB_START_TIMEOUT="${LAB_SAFETY_WEB_START_TIMEOUT:-30}"
 WEB_START_SLEEP="${LAB_SAFETY_WEB_START_SLEEP:-1}"
 BIND_PORT="${LAB_SAFETY_BIND_PORT:-8001}"
@@ -76,6 +80,10 @@ if [[ -z "$ETC_ROOT_PREFIX" && "$(id -u)" -ne 0 ]]; then
 fi
 if [[ -z "$RELEASES_ROOT" || "$RELEASES_ROOT" != /* || -z "$CONFIG_BACKUP_ROOT" || "$CONFIG_BACKUP_ROOT" != /* ]]; then
   die "release 根目录和配置快照目录必须为绝对路径。"
+fi
+SNAPSHOT_DIR="$CONFIG_BACKUP_ROOT/$SNAPSHOT_ID"
+if [[ "$INCIDENT_ROOT" == "$SNAPSHOT_DIR" || "$INCIDENT_ROOT" == "$SNAPSHOT_DIR/"* || "$SNAPSHOT_DIR" == "$INCIDENT_ROOT/"* ]]; then
+  die "故障现场目录不得与目标配置快照目录重叠：$INCIDENT_ROOT / $SNAPSHOT_DIR"
 fi
 
 export LAB_SAFETY_CONFIG_BACKUP_ROOT="$CONFIG_BACKUP_ROOT"
@@ -127,7 +135,7 @@ on_exit() {
 }
 trap on_exit EXIT
 
-echo "1/16 核对当前 release SHA 与目标回滚 SHA"
+echo "1/17 核对当前 release SHA 与目标回滚 SHA"
 [[ -d "$RELEASES_ROOT" ]] || die "release 根目录不存在：$RELEASES_ROOT"
 RELEASES_ROOT_ABS="$(cd "$RELEASES_ROOT" && pwd -P)"
 TARGET_RELEASE="$RELEASES_ROOT_ABS/$TARGET_SHA"
@@ -141,13 +149,13 @@ CURRENT_REAL="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
 echo "current=$CURRENT_REAL target=$TARGET_RELEASE"
 
 STEP="database-compatibility-confirmation"
-echo "2/16 确认数据库迁移兼容性及必要备份"
+echo "2/17 确认数据库迁移兼容性及必要备份（严格校验指定文件绑定、SHA256 与 gzip）"
 [[ "$DB_CONFIRMED" == "yes" ]] || die "必须显式提供 --db-compatible-confirmed，确认旧版本兼容当前数据库迁移。"
-[[ -n "$DB_BACKUP" && -f "$DB_BACKUP" && -s "$DB_BACKUP" ]] || die "缺少有效的数据库备份文件：${DB_BACKUP:-<未提供>}"
-[[ -f "${DB_BACKUP}.sha256" ]] || die "缺少数据库备份校验文件：${DB_BACKUP}.sha256"
-( cd "$(dirname -- "$DB_BACKUP")" && sha256sum -c "$(basename -- "$DB_BACKUP").sha256" >/dev/null ) \
-  || die "数据库备份 SHA256 校验失败。"
-echo "数据库兼容性已人工确认，备份校验通过：$DB_BACKUP"
+[[ -n "$DB_BACKUP" ]] || die "缺少有效的数据库备份文件：<未提供>"
+if ! verify_backup_file_integrity "$DB_BACKUP"; then
+  die "数据库备份校验失败：$DB_BACKUP"
+fi
+echo "数据库兼容性已人工确认，备份绑定/SHA256/gzip 校验通过：$DB_BACKUP"
 
 STEP="preflight-config-snapshot"
 echo "前置检查：目标 release 与配置快照绑定及完整性（此时不修改运行现场）"
@@ -164,22 +172,27 @@ done
 echo "回滚前已启用的 timer：${ENABLED_TIMERS[*]:-无}"
 
 STEP="stop-web-and-timers"
-echo "3/16 停止 Web 服务与 timer，进入维护静默状态"
+echo "3/17 停止 Web 服务与 timer，进入维护静默状态"
 MAINTENANCE=1
 LAB_SAFETY_STOP_TIMEOUT="${LAB_SAFETY_STOP_TIMEOUT:-90}" bash "$SCRIPT_DIR/stop-services-safe.sh"
 STEP="wait-oneshot"
-echo "4/16 已等待已启动 oneshot 自然结束并确认无残留业务进程"
+echo "4/17 已等待已启动 oneshot 自然结束并确认无残留业务进程"
 
 STEP="preserve-incident"
-echo "5/16 保存当前配置与状态，保留失败现场"
+echo "5/17 保存当前配置与状态，保留失败现场（允许当前受管配置缺失）"
 INCIDENT_ID="rollback-$(date +%Y%m%d-%H%M%S)-${CURRENT_SHA}-$$"
-INCIDENT_DIR="$CONFIG_BACKUP_ROOT/incidents/$INCIDENT_ID"
-install -d -m 0700 "$CONFIG_BACKUP_ROOT" "$CONFIG_BACKUP_ROOT/incidents" "$INCIDENT_DIR"
+INCIDENT_DIR="$INCIDENT_ROOT/$INCIDENT_ID"
+install -d -m 0700 "$CONFIG_BACKUP_ROOT" "$INCIDENT_ROOT" "$INCIDENT_DIR"
 if [[ "$(id -u)" -eq 0 ]]; then
-  chown root:root "$CONFIG_BACKUP_ROOT" "$CONFIG_BACKUP_ROOT/incidents" "$INCIDENT_DIR"
+  chown root:root "$CONFIG_BACKUP_ROOT" "$INCIDENT_ROOT" "$INCIDENT_DIR"
 fi
-LAB_SAFETY_CONFIG_BACKUP_ROOT="$INCIDENT_DIR/config-snapshots" \
-  bash "$SCRIPT_DIR/snapshot-deployment-config.sh" "$CURRENT_SHA" "$CURRENT_SHA" >/dev/null
+if ! bash "$SCRIPT_DIR/capture-incident-config.sh" \
+  --output-dir "$INCIDENT_DIR/current-config" \
+  --current-sha "$CURRENT_SHA" \
+  --reference-snapshot-dir "$CONFIG_BACKUP_ROOT/$SNAPSHOT_ID"; then
+  echo "故障现场配置采集失败（磁盘不足、权限异常或写入失败）；停止回滚并保留现有现场。" >&2
+  exit 1
+fi
 {
   printf 'captured_at=%s\n' "$(date -Is)"
   printf 'current_link=%s\n' "$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
@@ -196,30 +209,30 @@ chmod 0600 "$INCIDENT_DIR/state.txt"
 echo "失败现场已保存：$INCIDENT_DIR"
 
 STEP="recheck-config-snapshot"
-echo "6/16 再次校验目标 release 与匹配的配置快照"
+echo "6/17 再次校验目标 release 与匹配的配置快照"
 bash "$SCRIPT_DIR/verify-config-snapshot.sh" "$TARGET_SHA" "$SNAPSHOT_ID"
 
 STEP="restore-systemd-config"
-echo "7/16 恢复目标版本对应的 systemd 配置"
+echo "7/17 恢复目标版本对应的 systemd 配置"
 bash "$SCRIPT_DIR/restore-deployment-config.sh" "$TARGET_SHA" "$SNAPSHOT_ID" --systemd-only
 
 STEP="restore-nginx-config"
-echo "8/16 恢复目标版本对应的 Nginx 站点配置与启用状态"
+echo "8/17 恢复目标版本对应的 Nginx 站点配置与启用状态"
 bash "$SCRIPT_DIR/restore-deployment-config.sh" "$TARGET_SHA" "$SNAPSHOT_ID" --nginx-only
 
 STEP="switch-current"
-echo "9/16 原子切换 current 软链接到目标 release"
+echo "9/17 原子切换 current 软链接到目标 release"
 ln -sfn "$TARGET_RELEASE" "$CURRENT_LINK.new"
 mv -Tf "$CURRENT_LINK.new" "$CURRENT_LINK"
 [[ "$(readlink -f "$CURRENT_LINK")" == "$TARGET_RELEASE" ]] \
   || die "current 切换后未指向目标 release。"
 
 STEP="daemon-reload"
-echo "10/16 执行 systemctl daemon-reload"
+echo "10/17 执行 systemctl daemon-reload"
 "$SYSTEMCTL_CMD" daemon-reload
 
 STEP="config-check"
-echo "11/16 执行 systemd 配置检查与 nginx -t"
+echo "11/17 执行 systemd 配置检查与 nginx -t"
 "$SYSTEMD_ANALYZE_CMD" verify \
   "$(etc_path etc/systemd/system/lab-safety-web.service)" \
   "$(etc_path etc/systemd/system/lab-safety-due-events.service)" \
@@ -227,8 +240,12 @@ echo "11/16 执行 systemd 配置检查与 nginx -t"
   "$(etc_path etc/systemd/system/lab-safety-backup.service)"
 "$NGINX_CMD" -t
 
+STEP="reload-nginx"
+echo "12/17 显式 reload Nginx 使目标版本配置实际生效"
+"$SYSTEMCTL_CMD" reload nginx.service
+
 STEP="start-web"
-echo "12/16 启动目标版本 Web 服务"
+echo "13/17 启动目标版本 Web 服务"
 "$SYSTEMCTL_CMD" start lab-safety-web.service
 elapsed=0
 while :; do
@@ -240,7 +257,7 @@ while :; do
 done
 
 STEP="verify-runtime"
-echo "13/16 检查实际 Gunicorn 版本、进程、监听端口与 journal"
+echo "14/17 检查实际 Gunicorn 版本、进程、监听端口与 journal"
 expected_version="$(sed -n 's/^gunicorn==//p' "$CURRENT_LINK/app/deploy/requirements-production.txt" | tail -n 1)"
 [[ -n "$expected_version" ]] || die "无法从目标 release requirements-production.txt 解析 Gunicorn 版本。"
 actual_version="$("$CURRENT_LINK/venv/bin/gunicorn" --version 2>&1)"
@@ -263,7 +280,7 @@ echo "journal_lines=$(wc -l < "$journal_tmp")"
 rm -f -- "$journal_tmp"
 
 STEP="http-smoke"
-echo "14/16 验证 HTTP/HTTPS、静态资源及应用基础冒烟"
+echo "15/17 验证 HTTP/HTTPS、静态资源及应用基础冒烟"
 smoke_tmp="$(mktemp -d)"
 curl_args=(-sS --max-time 15)
 if [[ "$CURL_INSECURE" == "1" ]]; then
@@ -303,7 +320,7 @@ rm -rf -- "$smoke_tmp"
 echo "HTTPS /login/=200 static=200 HTTP=301 app_form=ok"
 
 STEP="resume-timers"
-echo "15/16 验证通过后恢复回滚前已启用的 timer"
+echo "16/17 验证通过后恢复回滚前已启用的 timer"
 if [[ ${#ENABLED_TIMERS[@]} -gt 0 ]]; then
   "$SYSTEMCTL_CMD" enable --now "${ENABLED_TIMERS[@]}"
   for timer in "${ENABLED_TIMERS[@]}"; do
@@ -316,9 +333,9 @@ else
 fi
 
 STEP="record-result"
-echo "16/16 记录回滚结果"
+echo "17/17 记录回滚结果"
 TARGET_SNAPSHOT_CHECKSUM="$(sha256sum "$CONFIG_BACKUP_ROOT/$SNAPSHOT_ID/SHA256SUMS" | awk '{print $1}')"
-append_history "result=success current_sha=${CURRENT_SHA} target_sha=${TARGET_SHA} snapshot_id=${SNAPSHOT_ID} snapshot_checksum_sha256=${TARGET_SNAPSHOT_CHECKSUM} incident_dir=${INCIDENT_DIR} gunicorn=${expected_version} timers_resumed=${ENABLED_TIMERS[*]:-none}"
+append_history "result=success current_sha=${CURRENT_SHA} target_sha=${TARGET_SHA} snapshot_id=${SNAPSHOT_ID} snapshot_checksum_sha256=${TARGET_SNAPSHOT_CHECKSUM} incident_dir=${INCIDENT_DIR} gunicorn=${expected_version} timers_resumed=${ENABLED_TIMERS[*]:-none} nginx_reloaded=yes"
 FINISHED=1
 MAINTENANCE=0
 echo "回滚完成：current -> $TARGET_RELEASE；结果已记录到 $HISTORY_LOG"

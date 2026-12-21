@@ -359,6 +359,25 @@ if [[ "$action" == "is-active" ]]; then
   echo inactive
   exit 3
 fi
+if [[ "$action" == "show" ]]; then
+  unit="${!#}"
+  if [[ "${FAKE_MISSING_UNIT:-}" == "$unit" ]]; then
+    echo not-found
+  else
+    echo loaded
+  fi
+  exit 0
+fi
+if [[ "$action" == "stop" ]]; then
+  unit="${1:-}"
+  if [[ "${FAKE_STOP_FAIL_UNIT:-}" == "$unit" || "${FAKE_STOP_FAIL_UNIT:-}" == "all" ]]; then
+    exit 5
+  fi
+  if [[ "${FAKE_MISSING_UNIT:-}" == "$unit" ]]; then
+    exit 5
+  fi
+  exit 0
+fi
 exit 0
 EOF
 cat > "$BIN/pgrep" <<'EOF'
@@ -382,16 +401,32 @@ run_stop() {
       FAKE_ALWAYS_ACTIVE="${FAKE_ALWAYS_ACTIVE:-0}" \
       FAKE_LINGERING_PROC="${FAKE_LINGERING_PROC:-0}" \
       FAKE_LINGERING_GUNICORN="${FAKE_LINGERING_GUNICORN:-0}" \
+      FAKE_MISSING_UNIT="${FAKE_MISSING_UNIT:-}" \
+      FAKE_STOP_FAIL_UNIT="${FAKE_STOP_FAIL_UNIT:-}" \
       LAB_SAFETY_STOP_TIMEOUT="${LAB_SAFETY_STOP_TIMEOUT:-5}" \
       LAB_SAFETY_STOP_SLEEP=0 \
       bash "$STOP_SCRIPT"
 }
 : > "$TMP/fake-systemctl.log"; rm -f "$TMP/fake-active-count"
 expect_ok run_stop
-[[ "$(head -n 1 "$TMP/fake-systemctl.log")" == "systemctl stop lab-safety-web.service" ]] || fail "未先停止 Web 服务"
-grep -q 'systemctl stop lab-safety-due-events.timer lab-safety-reminders.timer lab-safety-backup.timer' "$TMP/fake-systemctl.log" || fail "未先停止相关 timer"
+grep -q '^systemctl stop lab-safety-web.service$' "$TMP/fake-systemctl.log" || fail "未先停止 Web 服务"
+for timer in lab-safety-due-events.timer lab-safety-reminders.timer lab-safety-backup.timer; do
+  grep -q "^systemctl stop ${timer}$" "$TMP/fake-systemctl.log" || fail "未停止相关 timer：$timer"
+done
+web_stop_line="$(grep -n '^systemctl stop lab-safety-web.service$' "$TMP/fake-systemctl.log" | cut -d: -f1)"
+first_timer_stop_line="$(grep -n '^systemctl stop .*\.timer$' "$TMP/fake-systemctl.log" | head -1 | cut -d: -f1)"
+(( web_stop_line < first_timer_stop_line )) || fail "未先停止 Web 再停止 timer"
 grep -q 'systemctl is-active lab-safety-due-events.service' "$TMP/fake-systemctl.log" || fail "未检查 oneshot 服务状态"
 [[ "$(cat "$TMP/fake-active-count")" == "2" ]] || fail "未等待 oneshot 由 activating 转为 inactive"
+
+# 当前受管 Web 单元缺失时应跳过停止并继续 oneshot/残留检查；真实 stop 失败仍需中止。
+: > "$TMP/fake-systemctl.log"; rm -f "$TMP/fake-active-count"
+FAKE_MISSING_UNIT=lab-safety-web.service expect_ok run_stop
+grep -q '未加载' "$TMP/last.err" || fail "受管单元缺失时未记录跳过停止"
+grep -q 'systemctl is-active lab-safety-due-events.service' "$TMP/fake-systemctl.log" || fail "跳过缺失单元后仍应执行 oneshot 等待检查"
+: > "$TMP/fake-systemctl.log"; rm -f "$TMP/fake-active-count"
+FAKE_STOP_FAIL_UNIT=lab-safety-due-events.timer expect_fail run_stop
+grep -q '停止单元失败' "$TMP/last.err" || fail "真实停止单元失败未中止发布流程"
 
 : > "$TMP/fake-systemctl.log"; rm -f "$TMP/fake-active-count"
 FAKE_ALWAYS_ACTIVE=1 LAB_SAFETY_STOP_TIMEOUT=1 expect_fail run_stop
@@ -445,6 +480,7 @@ VERIFY_SNAPSHOT_SCRIPT="$REPO_ROOT/deploy/scripts/verify-config-snapshot.sh"
 RESTORE_CONFIG_SCRIPT="$REPO_ROOT/deploy/scripts/restore-deployment-config.sh"
 ROLLBACK_SCRIPT="$REPO_ROOT/deploy/scripts/rollback-release.sh"
 WITHDRAW_SCRIPT="$REPO_ROOT/deploy/scripts/withdraw-first-deployment.sh"
+CAPTURE_INCIDENT_SCRIPT="$REPO_ROOT/deploy/scripts/capture-incident-config.sh"
 RB="$TMP/rollback-env"
 RB_BIN="$TMP/bin-rollback"
 RB_STATE="$TMP/rb-state"
@@ -463,8 +499,12 @@ FAIL_SHA="5555555555555555555555555555555555555555"
 cat > "$RB_BIN/systemctl" <<'EOF'
 #!/usr/bin/env bash
 printf 'systemctl %s\n' "$*" >> "$RB_SYSTEMCTL_LOG"
+[[ -n "${RB_EVENT_LOG:-}" ]] && printf 'systemctl %s\n' "$*" >> "$RB_EVENT_LOG" || true
 action="${1:-}"; shift || true
 case "$action" in
+  show)
+    echo loaded
+    exit 0 ;;
   is-enabled)
     if [[ "${1:-}" == *.timer ]]; then echo "${RB_TIMER_ENABLED:-enabled}"; else echo enabled; fi
     exit 0 ;;
@@ -481,13 +521,22 @@ case "$action" in
     if [[ "${1:-}" == "lab-safety-web.service" ]]; then : > "$RB_STATE_DIR/web_active"; fi
     exit 0 ;;
   stop)
-    rm -f "$RB_STATE_DIR/web_active" "$RB_STATE_DIR/timers_active"; exit 0 ;;
+    for unit in "$@"; do
+      case "$unit" in
+        lab-safety-web.service) rm -f "$RB_STATE_DIR/web_active" ;;
+        *.timer) rm -f "$RB_STATE_DIR/timers_active" ;;
+      esac
+    done
+    exit 0 ;;
   enable)
     for arg in "$@"; do [[ "$arg" == *.timer ]] && : > "$RB_STATE_DIR/timers_active"; done
     exit 0 ;;
   disable)
     rm -f "$RB_STATE_DIR/web_active" "$RB_STATE_DIR/timers_active"; exit 0 ;;
-  daemon-reload|reload) exit 0 ;;
+  daemon-reload) exit 0 ;;
+  reload)
+    if [[ "${RB_NGINX_RELOAD_FAIL:-0}" == "1" ]]; then exit 1; fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 EOF
@@ -514,11 +563,14 @@ EOF
 cat > "$RB_BIN/systemd-analyze" <<'EOF'
 #!/usr/bin/env bash
 printf 'systemd-analyze %s\n' "$*" >> "$RB_SYSTEMD_ANALYZE_LOG"
+[[ -n "${RB_EVENT_LOG:-}" ]] && printf 'systemd-analyze %s\n' "$*" >> "$RB_EVENT_LOG" || true
 exit 0
 EOF
 cat > "$RB_BIN/nginx" <<'EOF'
 #!/usr/bin/env bash
 printf 'nginx %s\n' "$*" >> "$RB_NGINX_LOG"
+[[ -n "${RB_EVENT_LOG:-}" ]] && printf 'nginx %s\n' "$*" >> "$RB_EVENT_LOG" || true
+if [[ "${RB_NGINX_TEST_FAIL:-0}" == "1" ]]; then exit 1; fi
 exit 0
 EOF
 cat > "$RB_BIN/curl" <<'EOF'
@@ -536,6 +588,7 @@ while [[ $# -gt 0 ]]; do
     *) shift ;;
   esac
 done
+[[ -n "${RB_EVENT_LOG:-}" ]] && printf 'curl %s\n' "$url" >> "$RB_EVENT_LOG" || true
 if [[ "$wfmt" == *"%{http_code} %{redirect_url}"* ]]; then
   printf '301 https://lab-safety.test/\n'
   exit 0
@@ -596,6 +649,7 @@ run_rollback() {
     LAB_SAFETY_RELEASES_ROOT="$RB/opt/lab-safety/releases" \
     LAB_SAFETY_CURRENT_LINK="$RB/opt/lab-safety/current" \
     LAB_SAFETY_CONFIG_BACKUP_ROOT="$RB_CFG_ROOT" \
+    LAB_SAFETY_INCIDENT_ROOT="${RB_INCIDENT_ROOT:-$RB_CFG_ROOT/incidents}" \
     LAB_SAFETY_ETC_ROOT="$RB" \
     LAB_SAFETY_SYSTEMCTL="$RB_BIN/systemctl" \
     LAB_SAFETY_SYSTEMD_ANALYZE="$RB_BIN/systemd-analyze" \
@@ -608,6 +662,9 @@ run_rollback() {
     RB_SYSTEMCTL_LOG="$RB_SYSTEMCTL_LOG" RB_STATE_DIR="$RB_STATE" \
     RB_JOURNAL_LOG="$TMP/rb-journal.log" RB_SYSTEMD_ANALYZE_LOG="$TMP/rb-systemd-analyze.log" \
     RB_NGINX_LOG="$TMP/rb-nginx.log" RB_CURL_LOG="$RB_CURL_LOG" \
+    RB_EVENT_LOG="${RB_EVENT_LOG:-$TMP/rb-events.log}" \
+    RB_NGINX_TEST_FAIL="${RB_NGINX_TEST_FAIL:-0}" \
+    RB_NGINX_RELOAD_FAIL="${RB_NGINX_RELOAD_FAIL:-0}" \
     bash "$ROLLBACK_SCRIPT" "$@"
 }
 run_withdraw() {
@@ -672,51 +729,268 @@ expect_ok run_restore_config "$OLD_SHA" --nginx-only
 echo "ok: 配置恢复清理旧 drop-in 并恢复 Nginx 站点"
 
 # 模拟回滚：当前 NEW 配置与 current，回滚到 OLD（Gunicorn 23 配置）。
-expect_ok run_restore_config "$NEW_SHA"
-ln -sfn "$RB/opt/lab-safety/releases/$NEW_SHA" "$RB/opt/lab-safety/current"
-: > "$RB_STATE/web_active"; : > "$RB_STATE/timers_active"
-echo 'db-backup-content' | gzip -c > "$RB/db-backup.sql.gz"
-( cd "$RB" && sha256sum db-backup.sql.gz > db-backup.sql.gz.sha256 )
-: > "$RB_SYSTEMCTL_LOG"; : > "$RB_CURL_LOG"
+RB_EVENT_LOG="$TMP/rb-events.log"
+make_db_backup() {
+  local path="$1" content="${2:-db-backup-content}"
+  printf '%s' "$content" | gzip -c > "$path"
+  ( cd "$(dirname -- "$path")" && sha256sum "$(basename -- "$path")" > "$(basename -- "$path").sha256" )
+}
+reset_new_active_state() {
+  expect_ok run_restore_config "$NEW_SHA"
+  ln -sfn "$RB/opt/lab-safety/releases/$NEW_SHA" "$RB/opt/lab-safety/current"
+  : > "$RB_STATE/web_active"; : > "$RB_STATE/timers_active"
+  : > "$RB_SYSTEMCTL_LOG"; : > "$RB_CURL_LOG"; : > "$RB_EVENT_LOG"
+  : > "$TMP/rb-nginx.log"; : > "$TMP/rb-systemd-analyze.log"
+}
+snapshot_incident_dirs() {
+  find "$RB_CFG_ROOT/incidents" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort > "$1"
+}
+new_incident_since() {
+  local before_file="$1" dir
+  while IFS= read -r dir; do
+    if ! grep -qxF "$dir" "$before_file"; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done < <(find "$RB_CFG_ROOT/incidents" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort)
+  return 1
+}
+
+make_db_backup "$RB/db-backup.sql.gz" 'db-backup-content'
+reset_new_active_state
 expect_ok run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
   --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
 [[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "回滚未切换 current 到 OLD"
 if grep -q -- '--no-control-socket' "$RB/etc/systemd/system/lab-safety-web.service"; then fail "回滚后 systemd 配置仍为新版"; fi
 [[ -f "$RB_STATE/timers_active" ]] || fail "回滚验证通过后未恢复 timer"
-grep -q 'result=success' "$RB_HISTORY" || fail "回滚历史未记录成功"
+[[ "$(tail -n 1 "$RB_HISTORY")" == *'result=success'* && "$(tail -n 1 "$RB_HISTORY")" == *'nginx_reloaded=yes'* ]] || fail "回滚历史未记录成功及 Nginx reload"
 grep -q 'snapshot_checksum_sha256=' "$RB_HISTORY" || fail "回滚历史缺少配置快照校验值"
-if find "$RB_CFG_ROOT/incidents" -maxdepth 1 -mindepth 1 -type d | grep -q .; then :; else fail "未保存回滚失败现场"; fi
-# systemd 操作顺序：停止 Web -> 停止 timer -> daemon-reload -> 启动 Web -> 恢复 timer。
-stop_web_line="$(grep -n 'systemctl stop lab-safety-web.service' "$RB_SYSTEMCTL_LOG" | head -1 | cut -d: -f1)"
-daemon_line="$(grep -n 'systemctl daemon-reload' "$RB_SYSTEMCTL_LOG" | tail -1 | cut -d: -f1)"
-start_web_line="$(grep -n 'systemctl start lab-safety-web.service' "$RB_SYSTEMCTL_LOG" | tail -1 | cut -d: -f1)"
-enable_timer_line="$(grep -n 'systemctl enable --now .*lab-safety-.*\.timer' "$RB_SYSTEMCTL_LOG" | head -1 | cut -d: -f1)"
-[[ -n "$stop_web_line" && -n "$daemon_line" && -n "$start_web_line" && -n "$enable_timer_line" ]] || fail "回滚 systemctl 日志不完整"
-(( stop_web_line < daemon_line && daemon_line < start_web_line && start_web_line < enable_timer_line )) || fail "回滚服务操作顺序错误"
-if awk -v s="$stop_web_line" -v e="$start_web_line" 'NR>s && NR<e && /systemctl enable --now .*\.timer/' "$RB_SYSTEMCTL_LOG" | grep -q .; then
-  fail "回滚过程中 timer 在 Web 验证前被提前恢复"
+incident_normal="$(find "$RB_CFG_ROOT/incidents" -mindepth 1 -maxdepth 1 -type d | sort | tail -1)"
+[[ -f "$incident_normal/current-config/capture.env" ]] || fail "未保存故障现场配置采集"
+grep -qx 'capture_type=incident' "$incident_normal/current-config/capture.env" || fail "故障现场类型标记错误"
+[[ -f "$incident_normal/current-config/missing.txt" && ! -s "$incident_normal/current-config/missing.txt" ]] || fail "完整现场不应记录缺失项"
+[[ ! -e "$incident_normal/current-config/metadata.env" && ! -e "$incident_normal/current-config/SHA256SUMS" ]] || fail "故障现场不应伪装为正常 release 快照"
+[[ -f "$incident_normal/state.txt" ]] || fail "故障现场缺少状态记录"
+# Nginx -t、reload、Web 启动、HTTPS 冒烟及 timer 恢复顺序：
+# nginx -t -> systemctl reload nginx.service -> start Web -> curl /login/ -> enable --now timer。
+nginx_t_line="$(grep -n '^nginx -t$' "$RB_EVENT_LOG" | tail -1 | cut -d: -f1)"
+reload_line="$(grep -n '^systemctl reload nginx.service$' "$RB_EVENT_LOG" | tail -1 | cut -d: -f1)"
+start_web_line="$(grep -n '^systemctl start lab-safety-web.service$' "$RB_EVENT_LOG" | tail -1 | cut -d: -f1)"
+curl_login_line="$(grep -n '^curl https://lab-safety.test/login/$' "$RB_EVENT_LOG" | head -1 | cut -d: -f1)"
+enable_timer_line="$(grep -n '^systemctl enable --now .*\.timer$' "$RB_EVENT_LOG" | head -1 | cut -d: -f1)"
+stop_web_line="$(grep -n '^systemctl stop lab-safety-web.service$' "$RB_EVENT_LOG" | head -1 | cut -d: -f1)"
+daemon_line="$(grep -n '^systemctl daemon-reload$' "$RB_EVENT_LOG" | tail -1 | cut -d: -f1)"
+[[ -n "$stop_web_line" && -n "$nginx_t_line" && -n "$daemon_line" && -n "$reload_line" && -n "$start_web_line" && -n "$curl_login_line" && -n "$enable_timer_line" ]] \
+  || fail "回滚关键事件日志不完整"
+(( stop_web_line < daemon_line && daemon_line < reload_line && reload_line < start_web_line )) || fail "回滚 daemon-reload/reload/start 顺序错误"
+(( nginx_t_line < reload_line )) || fail "nginx -t 未早于 nginx reload"
+(( start_web_line < curl_login_line && curl_login_line < enable_timer_line )) || fail "HTTPS 冒烟后置恢复 timer 顺序错误"
+if awk -v s="$stop_web_line" -v e="$enable_timer_line" 'NR>s && NR<e && /^systemctl enable --now .*\.timer$/' "$RB_EVENT_LOG" | grep -q .; then
+  fail "回滚过程中 timer 在关键验收前被提前恢复"
 fi
 grep -q 'systemd-analyze verify' "$TMP/rb-systemd-analyze.log" || fail "回滚未执行 systemd 配置检查"
 grep -q 'nginx -t' "$TMP/rb-nginx.log" || fail "回滚未执行 nginx -t"
-echo "ok: 跨版本回滚顺序、配置恢复、daemon-reload/检查及 timer 延后恢复"
+grep -q '^systemctl reload nginx.service$' "$RB_SYSTEMCTL_LOG" || fail "回滚未执行 Nginx reload"
+echo "ok: 跨版本回滚顺序、配置恢复、daemon-reload/nginx -t/reload 及 timer 延后恢复"
+
+# 数据库备份严格校验：必须先于停服；所有失败均不改变运行中的服务、current、配置和 timer。
+expect_backup_preflight_rejected() {
+  local backup_file="$1" expected_msg="$2" before_hash before_log before_inc
+  reset_new_active_state
+  before_hash="$(sha256sum "$RB/etc/systemd/system/lab-safety-web.service" | awk '{print $1}')"
+  before_log="$(wc -l < "$RB_SYSTEMCTL_LOG")"
+  snapshot_incident_dirs "$TMP/inc-before-preflight.txt"
+  expect_fail run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+    --db-compatible-confirmed --db-backup "$backup_file"
+  grep -Eq "$expected_msg" "$TMP/last.err" || fail "备份拒绝原因不符合预期（${expected_msg}）：$(cat "$TMP/last.err")"
+  [[ "$(wc -l < "$RB_SYSTEMCTL_LOG")" == "$before_log" ]] || fail "备份前置校验失败前不应调用 systemctl"
+  [[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$NEW_SHA" ]] || fail "备份校验失败仍切换 current"
+  [[ -f "$RB_STATE/web_active" && -f "$RB_STATE/timers_active" ]] || fail "备份校验失败不应停止 Web 或 timer"
+  [[ "$(sha256sum "$RB/etc/systemd/system/lab-safety-web.service" | awk '{print $1}')" == "$before_hash" ]] || fail "备份校验失败不应修改部署配置"
+  if new_incident_since "$TMP/inc-before-preflight.txt" >/dev/null; then fail "备份校验失败不应创建停服现场"; fi
+}
+
+# 1) 正确备份及正确清单（由正常回滚覆盖），这里补充通过前置校验的情况。
+reset_new_active_state
+cp "$RB/db-backup.sql.gz" "$RB/good.sql.gz"
+make_db_backup "$RB/good.sql.gz" 'good-db-backup'
+( cd "$RB" && sha256sum good.sql.gz > good.sql.gz.sha256 )
+expect_ok run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/good.sql.gz"
+
+# 2) 另一份备份的有效校验清单：目标文件名不匹配，应拒绝。
+make_db_backup "$RB/other-db.sql.gz" 'other-db-backup'
+cp "$RB/other-db.sql.gz" "$RB/candidate-db.sql.gz"
+cp "$RB/other-db.sql.gz.sha256" "$RB/candidate-db.sql.gz.sha256"
+expect_backup_preflight_rejected "$RB/candidate-db.sql.gz" '绑定不匹配|校验失败'
+
+# 3) 校验清单指向其他路径/其他文件：应拒绝。
+cp "$RB/other-db.sql.gz" "$RB/path-db.sql.gz"
+printf '%s  ../other-db.sql.gz\n' "$(sha256sum "$RB/path-db.sql.gz" | awk '{print toupper($1)}')" > "$RB/path-db.sql.gz.sha256"
+expect_backup_preflight_rejected "$RB/path-db.sql.gz" '绑定不匹配|校验失败|格式异常'
+
+# 4) 清单记录的文件名与备份文件不匹配：应拒绝。
+cp "$RB/other-db.sql.gz" "$RB/name-db.sql.gz"
+printf '%s  other-name.sql.gz\n' "$(sha256sum "$RB/name-db.sql.gz" | awk '{print $1}')" > "$RB/name-db.sql.gz.sha256"
+expect_backup_preflight_rejected "$RB/name-db.sql.gz" '绑定不匹配|校验失败'
+
+# 5) 清单格式异常（非 64 位摘要、多行）：应拒绝。
+cp "$RB/other-db.sql.gz" "$RB/malformed-db.sql.gz"
+printf 'not-a-sha256  malformed-db.sql.gz\n' > "$RB/malformed-db.sql.gz.sha256"
+expect_backup_preflight_rejected "$RB/malformed-db.sql.gz" '格式异常'
+cp "$RB/other-db.sql.gz" "$RB/multiline-db.sql.gz"
+printf '%s  multiline-db.sql.gz\n%s  other-db.sql.gz\n' \
+  "$(sha256sum "$RB/multiline-db.sql.gz" | awk '{print $1}')" \
+  "$(sha256sum "$RB/multiline-db.sql.gz" | awk '{print $1}')" > "$RB/multiline-db.sql.gz.sha256"
+expect_backup_preflight_rejected "$RB/multiline-db.sql.gz" '格式异常'
+
+# 6) 备份文件内容被篡改（校验清单为篡改前摘要）：应拒绝。
+make_db_backup "$RB/tampered-db.sql.gz" 'original-content'
+printf 'tampered\n' >> "$RB/tampered-db.sql.gz"
+expect_backup_preflight_rejected "$RB/tampered-db.sql.gz" 'SHA-256 校验失败'
+
+# 7) 校验清单缺失：应拒绝。
+cp "$RB/other-db.sql.gz" "$RB/no-checksum-db.sql.gz"
+expect_backup_preflight_rejected "$RB/no-checksum-db.sql.gz" '缺少或不可读备份校验文件'
+
+# 8) gzip 文件损坏但摘要正确：应拒绝。
+printf 'not a gzip file\n' > "$RB/corrupt-gzip-db.sql.gz"
+printf '%s  corrupt-gzip-db.sql.gz\n' "$(sha256sum "$RB/corrupt-gzip-db.sql.gz" | awk '{print $1}')" > "$RB/corrupt-gzip-db.sql.gz.sha256"
+expect_backup_preflight_rejected "$RB/corrupt-gzip-db.sql.gz" 'gzip 完整性校验失败'
+echo "ok: 数据库备份严格绑定校验及前置拒绝（不停止服务/不切 current/不改配置）"
+
+# Nginx -t 失败：不得 reload、启动 Web 或恢复 timer，保留现场且不记录成功。
+reset_new_active_state
+: > "$RB_HISTORY"
+snapshot_incident_dirs "$TMP/inc-before-nginxtest.txt"
+RB_NGINX_TEST_FAIL=1
+expect_fail run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+RB_NGINX_TEST_FAIL=0
+grep -q 'result=failed step=config-check' "$RB_HISTORY" || fail "nginx -t 失败未记录失败步骤"
+if grep -q 'result=success' "$RB_HISTORY"; then fail "nginx -t 失败不应记录回滚成功"; fi
+if grep -q '^systemctl reload nginx.service$' "$RB_EVENT_LOG"; then fail "nginx -t 失败不应继续 reload Nginx"; fi
+if grep -q '^systemctl start lab-safety-web.service$' "$RB_EVENT_LOG"; then fail "nginx -t 失败不应启动 Web"; fi
+if grep -q '^systemctl enable --now' "$RB_EVENT_LOG"; then fail "nginx -t 失败不应恢复 timer"; fi
+[[ ! -f "$RB_STATE/web_active" && ! -f "$RB_STATE/timers_active" ]] || fail "nginx -t 失败后 Web/timer 应保持停止"
+nginx_t_incident="$(new_incident_since "$TMP/inc-before-nginxtest.txt")" || fail "nginx -t 失败未保留现场"
+[[ -f "$nginx_t_incident/current-config/capture.env" ]] || fail "nginx -t 失败现场配置采集缺失"
+echo "ok: nginx -t 失败时停止回滚，不 reload/启动 Web/恢复 timer 且保留现场"
+
+# Nginx reload 失败：Web 和 timer 保持停止，失败现场保留，不记录成功。
+reset_new_active_state
+: > "$RB_HISTORY"
+RB_NGINX_RELOAD_FAIL=1
+expect_fail run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+RB_NGINX_RELOAD_FAIL=0
+grep -q 'result=failed step=reload-nginx' "$RB_HISTORY" || fail "Nginx reload 失败未记录失败步骤"
+if grep -q 'result=success' "$RB_HISTORY"; then fail "Nginx reload 失败不应记录回滚成功"; fi
+grep -q '^systemctl reload nginx.service$' "$RB_EVENT_LOG" || fail "Nginx reload 未实际尝试执行"
+if grep -q '^systemctl start lab-safety-web.service$' "$RB_EVENT_LOG"; then fail "Nginx reload 失败不应启动 Web"; fi
+if grep -q '^systemctl enable --now' "$RB_EVENT_LOG"; then fail "Nginx reload 失败不应恢复 timer"; fi
+[[ ! -f "$RB_STATE/web_active" && ! -f "$RB_STATE/timers_active" ]] || fail "Nginx reload 失败后 Web/timer 应保持停止"
+reload_incident="$(find "$RB_CFG_ROOT/incidents" -mindepth 1 -maxdepth 1 -type d | sort | tail -1)"
+[[ -f "$reload_incident/current-config/capture.env" && -f "$reload_incident/state.txt" ]] || fail "Nginx reload 失败未保留现场"
+expect_ok run_verify_snapshot "$OLD_SHA"
+echo "ok: Nginx reload 失败时安全停止并保留现场，不记录成功"
 
 # 快照缺失/损坏时安全拒绝，不停止当前服务、不切换 current。
+reset_new_active_state
 cp "$RB_SYSTEMCTL_LOG" "$TMP/rb-before-reject.log"
-ln -sfn "$RB/opt/lab-safety/releases/$OLD_SHA" "$RB/opt/lab-safety/current"
-: > "$RB_STATE/web_active"; : > "$RB_STATE/timers_active"
-expect_fail run_rollback --current-sha "$OLD_SHA" --target-sha "$MISSING_SHA" --site-host lab-safety.test \
+expect_fail run_rollback --current-sha "$NEW_SHA" --target-sha "$MISSING_SHA" --site-host lab-safety.test \
   --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
-[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "快照缺失时仍修改了 current"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$NEW_SHA" ]] || fail "快照缺失时仍修改了 current"
 [[ -f "$RB_STATE/web_active" && -f "$RB_STATE/timers_active" ]] || fail "快照缺失拒绝时不应停止当前服务"
 [[ "$(wc -l < "$RB_SYSTEMCTL_LOG")" == "$(wc -l < "$TMP/rb-before-reject.log")" ]] || fail "快照缺失拒绝发生前已执行 systemctl 操作"
 
 expect_ok run_snapshot "$CORRUPT_SHA"
 printf '# tampered\n' >> "$RB_CFG_ROOT/$CORRUPT_SHA/systemd/lab-safety-web.service"
-expect_fail run_rollback --current-sha "$OLD_SHA" --target-sha "$CORRUPT_SHA" --site-host lab-safety.test \
+expect_fail run_rollback --current-sha "$NEW_SHA" --target-sha "$CORRUPT_SHA" --site-host lab-safety.test \
   --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
-[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "快照损坏时仍修改了 current"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$NEW_SHA" ]] || fail "快照损坏时仍修改了 current"
 [[ -f "$RB_STATE/web_active" && -f "$RB_STATE/timers_active" ]] || fail "快照损坏拒绝时不应停止当前服务"
 echo "ok: 配置快照缺失或损坏时在停止服务前安全拒绝"
+
+# 故障现场允许当前受管配置缺失：缺少 service / timer / Nginx 配置仍可恢复有效目标版本。
+target_snapshot_sum_before="$(sha256sum "$RB_CFG_ROOT/$OLD_SHA/SHA256SUMS" | awk '{print $1}')"
+
+# 缺少受管 service（lab-safety-web.service）。
+reset_new_active_state
+rm -f "$RB/etc/systemd/system/lab-safety-web.service"
+snapshot_incident_dirs "$TMP/inc-before-missing-service.txt"
+expect_ok run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+missing_svc_incident="$(new_incident_since "$TMP/inc-before-missing-service.txt")" || fail "缺少 service 时未生成现场"
+grep -q '^missing_unit systemd/lab-safety-web.service$' "$missing_svc_incident/current-config/missing.txt" || fail "未记录缺失 service"
+[[ -f "$RB/etc/systemd/system/lab-safety-web.service" ]] || fail "缺少 service 时未恢复目标版本 unit"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "缺少 service 时回滚未成功"
+[[ -f "$RB_STATE/timers_active" ]] || fail "缺少 service 时验证通过后未恢复 timer"
+
+# 缺少受管 timer（lab-safety-backup.timer）。
+reset_new_active_state
+rm -f "$RB/etc/systemd/system/lab-safety-backup.timer"
+snapshot_incident_dirs "$TMP/inc-before-missing-timer.txt"
+expect_ok run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+missing_timer_incident="$(new_incident_since "$TMP/inc-before-missing-timer.txt")" || fail "缺少 timer 时未生成现场"
+grep -q '^missing_unit systemd/lab-safety-backup.timer$' "$missing_timer_incident/current-config/missing.txt" || fail "未记录缺失 timer"
+[[ -f "$RB/etc/systemd/system/lab-safety-backup.timer" ]] || fail "缺少 timer 时未恢复目标版本 timer"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "缺少 timer 时回滚未成功"
+
+# 缺少 Nginx 站点配置。
+reset_new_active_state
+rm -f "$RB/etc/nginx/sites-available/lab-safety.conf"
+snapshot_incident_dirs "$TMP/inc-before-missing-nginx.txt"
+expect_ok run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+missing_nginx_incident="$(new_incident_since "$TMP/inc-before-missing-nginx.txt")" || fail "缺少 Nginx 配置时未生成现场"
+grep -q '^missing_nginx nginx/sites-available/lab-safety.conf$' "$missing_nginx_incident/current-config/missing.txt" || fail "未记录缺失 Nginx 配置"
+[[ -f "$RB/etc/nginx/sites-available/lab-safety.conf" ]] || fail "缺少 Nginx 配置时未恢复目标版本配置"
+[[ -L "$RB/etc/nginx/sites-enabled/lab-safety.conf" ]] || fail "缺少 Nginx 配置时未恢复启用链接"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "缺少 Nginx 配置时回滚未成功"
+
+# 故障现场记录缺失 drop-in，且不完整现场不能作为正常 release 快照使用。
+reset_new_active_state
+expect_ok run_restore_config "$OLD_SHA"
+capture_dropin_dir="$TMP/incident-dropin-capture"
+rm -rf "$capture_dropin_dir"
+expect_ok env LAB_SAFETY_ETC_ROOT="$RB" LAB_SAFETY_CONFIG_BACKUP_ROOT="$RB_CFG_ROOT" \
+  bash "$CAPTURE_INCIDENT_SCRIPT" --output-dir "$capture_dropin_dir" --current-sha "$OLD_SHA" \
+  --reference-snapshot-dir "$RB_CFG_ROOT/$NEW_SHA"
+grep -q '^missing_dropin systemd/lab-safety-web.service.d/override.conf$' "$capture_dropin_dir/missing.txt" || fail "未记录缺失 drop-in"
+grep -qx 'capture_type=incident' "$capture_dropin_dir/capture.env" || fail "现场采集类型错误"
+[[ ! -e "$capture_dropin_dir/metadata.env" && ! -e "$capture_dropin_dir/SHA256SUMS" ]] || fail "现场采集生成了正常快照元数据"
+cp -a "$capture_dropin_dir" "$RB_CFG_ROOT/incident-misuse-as-release"
+expect_fail run_verify_snapshot "$OLD_SHA" "incident-misuse-as-release"
+rm -rf "$RB_CFG_ROOT/incident-misuse-as-release" "$capture_dropin_dir"
+echo "ok: 缺失受管 service/timer/Nginx/drop-in 记录完整且不阻止恢复，现场不可冒用为 release 快照"
+
+# 目标快照严格校验未弱化且未被覆盖。
+expect_ok run_verify_snapshot "$OLD_SHA"
+[[ "$(sha256sum "$RB_CFG_ROOT/$OLD_SHA/SHA256SUMS" | awk '{print $1}')" == "$target_snapshot_sum_before" ]] || fail "目标版本正常配置快照被覆盖或修改"
+
+# 故障现场实际写入失败：安全失败、保持停服、不切 current、不记录成功。
+reset_new_active_state
+rm -f "$TMP/incident-root-is-file"; : > "$TMP/incident-root-is-file"
+: > "$RB_HISTORY"
+RB_INCIDENT_ROOT="$TMP/incident-root-is-file"
+expect_fail run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+unset RB_INCIDENT_ROOT
+grep -q 'result=failed step=preserve-incident' "$RB_HISTORY" || fail "现场写入失败未记录失败步骤"
+if grep -q 'result=success' "$RB_HISTORY"; then fail "现场写入失败不应记录成功"; fi
+[[ ! -f "$RB_STATE/web_active" && ! -f "$RB_STATE/timers_active" ]] || fail "现场写入失败后 Web/timer 应保持停止"
+if grep -q '^systemctl start lab-safety-web.service$' "$RB_EVENT_LOG"; then fail "现场写入失败不应启动 Web"; fi
+if grep -q '^systemctl enable --now' "$RB_EVENT_LOG"; then fail "现场写入失败不应恢复 timer"; fi
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$NEW_SHA" ]] || fail "现场写入失败不应切换 current"
+grep -q -- '--no-control-socket' "$RB/etc/systemd/system/lab-safety-web.service" || fail "现场写入失败不应恢复目标配置"
+# 直接验证采集脚本在父路径为普通文件（实际写入失败）时非零退出。
+: > "$TMP/capture-parent-is-file"
+expect_fail env LAB_SAFETY_ETC_ROOT="$RB" bash "$CAPTURE_INCIDENT_SCRIPT" \
+  --output-dir "$TMP/capture-parent-is-file/current-config" --current-sha "$NEW_SHA"
+expect_ok run_verify_snapshot "$OLD_SHA"
+echo "ok: 故障现场写入失败时安全失败并保留停止状态，不提前恢复 timer"
 
 # 首次部署失败撤回：不虚构历史版本，保留 release/数据并只停用本项目访问。
 ln -sfn "$RB/opt/lab-safety/releases/$FAIL_SHA" "$RB/opt/lab-safety/current"

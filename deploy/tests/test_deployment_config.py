@@ -920,8 +920,10 @@ class DeploymentTemplateTests(unittest.TestCase):
             "snapshot-deployment-config.sh",
             "verify-config-snapshot.sh",
             "restore-deployment-config.sh",
+            "capture-incident-config.sh",
             "rollback-release.sh",
             "withdraw-first-deployment.sh",
+            "lib/backup-verify.sh",
         ):
             with self.subTest(script=name):
                 path = scripts / name
@@ -949,22 +951,23 @@ class DeploymentTemplateTests(unittest.TestCase):
 
         rollback = read_text(scripts / "rollback-release.sh")
         ordered_fragments = (
-            "1/16 核对当前 release SHA 与目标回滚 SHA",
-            "2/16 确认数据库迁移兼容性及必要备份",
-            "3/16 停止 Web 服务与 timer",
-            "4/16 已等待已启动 oneshot",
-            "5/16 保存当前配置与状态",
-            "6/16 再次校验目标 release 与匹配的配置快照",
-            "7/16 恢复目标版本对应的 systemd 配置",
-            "8/16 恢复目标版本对应的 Nginx 站点配置",
-            "9/16 原子切换 current 软链接",
-            "10/16 执行 systemctl daemon-reload",
-            "11/16 执行 systemd 配置检查与 nginx -t",
-            "12/16 启动目标版本 Web 服务",
-            "13/16 检查实际 Gunicorn 版本、进程、监听端口与 journal",
-            "14/16 验证 HTTP/HTTPS、静态资源及应用基础冒烟",
-            "15/16 验证通过后恢复回滚前已启用的 timer",
-            "16/16 记录回滚结果",
+            "1/17 核对当前 release SHA 与目标回滚 SHA",
+            "2/17 确认数据库迁移兼容性及必要备份",
+            "3/17 停止 Web 服务与 timer",
+            "4/17 已等待已启动 oneshot",
+            "5/17 保存当前配置与状态",
+            "6/17 再次校验目标 release 与匹配的配置快照",
+            "7/17 恢复目标版本对应的 systemd 配置",
+            "8/17 恢复目标版本对应的 Nginx 站点配置",
+            "9/17 原子切换 current 软链接",
+            "10/17 执行 systemctl daemon-reload",
+            "11/17 执行 systemd 配置检查与 nginx -t",
+            "12/17 显式 reload Nginx 使目标版本配置实际生效",
+            "13/17 启动目标版本 Web 服务",
+            "14/17 检查实际 Gunicorn 版本、进程、监听端口与 journal",
+            "15/17 验证 HTTP/HTTPS、静态资源及应用基础冒烟",
+            "16/17 验证通过后恢复回滚前已启用的 timer",
+            "17/17 记录回滚结果",
         )
         positions = [rollback.index(fragment) for fragment in ordered_fragments]
         self.assertEqual(positions, sorted(positions))
@@ -972,6 +975,29 @@ class DeploymentTemplateTests(unittest.TestCase):
         self.assertIn("restore-deployment-config.sh", rollback)
         self.assertIn("--db-compatible-confirmed", rollback)
         self.assertIn("--no-pager", rollback)
+        self.assertIn("lib/backup-verify.sh", rollback)
+        self.assertIn('verify_backup_file_integrity "$DB_BACKUP"', rollback)
+        self.assertLess(
+            rollback.index('verify_backup_file_integrity "$DB_BACKUP"'),
+            rollback.index('echo "3/17 停止 Web 服务与 timer，进入维护静默状态"'),
+        )
+        self.assertIn('"$SYSTEMCTL_CMD" reload nginx.service', rollback)
+        self.assertLess(
+            rollback.index('"$NGINX_CMD" -t'),
+            rollback.index('"$SYSTEMCTL_CMD" reload nginx.service'),
+        )
+        self.assertLess(
+            rollback.index('"$SYSTEMCTL_CMD" reload nginx.service'),
+            rollback.index('echo "15/17 验证 HTTP/HTTPS'),
+        )
+        self.assertIn("capture-incident-config.sh", rollback)
+        self.assertIn("nginx_reloaded=yes", rollback)
+        self.assertIn("missing.txt", read_text(scripts / "capture-incident-config.sh"))
+        self.assertIn("capture_type=incident", read_text(scripts / "capture-incident-config.sh"))
+        restore_verify = read_text(scripts / "restore-verify.sh")
+        self.assertIn("lib/backup-verify.sh", restore_verify)
+        self.assertIn('verify_backup_checksum_binding "$backup_file"', restore_verify)
+        self.assertNotIn("verify_backup_digest;", restore_verify)
 
         withdraw = read_text(scripts / "withdraw-first-deployment.sh")
         for fragment in (
@@ -991,6 +1017,10 @@ class DeploymentTemplateTests(unittest.TestCase):
             "配置快照缺失/损坏",
             "仅切换 `current`",
             "不得虚构可回滚的历史版本",
+            "capture-incident-config.sh",
+            "systemctl reload nginx.service",
+            "17 步",
+            "unit/timer/drop-in/Nginx",
             "9.4 Gunicorn 27.0.1",
             "pip-audit",
             "CVE-2026-134820",
