@@ -25,6 +25,7 @@ ExecStart=/opt/lab-safety/current/venv/bin/gunicorn config.wsgi:application \
   --max-requests 1000 \
   --max-requests-jitter 100 \
   --forwarded-allow-ips 127.0.0.1 \
+  --no-control-socket \
   --access-logfile - \
   --error-logfile - \
   --log-level info

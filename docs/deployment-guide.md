@@ -152,7 +152,10 @@ id -u lab-safety >/dev/null 2>&1 || useradd --system \
 install -d -o root -g lab-safety -m 0755 /opt/lab-safety /opt/lab-safety/releases
 install -d -o root -g lab-safety -m 0750 /etc/lab-safety
 install -d -o lab-safety -g lab-safety -m 0700 /var/backups/lab-safety
+install -d -o root -g root -m 0700 /var/lib/lab-safety /var/lib/lab-safety/deploy-configs
 ```
+
+`/var/lib/lab-safety/deploy-configs/<完整release SHA>/` 只保存随 release 回滚的部署配置快照（systemd 单元/drop-in、Nginx 站点配置与启用状态、元数据及 SHA256 清单），不保存 `/etc/lab-safety/` 下任何环境文件、数据库凭据或 TLS 私钥；不得把其中内容上传到 GitHub 或公开位置。
 
 ### 4.2 导出固定 SHA 并创建该版本独立虚拟环境
 
@@ -419,12 +422,37 @@ sudo chmod -R g+rX,o-rwx "${release_root}/staticfiles"
 sudo find "${release_root}/staticfiles" -type d -exec chmod 2750 {} +
 sudo find "${release_root}/staticfiles" -type f -exec chmod 0640 {} +
 # 静态资源收集/权限任一步失败：停止发布，不切换 current，保留旧版本继续服务。
+
+# 升级前先确认旧 release 的配置快照仍可校验；若旧快照缺失/损坏，不得继续覆盖配置。
+sudo bash "${release_root}/app/deploy/scripts/verify-config-snapshot.sh" "${previous_release_sha}"
+
+# 使用新 release 的模板更新本项目 systemd 单元、timer 与 Nginx 站点配置（不触碰无关服务）。
+sudo install -o root -g root -m 0644 \
+  "${release_root}"/app/deploy/systemd/lab-safety-*.service \
+  "${release_root}"/app/deploy/systemd/lab-safety-*.timer /etc/systemd/system/
+sudo install -o root -g root -m 0644 \
+  "${release_root}/app/deploy/nginx/lab-safety.conf" \
+  /etc/nginx/sites-available/lab-safety.conf
+sudo systemd-analyze verify \
+  /etc/systemd/system/lab-safety-web.service \
+  /etc/systemd/system/lab-safety-due-events.service \
+  /etc/systemd/system/lab-safety-reminders.service \
+  /etc/systemd/system/lab-safety-backup.service
+sudo nginx -t
+
+# 绑定新 release SHA 的配置快照：必须早于切换 current 和启动新服务，失败则停止发布。
+sudo bash "${release_root}/app/deploy/scripts/snapshot-deployment-config.sh" "${release_sha}"
+sudo bash "${release_root}/app/deploy/scripts/verify-config-snapshot.sh" "${release_sha}"
+
 ln -sfn "${release_root}" /opt/lab-safety/current.new
 mv -Tf /opt/lab-safety/current.new /opt/lab-safety/current
 readlink -f /opt/lab-safety/current
+
+# 使新 release 的 systemd 配置生效；Nginx 配置有变化时按第 7 节验证后 reload。
+sudo systemctl daemon-reload
 ```
 
-7. 按第 6、7、8 节启动新 Web、验证 Nginx/HTTPS（含新版本静态资源）后再启用定时任务。`current` 原子切换同时切换 `app`、`venv` 与 `staticfiles`；需要回滚时按 9.3 将 `current` 原子切回旧 release，旧代码、旧依赖和旧静态资源随旧目录一并恢复，无需重新安装旧版依赖或重新生成静态资源。若旧版本静态资源恢复验证失败，保持 Web 与定时器停止，不得继续强推。
+7. 按第 6、7、8 节启动新 Web（`systemctl start lab-safety-web.service`）、验证 Nginx/HTTPS（含新版本静态资源）后再启用定时任务。`current` 原子切换同时切换 `app`、`venv` 与 `staticfiles`；需要回滚时按 9.3 使用 `rollback-release.sh` 按顺序恢复旧 release 代码、依赖、静态资源及与旧 SHA 绑定的 systemd/Nginx 配置，无需重新安装旧版依赖或重新生成静态资源。若旧版本静态资源或配置快照恢复验证失败，保持 Web 与定时器停止，不得继续强推。
 
 ### 5.5 环境变量加载与 settings 约定
 
@@ -439,7 +467,7 @@ readlink -f /opt/lab-safety/current
 
 从 `deploy/systemd/` 复制以下模板到 `/etc/systemd/system/`，按实际路径/端口核对后再启用：
 
-- `lab-safety-web.service`：以 `lab-safety` 非 root 运行；`WorkingDirectory=/opt/lab-safety/current/app`；Gunicorn 路径 `/opt/lab-safety/current/venv/bin/gunicorn`；2 个 sync worker（若内存紧张可改为 1 个，需经确认并记录）；绑定 `127.0.0.1:8001`；超时 30s；日志写入 journal；`ProtectSystem=strict`、`PrivateTmp`、内存限制 512M。
+- `lab-safety-web.service`：以 `lab-safety` 非 root 运行；`WorkingDirectory=/opt/lab-safety/current/app`；Gunicorn 路径 `/opt/lab-safety/current/venv/bin/gunicorn`；2 个 sync worker（若内存紧张可改为 1 个，需经确认并记录）；绑定 `127.0.0.1:8001`；超时 30s；日志写入 journal；`ProtectSystem=strict`、`PrivateTmp`、内存限制 512M。生产固定 **Gunicorn 27.0.1**（包含 27.0.0 的 HTTP 协议解析/请求边界修复与 27.0.1 的 keep-alive/ASGI 修复；27.0.0 完整修复记录、CVE 与独立兼容性证据见 9.4）。27.x 默认启用本地控制 socket，而服务以只读的 `/opt/lab-safety` 为家目录并启用 `ProtectSystem=strict`，因此显式添加 `--no-control-socket`，避免控制 socket 不可写并减少本地管理面；**该参数在旧版 Gunicorn 23.0.0 中不存在，必须与 systemd 配置快照一起按 release 回滚，不能只切 `current` 软链接**（详见 9.3）。
 - `lab-safety-due-events.service` + `.timer`：每分钟执行 `/opt/lab-safety/current/venv/bin/python /opt/lab-safety/current/app/manage.py process_due_events --batch-size 25 --max-batches 10 --settings=config.production_settings`，负责业务自然到期；单次超时 50s；服务为 oneshot。
 - `lab-safety-reminders.service` + `.timer`：每分钟执行 `/opt/lab-safety/current/venv/bin/python /opt/lab-safety/current/app/manage.py send_business_reminders --batch-size 25 --settings=config.production_settings`，独立于 Web 请求和自然到期任务；单次超时 50s；服务为 oneshot。
 - `lab-safety-backup.service` + `.timer`：以 `lab-safety` 非 root 身份每日 03:30 执行 `/opt/lab-safety/current/app/deploy/scripts/backup-mysql.sh`，写入 `/var/backups/lab-safety`；只读取 `/etc/lab-safety/backup-my.cnf`；不加载 Web 环境变量文件。
@@ -476,6 +504,15 @@ sudo ln -sfn /etc/nginx/sites-available/lab-safety.conf /etc/nginx/sites-enabled
 sudo nginx -t
 sudo systemctl reload nginx
 ```
+
+首次部署在 `/etc/systemd/system/` 与 Nginx 配置均安装且 `nginx -t` 通过后、启用定时任务前，必须保存并校验与固定 release SHA 绑定的配置快照（升级流程见 5.4）：
+
+```bash
+sudo bash /opt/lab-safety/current/app/deploy/scripts/snapshot-deployment-config.sh "${release_sha}"
+sudo bash /opt/lab-safety/current/app/deploy/scripts/verify-config-snapshot.sh "${release_sha}"
+```
+
+快照只包含本项目 systemd service/timer/drop-in、Nginx 站点配置/启用状态和校验清单；不包含 `/etc/lab-safety/` 环境文件、数据库凭据或 TLS 私钥。Nginx 站点继续按“先备份原有配置、只新增独立 `lab-safety.conf`、不覆盖默认站点”的方式管理；停用旧实验项目时也只移除其独立 Nginx 启用链接，不删除原配置、目录或数据库。
 
 Nginx 初步验证（在启用定时任务之前）：
 
@@ -604,10 +641,70 @@ sudo env -i \
 
 ### 9.3 版本回滚与依赖恢复
 
-1. **代码、依赖与静态资源回滚（首选）**：保留每个 release 目录及其独立 `venv`、`staticfiles/`。回滚前使用已有版本的静默脚本停止 Web 与定时器并等待 oneshot 结束（`stop-services-safe.sh`；超时则人工处理、不得继续切换），将 `/opt/lab-safety/current` 原子切回旧 `/opt/lab-safety/releases/<旧SHA>`（不能只替换 app 子目录或继续使用共享静态目录）；旧的 `current/venv` 随旧 release 保持不变，旧 `current/staticfiles/` 随旧 release 一并恢复，无需重新安装依赖或重新生成静态资源。切换顺序：停止 Web → 停止 timer → 等待 oneshot → 备份/数据库兼容性确认（如需要）→ 原子切 `current` → 启动 Web → 验证旧版本静态资源与 Nginx/HTTPS 冒烟 → 按第 8 节重新启用定时任务并复测既有应用（若存在）。验证 `readlink -f /opt/lab-safety/current`、旧版本 `current/app/manage.py` 与 `current/venv/bin/python`、以及 `current/staticfiles/` 均存在且静态资源可读；若任一步失败或静态资源恢复失败，保持 Web 与定时器停止并保留现场，等待负责人确认。记录回滚前后 SHA、静态资源版本和备份路径。
-2. **数据库兼容性**：迁移按向前兼容设计使用；回滚代码前先判断旧版本是否兼容当前表结构。不兼容时不得直接反向执行破坏性 SQL，也不得用新 venv 运行旧代码或反之。
-3. **数据库回滚（需 A/C/负责人确认）**：先停止新应用写入并保留当前库完整备份；把已验证备份恢复到新的隔离库 `lab_safety_restore_*`，核对迁移版本、业务数据和权限，再经明确发布审批切回旧库或按恢复方案重建；不删除/覆盖原生产库，必须先有备份和回滚窗口。整个演练需记录环境、SHA、命令、结果和遗留风险。
-4. **回滚失败停损**：若旧版本与新迁移不兼容、恢复演练未通过或旧服务启动异常，保持 Web/定时器停止，恢复 Nginx 备份配置，保留数据库/备份/日志，不继续强行发布，等待负责人确认。
+`current` 软链接只切换 `app`、`venv` 与 `staticfiles`，**不会**自动恢复 `/etc/systemd/system/` 下的 unit/timer/drop-in 或 `/etc/nginx/sites-available/lab-safety.conf`。例如新版本配置含 Gunicorn 27 的 `--no-control-socket`，而旧 release 使用 Gunicorn 23.0.0，仅切换 `current` 后旧 Gunicorn 会因无法识别该参数启动失败。因此每次部署必须保存与 release SHA 绑定的配置快照，回滚必须按以下顺序恢复配置和代码：
+
+1. **核对当前 release SHA 与目标回滚 SHA**：确认 `/opt/lab-safety/current` 指向当前 SHA、目标 release 目录完整（`app/manage.py`、独立 `venv/bin/python`、`staticfiles/`），并确认目标配置快照位于受限目录 `/var/lib/lab-safety/deploy-configs/<目标完整SHA>/`。若当前实际 SHA、目标 release 或配置快照不匹配，立即停止。
+2. **确认数据库迁移兼容性并严格校验 `--db-backup` 指定备份**：必须由维护负责人显式确认旧版本代码兼容当前数据库迁移；随后复用 `restore-verify.sh` 同源的严格校验逻辑（`deploy/scripts/lib/backup-verify.sh`）校验 `--db-backup` 实际指定的文件：备份及 `${备份}.sha256` 不得是符号链接、不得允许组/其他用户写入；校验文件必须且只能有一条 64 位 SHA-256 记录且记录的文件名严格等于该备份 basename（不允许用另一份备份的校验清单、其他路径/文件名、格式异常清单通过），摘要一致后再执行 `gzip -t` 完整性校验。全部备份校验必须先于停止 Web/timer 和任何部署配置修改完成；不兼容或校验失败时不得仅切换代码/配置后强行启动旧版本，数据库恢复仍须按本节数据库兼容性说明执行。
+3. **停止项目 Web 服务及相关 timer**：执行 `stop-services-safe.sh`，先停 `lab-safety-web.service` 接收新写入，再逐个停三个 `lab-safety-*.timer`。若当前某个受管单元因配置缺失处于 `LoadState=not-found`，记录并跳过停止（避免故障配置缺失阻断回滚）；真实停止失败仍必须中止。原有 oneshot 等待、超时与残留进程检查保持不变。
+4. **等待已经启动的 oneshot 任务退出**：确认 due-events/reminders/backup oneshot 不再处于 active/activating，且无残留本项目业务进程；超时或残留则停止回滚并人工处理。
+5. **保存当前配置及状态，保留失败现场**：将故障现场与目标版本严格快照分离，使用 `capture-incident-config.sh` 将当前实际存在的受管 systemd/Nginx 配置、current 链接、服务状态、监听/进程摘要保存到受限的 `deploy-configs/incidents/rollback-<时间>-<当前SHA>/`；允许当前缺少个别 unit/timer/drop-in/Nginx 配置并在 `current-config/missing.txt` 明确记录，不完整现场使用独立的 `capture.env` 而不生成 `metadata.env`/`SHA256SUMS`，不能被误用为有效 release 快照，也不覆盖目标版本的正常配置快照。若磁盘不足、权限异常或实际写入失败导致现场保存失败，仍必须安全中止并记录原因，不得忽略错误。
+6. **再次校验目标 release 及其匹配的配置备份**：严格校验目标快照 metadata 的 `release_sha` 等于目标 SHA、`SHA256SUMS` 覆盖全部文件且哈希匹配、必需 unit/timer/Nginx 文件齐全、无越界或非受管路径（正常 release 快照完整性要求不变）。缺失、篡改、绑定不匹配或以非受管文件混入时必须安全拒绝，且不修改当前配置。脚本在停止服务前会先做一次只读前置校验，进入恢复前再复核一次。
+7. **恢复目标版本对应的 systemd 配置**：从目标快照恢复 4 个 service、3 个 timer 及本项目受管 drop-in，清理当前不在目标快照中的本项目旧 drop-in；不触碰无关系统服务。
+8. **恢复需要随版本回滚的 Nginx 配置**：恢复 `/etc/nginx/sites-available/lab-safety.conf` 及快照记录的启用状态（只管理 `lab-safety.conf` 启用链接）。
+9. **原子切换 current 软链接**：将 `/opt/lab-safety/current` 原子切回旧 `/opt/lab-safety/releases/<旧SHA>`（不能只替换 app 子目录或继续使用共享静态目录）；旧的 `current/venv` 随旧 release 保持不变，旧 `current/staticfiles/` 随旧 release 一并恢复，无需重新安装依赖或重新生成静态资源。
+10. **执行 `systemctl daemon-reload`**：使恢复后的 unit/timer 配置生效。
+11. **执行必要的 systemd 配置检查及 `nginx -t`**：`systemd-analyze verify` 检查本项目 4 个 service，`nginx -t` 检查 Nginx 配置；任一失败不得 reload、启动 Web 或恢复 timer。
+12. **显式 reload Nginx 使目标版本配置实际生效**：在 `nginx -t` 通过后执行 `systemctl reload nginx.service`（不得用 `systemctl daemon-reload` 代替）；reload 失败时停止回滚流程，保持 Web/timer 停止并保留失败现场，不记录回滚成功。reload 必须在 HTTPS 冒烟及 timer 恢复之前成功完成。
+13. **启动目标版本 Web 服务**：启动并等待 `lab-safety-web.service` 进入 `active`。
+14. **检查实际 Gunicorn 版本、进程、监听端口及 journal**：核对 `current/venv/bin/gunicorn --version` 与目标 release `requirements-production.txt` 一致、存在 `gunicorn config.wsgi:application` 进程、`8001` 仅绑定 `127.0.0.1`、journal 可读取。
+15. **验证 HTTP/HTTPS、静态资源及应用冒烟**：HTTPS `/login/` 返回 200 且带安全响应头与 CSRF 表单，HTTP 返回 301 跳转 HTTPS，`/static/css/base.css` 返回 200 且非空；不通过则停止 Web/保持 timer 停止并保留现场。
+16. **验证通过后恢复应启用的 timer**：只恢复回滚前记录为已启用的 `lab-safety-*.timer`，并确认其进入 active；若回滚前未记录到已启用 timer，则按安全策略不自动启用。
+17. **记录回滚结果**：将时间、当前/目标 SHA、配置快照校验值、失败现场路径、实际 Gunicorn 版本、Nginx reload 结果及恢复的 timer 写入受限的 `/var/lib/lab-safety/rollback-history.log`（不记录凭据）。
+
+标准回滚命令：
+
+```bash
+sudo bash /opt/lab-safety/current/app/deploy/scripts/rollback-release.sh \
+  --current-sha <当前完整SHA> \
+  --target-sha <目标完整SHA> \
+  --site-host <站点域名或受控IP> \
+  --db-compatible-confirmed \
+  --db-backup /var/backups/lab-safety/<已校验备份>.sql.gz
+```
+
+`rollback-release.sh` 严格按上述 17 步执行；任一关键步骤失败时会记录失败步骤、停止 Web 与 timer、保留失败现场且不恢复后台写入，进入人工恢复流程。验证还需核对 `readlink -f /opt/lab-safety/current`、旧版本 `current/app/manage.py` 与 `current/venv/bin/python`、以及 `current/staticfiles/` 均存在且静态资源可读；若任一步失败或静态资源恢复失败，保持 Web 与定时器停止并保留现场，等待负责人确认。记录回滚前后 SHA、静态资源版本和备份路径。
+
+**首次部署失败撤回**：首次部署没有上一版本 release，**不得虚构可回滚的历史版本**，也不得用上述脚本回滚到不存在的目标 SHA。首次部署在固定 SHA 发布、迁移/静态、Web/Nginx/配置快照任一阶段失败且未通过验收时，使用单独流程：
+
+```bash
+sudo bash /opt/lab-safety/current/app/deploy/scripts/withdraw-first-deployment.sh <失败release完整SHA> --confirm
+```
+
+该流程保存失败现场快照与状态，停止并禁用本项目 Web/timer，等待 oneshot 退出，仅在 `current` 确认指向该失败 SHA 时移除 `current` 软链接，停用本项目 Nginx 站点并执行 `nginx -t`/reload；保留 release、venv、staticfiles、环境文件、数据库、备份及旧实验项目数据，不删除数据库或账号，不恢复 timer。若撤回过程中 `current` 目标变化或 Nginx 校验失败则拒绝继续并保留现场。首次部署失败后的数据/数据库处置由维护负责人另行确认，不能把“撤回访问”当作“删除数据”。
+
+**数据库兼容性与数据库回滚**：迁移按向前兼容设计使用；回滚代码前先判断旧版本是否兼容当前表结构。不兼容时不得直接反向执行破坏性 SQL，也不得用新 venv 运行旧代码或反之。数据库回滚需 A/C/负责人确认：先停止新应用写入并保留当前库完整备份；把已验证备份恢复到新的隔离库 `lab_safety_restore_*`，核对迁移版本、业务数据和权限，再经明确发布审批切回旧库或按恢复方案重建；不删除/覆盖原生产库，必须先有备份和回滚窗口。
+
+**回滚失败停损**：若旧版本与新迁移不兼容、恢复演练未通过、配置快照缺失/损坏或旧服务启动异常，保持 Web/定时器停止，保留当前配置、数据库、备份与日志现场，不继续强行发布，等待负责人确认。记录环境、SHA、命令、结果和遗留风险。
+
+### 9.4 Gunicorn 27.0.1 评估与独立 Linux/Python 3.13 验证证据（2026-12-21）
+
+本节是独立测试机 Linux/Python 3.13 环境的兼容性与协议行为验证，**不替代**正式云端验收；测试机无真实 systemd/MySQL 服务，涉及 systemd 启停和数据库事务的隔离测试环境见下方限制说明。
+
+- **版本选择**：生产依赖固定 `gunicorn==27.0.1`（`deploy/requirements-production.txt`），不使用 26.0.0。依据不是维护方 `SECURITY.md` 支持表（27.0.1 的实际 SECURITY.md 仍只列 26.0.0/25.3.0，明显滞后），而是官方发布记录、漏洞记录和实际协议/兼容性验证：
+  - 27.0.0 修复多项 HTTP 协议解析边界：拒绝 `Transfer-Encoding` 不以 `chunked` 结尾（如 `identity`，即使带 Content-Length 也返回 400）、拒绝 header 名与冒号间空白、要求 Content-Length 为纯数字、拒绝 chunk 后缺失/非 CRLF 结束、拒绝请求路径控制字符、超长请求行返回 414，并收紧 ASGI/响应 framing 等；27.0.1 继续修复 keep-alive 连接退出/ASGI 1xx 顺序等。
+  - 公开漏洞记录：CVE-2026-134820（25.2.0 before 27.0.0，ASGI parser 请求走私，CVSS 3.1 4.8 / v4 6.3 Medium）与 CVE-2026-134821（25.2.0 before 27.0.0，ASGI HTTP/1 无界缓冲内存耗尽，CVSS 8.7 High）均标记在 27.0.0 修复。本项目生产 worker 为 sync WSGI，不直接走 ASGI，但 26.0.0 同样缺少上述 WSGI HTTP 解析/边界修复，故选择 27.0.1。
+  - 原始 HTTP 实测：直接连接 Gunicorn 26.0.0 时，`Transfer-Encoding: identity` 与路径控制字符请求会被接受并进入 Django（返回 301 跳转）；27.0.1 在进入应用前分别返回 `400 Bad Request`，超长请求行返回 `414 URI Too Long`，超长请求头返回 `431 Request Header Fields Too Large`。Nginx 反向代理可拦截部分畸形请求，但不能作为坚持旧版本的唯一依据。
+- **pip-audit 实际结果（2026-12-21，pip-audit 2.10.1，Python 3.13.18）**：对完整生产依赖（Django 5.2.20、mysqlclient 2.3.2、Bandit 1.9.4、gunicorn==26.0.0 与 gunicorn==27.0.1）在隔离 venv 中用 `pip-audit -s pypi --strict` 与 `-s osv --strict` 扫描；两者对全部依赖均返回退出 0、`vulns: []`（26.0.0 的 OSV 首次请求超时后重试成功）。**pip-audit 无告警不等于不存在安全问题**：直接向 OSV 查询 gunicorn 26.0.0/27.0.0/27.0.1 均返回 0 条记录，说明公开库尚未收录/关联部分协议修复问题，必须结合官方修复记录判断。
+- **兼容性实测**：隔离 venv 安装 `Django 5.2.20`、`mysqlclient 2.3.2`、`Bandit 1.9.4` 与 `gunicorn 26.0.0`/`27.0.1`/`23.0.0`，`pip check` 全部通过；使用项目真实 Django WSGI 应用（`config.wsgi:application`）和全部生产 CLI 参数（含 `--workers 2 --threads 1 --worker-class sync --timeout 30 --graceful-timeout 30 --keep-alive 5 --max-requests 1000 --max-requests-jitter 100 --forwarded-allow-ips 127.0.0.1 --no-control-socket --access-logfile - --error-logfile - --log-level info`）启动；27.0.1 与 26.0.0 均通过 Nginx 反向代理完成登录页 200/安全头/伪造 `X-Forwarded-Proto` 不生效/错误登录 400（审计来源 IP 保持 `127.0.0.1`，伪造头不改变）/静态资源 200/正确登录 302 与 Secure+HttpOnly+SameSite=Lax Session Cookie/登录后首页 200/退出 302/退出后访问 302/超长 Nginx 请求头 400 后恢复正常 200/SIGTERM 优雅退出且端口关闭；27.0.1 另在只读 HOME（`HOME=/nonexistent`、`XDG_RUNTIME_DIR=/nonexistent`、独立可写 `TMPDIR`、`PYTHONDONTWRITEBYTECODE=1`）下启动、请求和 SIGTERM 退出成功，未产生控制 socket。
+- **跨版本回滚实测（上一轮基线 `19699f9`，2026-12-21，真实 Gunicorn 23.0.0/27.0.1 + 真实 Django WSGI + 真实 Nginx）**：在独立 Linux 测试机构造两个真实 release（旧 release `app/deploy/requirements-production.txt` 为 `gunicorn==23.0.0`，新 release 为 27.0.1，各有独立 venv/staticfiles），并使用测试路径适配的 unit 副本（仅替换 `/opt/lab-safety`、`/etc/lab-safety` 路径和 `User/Group`，其余 `ExecStart` 参数保持仓库模板）。结果：① 新配置（含 `--no-control-socket`）启动 Gunicorn 27.0.1，真实 Nginx HTTPS `/login/` 返回 200，运行目录无 control socket；② 仅把 `current` 切到 23.0.0 但保留新 unit 时，按 unit 的 `ExecStart` 启动真实失败，Gunicorn 输出 `unrecognized arguments: --no-control-socket`（退出码 1），确认跨版本配置不兼容风险；③ 执行 `rollback-release.sh`（NEW→OLD）16 步全部成功（当轮基线口径）：保存现场、恢复旧 systemd 配置并清理旧 drop-in、恢复 Nginx 配置与启用链接、原子切换 current、`daemon-reload`、真实 `systemd-analyze verify` 与真实 `nginx -t` 通过、旧 Gunicorn 23.0.0 实际启动并通过 HTTPS `/login/` 200、静态资源 200、HTTP 301、应用 CSRF 表单检查，timer 仅在 HTTP 冒烟通过后才 `enable --now`，历史记录 `result=success`；④ 恢复新配置并重新切换/启动 27.0.1 后真实请求成功；⑤ 目标快照缺失（退出码 3）或快照文件被篡改（退出码 4）时在停止服务前安全拒绝，运行中的 27.0.1 进程 PID 不变、current 不变且 HTTPS 仍返回 200。本轮第三轮整改后的 17 步复验结果见下一条。
+- **第三轮整改定向验收（2026-12-21，独立 Linux + 真实 Gunicorn 23.0.0/27.0.1 + 真实 Django WSGI + 真实 Nginx；systemd 为 harness 模拟）**：
+  - **P1 Nginx reload 实际生效**：在测试专用 Nginx 配置副本上为新/旧版本分别设置测试响应头 `X-Lab-Safety-Deploy-Test: new-config` / `old-config`（仅存在于测试 harness 临时副本，仓库生产 Nginx 模板已核查不含该响应头）；回滚前真实 HTTPS `/login/` 返回 `new-config`，`rollback-release.sh` 按 17 步执行（真实 `nginx -t` 后执行 `systemctl reload nginx.service`，由 harness 真实触发 `nginx -s reload`）后同一 HTTPS 请求返回 `old-config`，同时 `current` 指向 23.0.0 且真实 Gunicorn 23.0.0 运行；真实日志顺序为 `nginx -t`→reload→`systemctl start lab-safety-web.service`→HTTPS 冒烟→`systemctl enable --now ...timer`，成功记录含 `nginx_reloaded=yes`；重新恢复新配置并真实 reload 后响应头恢复 `new-config`、Gunicorn 27.0.1 请求成功。
+  - **P1 reload 失败停损**：harness 设置 `RB_NGINX_RELOAD_FAIL=1` 模拟 `systemctl reload nginx.service` 失败时，回滚退出码 1；Web 进程已停止且日志无 start/enable timer，timer 状态未恢复；故障现场 `incidents/rollback-.../current-config/capture.env` 与 `state.txt` 保留；历史仅记录 `result=failed step=reload-nginx`，其后再无 `result=success`。
+  - **P2 数据库备份严格绑定**：真实回滚将另一份备份的合法校验清单作为指定备份的 `--db-backup` 对应清单时退出码 1（提示 `绑定不匹配`），运行中 27.0.1 PID、current 及 HTTPS 200（`new-config`）均未改变；shell 模拟测试另覆盖文件名/路径不匹配、格式异常/多行、清单缺失、摘要篡改、gzip 损坏及失败不调用 systemctl/不切 current/不改配置/不改 timer 状态。
+  - **P2 故障现场与严格快照分离**：当前删除受管 Nginx 站点配置及 `lab-safety-backup.timer`、目标快照完整时，回滚仍成功恢复 OLD 23.0.0；现场 `missing.txt` 记录 `missing_nginx nginx/sites-available/lab-safety.conf` 与 `missing_unit systemd/lab-safety-backup.timer`，真实 HTTPS 返回 `old-config`、timer 在验收通过后恢复；目标 OLD 快照 `SHA256SUMS` 校验值在全部场景前后不变且最终 `verify-config-snapshot.sh` 通过；shell 模拟测试另覆盖当前缺 service/timer/drop-in、不完整现场被 `verify-config-snapshot.sh` 拒绝、目标快照缺失/损坏停服前拒绝、故障现场写入失败安全失败且不提前恢复 timer。
+  - **测试命令与结果（VM Ubuntu 22.04 / Python 3.13.18 隔离 venv）**：`python deploy/tests/test_deployment_config.py -v` 29/29 通过（约 11.4s）；`bash deploy/tests/test_deployment_scripts.sh` 全部通过（约 80s，21 组 ok）；`git diff --check` 通过。真实跨版本回滚定向验收日志保存在测试机 `evidence/rollback-real-round3/acceptance.log`。
+  - **测试限制（不虚构）**：独立测试机无真实 systemd PID 1 与 MySQL；`systemctl start/stop/show/enable/daemon-reload`、timer 状态及 `journalctl` 为 harness 模拟（`reload nginx.service` 在 harness 中真实执行 `/usr/sbin/nginx -s reload`；reload 失败场景仅模拟该 systemctl 命令失败）；`nginx -t`、真实 Nginx HTTP/HTTPS 请求与响应头、`systemd-analyze verify`、Gunicorn 23.0.0/27.0.1 进程与 Django 登录冒烟为真实执行。真实 systemd、真实 MySQL 事务及云端回滚验收仍须在正式部署维护窗口执行，未因本轮测试而视为已验收。
+- **测试限制（不虚构）**：独立测试机无真实 systemd PID 1（无真实 `systemctl`/`daemon-reload`/`journalctl`），也无 MySQL 服务；跨版本回滚实测中 `systemd-analyze verify`、`nginx -t`、Gunicorn 进程与 HTTP 请求为真实执行，但 `systemctl start/stop/enable/daemon-reload`、timer 状态和 `journalctl` 由测试 harness 模拟——其中模拟 `systemctl start` 严格按当前 live unit 的 `ExecStart` 参数启动真实 Gunicorn，因此参数不兼容会真实失败；真实 systemd 的 `daemon-reload`/服务启动/重启与云端维护窗口验收仍未执行。真实 Django 登录冒烟使用测试机 SQLite 临时库并通过仓库外测试专用 compatibility shim 满足项目事务入口对 MySQL vendor/行锁能力的检查（不修改项目生产代码/配置），因此该冒烟证明 Gunicorn 27.0.1 与 Django WSGI/Nginx 请求链兼容，不等同于真实 MySQL 事务验收。云端真实 systemd 验收须在正式部署维护窗口按第 9.3/11 节执行。
 
 ## 10. 既有应用隔离与复测方案
 
@@ -640,6 +737,7 @@ A 侧已确认既有应用（可能为旧课程 Demo，实际存在与运行状�
 | 14 | 既有应用隔离复测 | 维护前/后只读探针、systemd、Nginx、数据库账户（若存在既有应用） | 网站/服务/数据库无回归，目录/用户/端口/库隔离 | 待执行 | 待填写 |
 | 15 | 备份与隔离恢复 | `backup-mysql.sh`、`restore-verify.sh`、恢复验证配置 `showmigrations` | 备份可解压校验；校验文件与恢复文件绑定；恢复库 InnoDB 且不影响生产；只读验证账号可核验迁移记录 | 待执行 | 待填写 |
 | 16 | 应用版本回滚、依赖与静态资源回滚及数据库恢复条件 | 固定旧 SHA/旧 venv/旧 staticfiles、静默脚本超时行为、迁移兼容性、数据库恢复演练 | 能按 9.3 回滚并验证代码/依赖/静态同步恢复；后台任务未结束时停止发布；不兼容时停止待确认 | 待执行 | 待填写 |
+| 17 | 配置版本绑定与跨版本 systemd/Nginx 回滚 | `snapshot-deployment-config.sh`、`verify-config-snapshot.sh`、`rollback-release.sh`、配置缺失/损坏拒绝、回滚顺序与 daemon-reload/nginx -t/启动验证、首次部署失败 `withdraw-first-deployment.sh` | 每个 release 有受限配置快照；仅切 current 不兼容可被脚本完整恢复；失败保留现场且 timer 不提前恢复；无历史版本时不虚构回滚目标 | 待执行 | 待填写 |
 
 目前以上云端项均 **未执行**；在获得连接条件和维护窗口前，本手册及模板只作为准备成果，不构成云端验收结论。
 
@@ -653,6 +751,6 @@ A 侧已确认既有应用（可能为旧课程 Demo，实际存在与运行状�
 bash deploy/tests/test_deployment_scripts.sh
 ```
 
-- `test_deployment_config.py` 覆盖：生产设置拒绝不安全 DEBUG/密钥/ALLOWED_HOSTS/CSRF/HTTPS 重定向/HSTS/静态路径/缺失或错误数据库/非法可信代理配置；发布目录、独立 venv、版本化静态资源与 `current` 路径契约；首次部署/升级/回滚及备份-迁移-静态-启动-Nginx-定时任务顺序静态核查；systemd 非 root、真实管理命令及生产 settings 加载；Nginx 隔离、客户端 IP 头清洗/代理解析、安全头和登录限流；MySQL 最小权限模板（含只读恢复验证账号）；生产配置与恢复验证配置隔离（独立 `RESTORE_VALIDATION_*` 干净环境、缺少独立密钥/数据库变量明确失败、不复用生产密钥、拒绝生产库/账号与 legacy lab4 库名）；生产环境与独立恢复验证环境模板 systemd/shell 兼容格式；部署文件 LF 与敏感信息扫描。
-- `test_deployment_scripts.sh` 使用模拟 `mysql`/`mysqldump`/`systemctl`/`pgrep` 覆盖备份成功、权限/数据库名/保留期拒绝、管道失败清理、校验失败清理、恢复目标/生产库/legacy lab4 库名/已存在库拒绝、校验文件与实际恢复文件绑定（正确/另一份 checksum/篡改内容/文件名或路径不匹配/格式异常/失败不创建恢复库不导入）、gzip 校验、成功恢复输出及非 InnoDB/空库/空迁移/恢复中断失败保留现场，`stop-services-safe.sh` 的后台 oneshot 等待、超时停止发布和残留进程拒绝，并检查生产环境与独立恢复验证环境模板可被 POSIX shell 解析；非 Linux 主机跳过文件权限位断言。
-- 上述检查 **不是** systemd、Nginx、Gunicorn、真实 MySQL 或 HTTPS 的运行验收；这些云端项仍待维护窗口实际执行。
+- `test_deployment_config.py` 覆盖：生产设置拒绝不安全 DEBUG/密钥/ALLOWED_HOSTS/CSRF/HTTPS 重定向/HSTS/静态路径/缺失或错误数据库/非法可信代理配置；发布目录、独立 venv、版本化静态资源与 `current` 路径契约；首次部署/升级/回滚及备份-迁移-静态-启动-Nginx-定时任务顺序静态核查；systemd 非 root、真实管理命令及生产 settings 加载；Nginx 隔离、客户端 IP 头清洗/代理解析、安全头和登录限流；MySQL 最小权限模板（含只读恢复验证账号）；生产配置与恢复验证配置隔离（独立 `RESTORE_VALIDATION_*` 干净环境、缺少独立密钥/数据库变量明确失败、不复用生产密钥、拒绝生产库/账号与 legacy lab4 库名）；生产环境与独立恢复验证环境模板 systemd/shell 兼容格式；配置快照按 release SHA 绑定、17 步回滚脚本顺序（严格备份绑定前置校验、故障现场分离捕获、nginx -t 后真实 reload 及失败停损）、首次部署失败撤回及 Gunicorn 27.0.1 证据；部署文件 LF 与敏感信息扫描。
+- `test_deployment_scripts.sh` 使用模拟 `mysql`/`mysqldump`/`systemctl`/`pgrep`/`systemd-analyze`/`nginx` 覆盖备份成功、权限/数据库名/保留期拒绝、管道失败清理、校验失败清理、恢复目标/生产库/legacy lab4 库名/已存在库拒绝、校验文件与实际恢复文件绑定（正确/另一份 checksum/篡改内容/文件名或路径不匹配/格式异常/失败不创建恢复库不导入）、gzip 校验、成功恢复输出及非 InnoDB/空库/空迁移/恢复中断失败保留现场，`stop-services-safe.sh` 的后台 oneshot 等待、超时停止发布和残留进程拒绝，配置快照/恢复/回滚/首次部署撤回的安全拒绝与顺序（缺失或损坏快照、仅切 current 不兼容、daemon-reload/nginx -t、严格备份文件绑定与 gzip 前置拒绝、nginx -t/真实 reload 失败停损、故障现场缺失受管配置仍恢复目标版本与写入失败安全中止、回滚前 timer 不提前恢复），并检查生产环境与独立恢复验证环境模板可被 POSIX shell 解析；非 Linux 主机跳过文件权限位断言。
+- 真实跨版本 systemd/Nginx 回滚验收需在独立 Linux 维护/测试环境使用模拟或真实系统服务完成；9.4 的独立 Linux/Python 3.13 测试用于证明 Gunicorn 27.0.1 选择依据和协议/WSGI 兼容性，**不是** systemd、真实 MySQL 或云端 HTTPS 的运行验收；这些云端项仍待维护窗口实际执行。

@@ -406,6 +406,7 @@ class DeploymentTemplateTests(unittest.TestCase):
             "--bind 127.0.0.1:8001",
             "--workers 2",
             "--forwarded-allow-ips 127.0.0.1",
+            "--no-control-socket",
             "EnvironmentFile=/etc/lab-safety/lab-safety.env",
             "Environment=DJANGO_SETTINGS_MODULE=config.production_settings",
         ):
@@ -543,7 +544,7 @@ class DeploymentTemplateTests(unittest.TestCase):
                 self.assertIn(fragment, rollback)
 
         requirements = read_text(DEPLOY / "requirements-production.txt")
-        self.assertIn("gunicorn==23.0.0", requirements)
+        self.assertIn("gunicorn==27.0.1", requirements)
         self.assertIn("-r ../requirements.txt", requirements)
 
         expected_python_entrypoints = {
@@ -911,6 +912,123 @@ class DeploymentTemplateTests(unittest.TestCase):
         backup_cnf = read_text(DEPLOY / "mysql" / "backup-my.cnf.example")
         self.assertIn("user=lab_safety_backup", backup_cnf)
         self.assertIn("0640 root:lab-safety", backup_cnf)
+
+    def test_deployment_config_version_binding_and_rollback_contract(self):
+        guide = read_text(GUIDE)
+        scripts = DEPLOY / "scripts"
+        for name in (
+            "snapshot-deployment-config.sh",
+            "verify-config-snapshot.sh",
+            "restore-deployment-config.sh",
+            "capture-incident-config.sh",
+            "rollback-release.sh",
+            "withdraw-first-deployment.sh",
+            "lib/backup-verify.sh",
+        ):
+            with self.subTest(script=name):
+                path = scripts / name
+                self.assertTrue(path.is_file(), path)
+                text = read_text(path)
+                self.assertIn("set -euo pipefail", text)
+                self.assertNotIn("BEGIN " + "PRIVATE KEY", text)
+
+        snapshot = read_text(scripts / "snapshot-deployment-config.sh")
+        for fragment in (
+            "lab-safety-web.service",
+            "lab-safety-due-events.service",
+            "lab-safety-due-events.timer",
+            "lab-safety-reminders.service",
+            "lab-safety-reminders.timer",
+            "lab-safety-backup.service",
+            "lab-safety-backup.timer",
+            "nginx/sites-available/lab-safety.conf",
+            "SHA256SUMS",
+        ):
+            self.assertIn(fragment, snapshot)
+        self.assertNotIn("/etc/lab-safety/lab-safety.env", snapshot)
+        self.assertNotIn("privkey.pem", snapshot)
+        self.assertIn("不记录任何生产凭据", snapshot)
+
+        rollback = read_text(scripts / "rollback-release.sh")
+        ordered_fragments = (
+            "1/17 核对当前 release SHA 与目标回滚 SHA",
+            "2/17 确认数据库迁移兼容性及必要备份",
+            "3/17 停止 Web 服务与 timer",
+            "4/17 已等待已启动 oneshot",
+            "5/17 保存当前配置与状态",
+            "6/17 再次校验目标 release 与匹配的配置快照",
+            "7/17 恢复目标版本对应的 systemd 配置",
+            "8/17 恢复目标版本对应的 Nginx 站点配置",
+            "9/17 原子切换 current 软链接",
+            "10/17 执行 systemctl daemon-reload",
+            "11/17 执行 systemd 配置检查与 nginx -t",
+            "12/17 显式 reload Nginx 使目标版本配置实际生效",
+            "13/17 启动目标版本 Web 服务",
+            "14/17 检查实际 Gunicorn 版本、进程、监听端口与 journal",
+            "15/17 验证 HTTP/HTTPS、静态资源及应用基础冒烟",
+            "16/17 验证通过后恢复回滚前已启用的 timer",
+            "17/17 记录回滚结果",
+        )
+        positions = [rollback.index(fragment) for fragment in ordered_fragments]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("verify-config-snapshot.sh", rollback)
+        self.assertIn("restore-deployment-config.sh", rollback)
+        self.assertIn("--db-compatible-confirmed", rollback)
+        self.assertIn("--no-pager", rollback)
+        self.assertIn("lib/backup-verify.sh", rollback)
+        self.assertIn('verify_backup_file_integrity "$DB_BACKUP"', rollback)
+        self.assertLess(
+            rollback.index('verify_backup_file_integrity "$DB_BACKUP"'),
+            rollback.index('echo "3/17 停止 Web 服务与 timer，进入维护静默状态"'),
+        )
+        self.assertIn('"$SYSTEMCTL_CMD" reload nginx.service', rollback)
+        self.assertLess(
+            rollback.index('"$NGINX_CMD" -t'),
+            rollback.index('"$SYSTEMCTL_CMD" reload nginx.service'),
+        )
+        self.assertLess(
+            rollback.index('"$SYSTEMCTL_CMD" reload nginx.service'),
+            rollback.index('echo "15/17 验证 HTTP/HTTPS'),
+        )
+        self.assertIn("capture-incident-config.sh", rollback)
+        self.assertIn("nginx_reloaded=yes", rollback)
+        self.assertIn("missing.txt", read_text(scripts / "capture-incident-config.sh"))
+        self.assertIn("capture_type=incident", read_text(scripts / "capture-incident-config.sh"))
+        restore_verify = read_text(scripts / "restore-verify.sh")
+        self.assertIn("lib/backup-verify.sh", restore_verify)
+        self.assertIn('verify_backup_checksum_binding "$backup_file"', restore_verify)
+        self.assertNotIn("verify_backup_digest;", restore_verify)
+
+        withdraw = read_text(scripts / "withdraw-first-deployment.sh")
+        for fragment in (
+            "--confirm",
+            "停止 Web/timer",
+            "保留 release、venv、staticfiles、env 与数据库",
+            "未虚构旧版本，未恢复 timer",
+        ):
+            self.assertIn(fragment, withdraw)
+
+        rollback_guide = section_between(guide, "### 9.3 版本回滚与依赖恢复", "## 10. 既有应用隔离与复测方案")
+        for fragment in (
+            "/var/lib/lab-safety/deploy-configs/",
+            "rollback-release.sh",
+            "withdraw-first-deployment.sh",
+            "--db-compatible-confirmed",
+            "配置快照缺失/损坏",
+            "仅切换 `current`",
+            "不得虚构可回滚的历史版本",
+            "capture-incident-config.sh",
+            "systemctl reload nginx.service",
+            "17 步",
+            "unit/timer/drop-in/Nginx",
+            "9.4 Gunicorn 27.0.1",
+            "pip-audit",
+            "CVE-2026-134820",
+            "CVE-2026-134821",
+            "不替代**正式云端验收",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, rollback_guide)
 
     def test_deployment_files_are_lf_and_contain_no_real_secrets(self):
         files = [

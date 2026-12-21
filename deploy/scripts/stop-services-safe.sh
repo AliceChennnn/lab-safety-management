@@ -24,11 +24,36 @@ if [[ ! "$WAIT_TIMEOUT" =~ ^[0-9]+$ || "$WAIT_TIMEOUT" -le 0 ]]; then
   exit 2
 fi
 
+stop_unit_if_loaded() {
+  local unit="$1" load_state rc
+  if load_state="$(systemctl show --property=LoadState --value "$unit" 2>/dev/null)"; then
+    if [[ "$load_state" == "not-found" ]]; then
+      echo "单元未加载（配置可能缺失），跳过停止：${unit}" >&2
+      return 0
+    fi
+  fi
+  set +e
+  systemctl stop "$unit"
+  rc=$?
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    load_state="$(systemctl show --property=LoadState --value "$unit" 2>/dev/null || true)"
+    if [[ "$load_state" == "not-found" ]]; then
+      echo "单元未加载（配置可能缺失），按无需停止处理：${unit}" >&2
+      return 0
+    fi
+    echo "停止单元失败：${unit}（rc=${rc}）" >&2
+    return "$rc"
+  fi
+}
+
 echo "1/5 停止 Web 服务，进入维护静默状态：${WEB_UNIT}"
-systemctl stop "$WEB_UNIT"
+stop_unit_if_loaded "$WEB_UNIT"
 
 echo "2/5 停止定时器，防止触发新的 due-events / reminders / backup 任务"
-systemctl stop "${TIMER_UNITS[@]}"
+for timer in "${TIMER_UNITS[@]}"; do
+  stop_unit_if_loaded "$timer"
+done
 
 unit_is_running() {
   local state
