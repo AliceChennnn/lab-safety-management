@@ -1,6 +1,6 @@
 # C 线发布候选集成验收 · 2026-12-21
 
-**Windows 同 SHA 的全量 MySQL 复验待补齐。**
+**macOS 全量通过；Windows 全量首轮有 1 项失败，定向复测通过。最终验收以同一候选 SHA 的 Ubuntu + MySQL 全量回归为准，目前待执行。**
 
 验收基线为 `01875bb37cecc5b9229310067d3cd274be440fcf`。验证对象为该提交导出的干净副本。macOS 27.0.1 arm64，Python 3.13.12，Django 5.2.20，mysqlclient 2.3.2，MySQL 8.0.46/InnoDB。MySQL 通过临时本地 socket 提供服务，验收结束后实例已关闭。
 
@@ -13,6 +13,18 @@
 | 部署配置 | `python -m unittest -v deploy.tests.test_deployment_config` | 29/29，3.300 秒，见 [deploy.txt](deploy.txt)。 |
 | 生产设置 | 合成环境执行 `manage.py check --deploy` | security.W004，首次 HTTPS 验收后按部署手册分阶段启用 HSTS。见 [prod-check.txt](prod-check.txt)。 |
 | 静态安全扫描 | `python -m bandit -r . -f json` | Bandit 1.9.4，55,550 行，0 文件错误，退出码 1。High 0、Medium 1、Low 29。见 [bandit.csv](bandit.csv)。 |
+
+## Windows 本地 MySQL 复验
+
+以下为 Windows 执行方反馈的三次独立运行结果。现有附件中的全量用例清单及耗时来自 macOS。
+
+| 运行范围 | 通过数 / 执行数 | 观察结果 |
+|---|---|---|
+| 首轮全量 | 1632/1633 | 仅设备使用提醒的授权详情链接测试失败。 |
+| 原失败用例单项复测 | 1/1 | 通过。 |
+| 所在模块复测 | 3/3 | 通过。 |
+
+原失败暂未稳定复现，根因尚未确认。按本轮发布决议记为偶发测试失败，不阻塞发布准备，候选代码维持原版。
 
 ## 安全需求抽核
 
@@ -47,4 +59,4 @@
 
 ## 发布交接
 
-C 线 macOS 集成通过。相同 SHA 的 Windows 全量复验需由可用 Windows 环境补录。A 的最终人工验收与文档独立归档；B 确认部署前置条件后，由全组决定冻结。云端 systemd、MySQL、HTTPS、备份恢复、回滚依实际演练归档。本轮未操作云端或生产业务数据库。
+C 线 macOS 集成通过，Windows 首轮与复测结果见上。最终验收待 Ubuntu + MySQL 全量回归完成后补录实际 SHA、执行结果及失败项处理情况。A 的最终人工验收与文档独立归档；B 确认部署前置条件后，由全组决定冻结。云端 systemd、MySQL、HTTPS、备份恢复、回滚依实际演练归档。本轮未操作云端或生产业务数据库。
