@@ -55,6 +55,40 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
         self.assertEqual(self.outside_client.get(url + f"{item.pk}/").status_code, 404)
         self.assertEqual(self.member_client.get(url, {"status": "INVALID"}).status_code, 400)
 
+    def test_search_treats_sql_special_characters_as_literal_text_within_lab(self):
+        local = self.category()
+        foreign_lab = Lab.objects.create(name="Foreign optics lab", created_by=self.outside)
+        foreign = EquipmentCategory.objects.create(lab=foreign_lab, name="Optics")
+        name = "O'Brien 50% UV_A"
+        match = Equipment.objects.create(lab=self.lab, category=local, name=name, asset_code="OPT-1")
+        Equipment.objects.create(lab=self.lab, category=local, name="OBrien 500 UVXA", asset_code="OPT-2")
+        Equipment.objects.create(lab=foreign_lab, category=foreign, name=name, asset_code="OPT-3",
+                                 location="Annex 80%")
+
+        for query, expected in (("O'Brien", [match.pk]), ("50%", [match.pk]),
+                                ("UV_A", [match.pk]), (name, [match.pk]), ("80%", [])):
+            with self.subTest(query=query):
+                response = self.member_client.get(self.root + "devices/", {"q": query})
+                self.assertEqual(response.status_code, 200)
+                page = response.context["page_obj"]
+                self.assertEqual(page.paginator.count, len(expected))
+                self.assertEqual([row["id"] for row in page], expected)
+
+    def test_search_passes_quoted_term_to_mysql_as_a_bound_parameter(self):
+        term = "O'Brien optics"
+        patterns = []
+
+        def observe_query(execute, sql, params, many, context):
+            if " LIKE " in sql.upper() and Equipment._meta.db_table in sql:
+                self.assertNotIn(term, sql)
+                patterns.extend(value for value in (params or ()) if value == f"%{term}%")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(observe_query):
+            response = self.member_client.get(self.root + "devices/", {"q": term})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(patterns, "Expected the equipment search term in the database parameters")
+
     def test_occupation_privacy_pending_and_unknown(self):
         category = self.category()
         item = Equipment.objects.create(lab=self.lab, category=category, name="Device", asset_code="D")
