@@ -1,0 +1,74 @@
+# 项目验证证据索引
+
+## 1. 版本与来源
+
+本索引汇集截至 2026-12-21 的分阶段证据。第一轮文档提交为 `b519d951db9b8413cc4a9cfd1f53fdd6a68b0590`，对应 PR #85 的功能范围；第二轮候选为 PR #86 合并提交 `01875bb37cecc5b9229310067d3cd274be440fcf`。PR #87 为开放草稿，head `cd3f717168ef44fcc13705abc921935a41b7229d`，base 为上述候选，仅归档测试与安全证据。原始证据通过固定 SHA 或 PR 引用。候选版本的完整发布验收尚未执行。
+
+- [B13 模块验收记录](../B13_ACCEPTANCE.md)、[项目进度](../PROGRESS.md)、[计划](../PLAN.md)、[部署手册](../deployment-guide.md)为入库历史记录。
+- B 线交付包采用《00-B线技术材料总索引》《01-功能测试安全测试及验收记录》《02-安全编码检查与代码评审整改》《03-关键安全机制及代码落点》《04-静态分析与依赖安全检查》《05-部署技术材料及当前进度》材料07（云端验收证据清单）。下表中的 B 包路径以该包根目录为基准，脱敏附件保留在交接包中。
+- C 线交接采用《M4-C线第二轮测试与安全证据交接》及 [#87 固定证据目录](https://github.com/AliceChennnn/lab-safety-management/tree/cd3f717168ef44fcc13705abc921935a41b7229d/docs/verification/m4-c01/01875bb)。B 包的 evidence/01-repo-pr87 是其导出副本。未合并的 PR 证据仍按固定来源引用。
+- A 负责组织、公告、请假及总体协调，B（coisini612）负责认证、设备、资格、审计与部署，C 负责预约、使用、故障及集成测试。表中参与角色依执行记录列明；引用他人记录不计为重复执行。
+
+证据编号 EV 用于引用证据批次，原 UC、SEC-REQ、MU、T、ST、CT 及历史 H1–H11 编号保持原含义。测试批次之间不累加人数、用例数与覆盖结论。
+
+## 2. 证据批次
+
+| 证据编号 | 版本/阶段 | 性质与环境 | 执行结果及覆盖边界 | 执行或参与人员 | 原始来源 |
+|---|---|---|---|---|---|
+| EV-01 | M2 AUTH #8（11ff53c）历史验收 | 自动化，普通及真实 MySQL/InnoDB | 333/333（普通215、实库118），55.684秒 | B 负责 AUTH；A/B 共享接口协调 | B 包01，B13 第1节，[PR #8](https://github.com/AliceChennnn/lab-safety-management/pull/8) |
+| EV-02 | M2 完整链，f7768cf | 自动化，macOS/Windows + MySQL | 各1166/1166、零跳过；Windows 为 A 反馈，原始日志未随本包提供 | C 执行 macOS，A 报告 Windows | C 交接§1，[P09 归档](https://github.com/AliceChennnn/lab-safety-management/blob/01875bb/docs/PROGRESS.md#L409) |
+| EV-03 | M3 #44（95433cc） | 自动化，独立 MySQL 8.0.46/InnoDB | 9/9，26.495秒；含跨范围、游标、拒绝审计 | B 实现及复测，A/C 评审 | [PROGRESS：M3.B04 最终归档](../PROGRESS.md)，[PR #44](https://github.com/AliceChennnn/lab-safety-management/pull/44) |
+| EV-04 | M3 #67/#68/#69 各自整改版本 | 自动化，MySQL 8.0/InnoDB | 禁用20/20、策略24/24及直接受影响35/35、资格重授19/19及相关37/37；分批结果 | B 实现及复测，跨模块由 A/C 配合 | B 包01/02，[PROGRESS](../PROGRESS.md) 2026-12-17 B01/B02/B03 整改 |
+| EV-05 | M3 #72 前后版本 | 自动化，MySQL | 整改前1405/1405；同步及故障失败审计、结束时资格到期联动整改后142/142定向 | C | C 交接§1/5，[PR #72](https://github.com/AliceChennnn/lab-safety-management/pull/72) |
+| EV-06 | M4 #80 | 自动化，MySQL 及真实 Chrome HTTP | 155/155；五条浏览器流程、19项断言通过 | C 执行，A 静态评审，B 接口评审 | C 交接§1/5，[PR #80 与评审](https://github.com/AliceChennnn/lab-safety-management/pull/80#pullrequestreview-6430525781) |
+| EV-07 | M4 #81 周视图评审整改 | 自动化，Windows 本机项目 Python/MySQL、Chromium | 最终定向6/6；最终独立浏览器走查21张截图所示流程；非法/极端时间、冲突降级与正常提交 | B 执行，A 评审，C 联调 | [最终截图及走查](m4-b/final-review-remediation/README.md)，[PROGRESS](../PROGRESS.md) PR #81 最终定向整改 |
+| EV-08 | M4 #83 同步 #81/#82 后、#85 治理 | 自动化及人工反馈分别归档 | 简介离线210/210、MySQL 130/130；治理离线44/44、A 报告 MySQL 36/36；人工简介及治理页面验收按 A 记录 | A 执行及人工验收，B 评审简介 | [PROGRESS](../PROGRESS.md) 2026-12-21 #83/#85 记录，[PR #83](https://github.com/AliceChennnn/lab-safety-management/pull/83) |
+| EV-09 | M4 #84 负责人流程及后续同步版本 | 自动化，真实 MySQL及Chrome | 全量1588/1588；4流程24项断言，25次观察；同步后定向109/109、8项断言通过 | C | [PROGRESS](../PROGRESS.md) 负责人流程走查整改、PR #84 复验，[PR #84](https://github.com/AliceChennnn/lab-safety-management/pull/84) |
+| EV-10 | #86 独立 Linux 验收（合并01875bb） | 自动化/实际运行/模拟分别记录，Python 3.13.18 | 部署配置29/29，Shell模拟21组；真实 Nginx、Gunicorn 23.0.0/27.0.1、Django WSGI、HTTPS 响应头的 NEW→OLD 定向；systemd 等由 harness 模拟 | B 执行 | B 包04，[PR #86](https://github.com/AliceChennnn/lab-safety-management/pull/86)，[部署手册](../deployment-guide.md) |
+| EV-11 | 01875bb macOS 全量 | 自动化，macOS 27.0.1 arm64，Python 3.13.12、Django 5.2.20、MySQL 8.0.46/InnoDB、REPEATABLE-READ，本地临时实例 | 1633/1633，159.311秒，0失败/错误/跳过 | C 执行，B 引用 | [mysql-suite.txt](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/mysql-suite.txt)，B 包 evidence/01-repo-pr87 |
+| EV-12 | 01875bb Windows 首轮 | 自动化执行方反馈，Windows + MySQL | 1632/1633；设备使用提醒授权详情链接1项失败，偶发根因未明确 | Windows 执行方反馈，C 归档 | [#87 README](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/README.md)，C 交接§6 |
+| EV-13 | 01875bb Windows 复测 | 自动化执行方反馈 | 原失败单项1/1、所在模块3/3，分别执行；首轮记录仍有效，偶发失败不单独阻断发布准备 | Windows 执行方反馈，C 归档 | 同 EV-12；未提供 Windows 全量原始日志 |
+| EV-14 | 01875bb 数据库与依赖 | 自动化，EV-11 同环境 | 空库38项迁移，无模型漂移/遗留迁移，旧库回填可信两笔、未知保持未知；pip check 无依赖破损 | C | [upgrade.txt](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/upgrade.txt)，mysql-suite.txt |
+| EV-15 | 01875bb Chrome | 真实 HTTP 自动化，成员/负责人双角色 | 8/8项断言，预约、请假取消关联、重新预约 | C | [chrome.txt](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/chrome.txt) |
+| EV-16 | 01875bb 部署配置和生产设置 | 自动化契约/合成环境 | 29/29（3.300秒）；check --deploy 记录 security.W004（HSTS阶段启用） | C 执行，B 负责配置 | [deploy.txt](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/deploy.txt)，[prod-check.txt](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/prod-check.txt) |
+| EV-17 | 01875bb Bandit 1.9.4 | 静态分析，干净候选导出副本 | 55,550行、0文件错误、退出码1、High 0/Medium 1/Low 29；唯一Medium B104是非回环拒绝的测试输入，Low分类复核见安全编码审查 | C 扫描，B 核查 CSV/代码 | [bandit.csv](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/bandit.csv)，B 包04 |
+| EV-18 | 2026-12-21 目标 ECS 准备，候选01875bb | 实际服务器环境操作与核验 | 重启、内核、swap、本机 MySQL、SSH/Nginx 基础和 Python 3.13.18 候选 venv 导入；服务器准备完成，正式 release 未创建 | B | B 包05、evidence/03-cloud-redacted/logs/52-post-reboot-audit.txt |
+| EV-19 | 2026-12-21 课堂访问准备 | 实际机制验证及离线配置检验 | 安全组与 SSH 加固、Windows hosts/CurrentUser CA/SSH 隧道验证；临时站点机制及配置快照、systemd drop-in 检查通过，正式业务 HTTPS 未运行 | B | B 包05、evidence/03-cloud-redacted/logs/60-security-group-change.txt、63-windows-tunnel-18443-verification.txt、70-ssh-post-reload-verification.txt、73-release-config-snapshot-validation.txt、74-systemd-dropin-rendered-verify.txt；脱敏截图 |
+| EV-20 | M4 人工页面反馈 | 人工验收/视觉检查 | A 确认简介效果及治理列表，B 报告设备列表、占用详情桌面及窄屏；C 的独立人工操作签字单未提供 | A、B 各自反馈 | [PROGRESS](../PROGRESS.md) 相关记录，C 交接§4，B 包01 |
+
+EV-11 至 EV-17 均对应同一候选代码，EV-12/13 为执行方反馈；不能将自动浏览器断言数量作为人工验收人数。Ubuntu 同版本全量与正式云端部署证据不在本次执行记录中。
+
+### 候选版功能用例定位（表1-4）
+
+在 EV-11 全量日志中逐项定位以下20个实际执行的功能及集成用例。各方法均属于整体 OK 的同次运行，包含正向业务和相关状态断言；此索引仅用于后续 B.4 测试计划与报告组织，未形成独立人工测试记录。
+
+| 功能场景 | 测试方法（唯一定位） | mysql-suite.txt 行 |
+|---|---|---:|
+| 登录轮换会话 | AuthenticationMySQLTests.test_login_rotates_persisted_key_and_audits_each_success | 87 |
+| 修改密码撤销旧会话 | AuthenticationMySQLTests.test_changed_password_invalidates_both_sessions | 81 |
+| 创建实验室并审批 | OrgWorkflowMySQLTests.test_creation_submit_and_approve_have_distinct_audit_and_notice_scopes | 1519 |
+| 加入申请与审批通知 | OrgWorkflowMySQLTests.test_join_submit_notifies_exact_local_leaders_then_approval_targets_applicant | 1526 |
+| 实验室简介保存 | LabDescriptionMySQLTests.test_edit_display_save_cancel_and_audit | 975 |
+| 平台治理筛选与统计 | WorkbenchMySQLTests.test_governance_filter_matches_platform_counts_and_permissions | 284 |
+| 设备策略申请及审批 | PolicyPagesMySQLTests.test_policy_create_approve_history_and_permissions | 477 |
+| 资格申请与批准 | QualificationServiceMySQLTests.test_application_and_approval_persist_trusted_metadata_and_enable_booking | 1192 |
+| 自动批准预约及分配时段 | ReservationM2Tests.test_automatic_approval_atomically_allocates_two_slots_and_refuses_overlap | 1634 |
+| 人工预约交叉审批 | ReservationC13AuditTests.test_manual_cross_approval_uses_peer_and_actual_reservation_scope | 1620 |
+| 本人及负责人取消预约 | ReservationC13AuditTests.test_owner_and_leader_cancel_release_slots_with_distinct_real_reasons | 1622 |
+| 开始与结束使用 | C13UsageAuditMySQLTests.test_real_session_start_and_owner_finish_are_audited_with_slot_cutoff | 1647 |
+| 故障首报与重复报告 | FirstFaultWorkflowMySQLTests.test_first_report_closes_booking_and_repeat_preserves_all_first_writes | 1448 |
+| 分步维修和恢复预约 | FaultRepairLifecycleMySQLTests.test_separate_repair_and_reopening_preserve_each_operator | 549 |
+| 请假审批及取消预约 | LeaveWorkflowTests.test_approve_scoped_reservations_snapshots_and_no_restoration | 608 |
+| 请假取消或提前结束 | LeaveWorkflowTests.test_cancel_and_early_end_use_decision_time | 611 |
+| 公告管理及范围 | AnnouncementMySQLTests.test_scope_session_and_management | 691 |
+| 通知读取与已读 | NotificationPagesMySQLTests.test_ownership_csrf_and_first_read | 753 |
+| 平台审计查询与访问留痕 | AuditQueryPageMySQLTests.test_platform_admin_sees_all_scopes_and_records_query_access | 209 |
+| 系统主动提醒 | ProactiveReminderMySQLTests.test_command_without_requests_delivers_pages_once_and_preserves_read_receipts | 1546 |
+
+原始完整测试 ID 与运行结果见 [EV-11 mysql-suite.txt](https://github.com/AliceChennnn/lab-safety-management/blob/cd3f717/docs/verification/m4-c01/01875bb/mysql-suite.txt)。
+
+## 3. 证据完整性与考核边界
+
+安全需求的原编号及代表测试对应见 [安全需求追溯](../security-traceability.md)；候选版24条应用层抽核见 EV-11 的 #87 README。原追溯文档的第一轮历史版本保持。课程表1-4的合格标准核对见[安全编码审查](../secure-coding-review.md)。证据包脱敏附件通过其 evidence/05-manifests 哈希清单和 redaction-scan 追溯；本轮仅引用，不复制主机标识、凭据或真实生产配置。
+
+独立证据缺口：Windows 原始执行日志、偶发失败根因、Ubuntu 全量、SQL 注入直接回归、人工签字式验收、完整测试计划/报告的用例矩阵及统计、90天审计留存、独立 pip-audit 原始报告、最终发布 SHA 与正式生产迁移/HTTPS/HSTS、systemd/timer、真实库权限、备份恢复和回滚演练。课堂临时证书有效期见 B 包05，跨有效期演示须重新验证。
