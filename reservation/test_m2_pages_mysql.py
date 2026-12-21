@@ -21,6 +21,7 @@ from tests.mysql import BusinessMySQLTestCase
 from usage.models import ActiveUsage, UsageRecord
 
 from .models import Reservation, ReservationSlot
+from .prefill import create_prefill_url
 
 
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
@@ -323,7 +324,11 @@ class ReservationUsagePagesMySQLTests(BusinessMySQLTestCase):
         # The interval was available during lookup; it is taken before confirmation.
         ReservationSlot.objects.create(reservation=self.reservation, equipment=self.equipment, slot_start=self.begin)
         conflict = self._post(self.owner_client, submit, **dates)
-        alternative = reverse("reservation:create", args=(self.lab.pk, spare.pk), query=dates)
+        alternative = create_prefill_url(
+            lab_id=self.lab.pk, equipment_id=spare.pk, start_at=self.begin, end_at=self.end,
+        )
+        self.assertIn("2026-", alternative)
+        self.assertIn("%3A00%3A00%2B08%3A00", alternative)
         for page, status in ((conflict, 409), (self.owner_client.get(search, dates), 200)):
             self.assertContains(page, "改时段", status_code=status)
             self.assertContains(page, "看同类设备", status_code=status)
