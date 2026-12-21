@@ -1,6 +1,6 @@
 # C 线发布候选集成验收 · 2026-12-21
 
-**macOS 全量通过；Windows 全量首轮有 1 项失败，定向复测通过。最终验收以同一候选 SHA 的 Ubuntu + MySQL 全量回归为准，目前待执行。**
+**macOS 全量通过；Windows 全量首轮有 1 项失败，定向复测通过。合入 #88 后，Ubuntu + MySQL 最终全量在 [2ee8d02](../2ee8d02/README.md) 上完成。**
 
 验收基线为 `01875bb37cecc5b9229310067d3cd274be440fcf`。验证对象为该提交导出的干净副本。macOS 27.0.1 arm64，Python 3.13.12，Django 5.2.20，mysqlclient 2.3.2，MySQL 8.0.46/InnoDB。MySQL 通过临时本地 socket 提供服务，验收结束后实例已关闭。
 
@@ -59,4 +59,4 @@
 
 ## 发布交接
 
-C 线 macOS 集成通过，Windows 首轮与复测结果见上。最终验收待 Ubuntu + MySQL 全量回归完成后补录实际 SHA、执行结果及失败项处理情况。A 的最终人工验收与文档独立归档；B 确认部署前置条件后，由全组决定冻结。云端 systemd、MySQL、HTTPS、备份恢复、回滚依实际演练归档。本轮未操作云端或生产业务数据库。
+C 线 macOS 集成通过，Windows 首轮与复测结果见上。Ubuntu 最终全量在合入四项 SQLI 测试的 2ee8d02 上通过，Windows 首轮偶发项在该次全量中通过。A 的最终人工验收与文档独立归档；B 确认部署前置条件后，由全组决定冻结。云端 systemd、MySQL、HTTPS、备份恢复、回滚依实际演练归档。本轮未操作云端或生产业务数据库。
