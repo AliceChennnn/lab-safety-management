@@ -15,6 +15,8 @@ top to bottom direction
 title SD-01 组件与依赖边界
 actor "浏览器" as Browser
 component "表示与请求入口\nURLs / Middleware / Views / Forms\nTemplates / Static（安全渲染）" as Web
+component "查询辅助\n工作台 / 设备发现 / 周视图 / 推荐" as Q
+component "定时命令\n到期 / 提醒" as Timer
 component "跨模块业务协调\nworkflows" as W
 component "公共基础 common\n事务锁 / 异常 / 类型 / 上下文" as C
 package "业务 App：services（写） / selectors（读）" as Apps {
@@ -30,6 +32,9 @@ package "业务 App：services（写） / selectors（读）" as Apps {
 component "各 App Models / ORM\n范围过滤 / 参数化 / 数据约束" as ORM
 database "MySQL InnoDB" as DB
 Browser -down-> Web : HTTPS / CSRF / Session
+Web --> Q : 授权查询
+Q --> Apps : scoped selectors
+Timer --> W : 锁内复核及事件处理
 Web -down-> W : 跨模块写入
 Web -down-> Apps : 认证 / 单模块写 / 授权查询
 W -right-> C : 事务与上下文

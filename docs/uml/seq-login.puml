@@ -5,7 +5,7 @@ skinparam defaultFontSize 13
 skinparam componentStyle rectangle
 title SD-06 登录认证时序（UC-01）
 actor Browser as B
-participant "CSRF Middleware" as M
+participant "AuthenticationSessionMiddleware / CSRF" as M
 participant "Login View" as V
 participant "Auth Service" as A
 participant "DB Session" as S
@@ -42,7 +42,8 @@ else CSRF 通过
   A -> D : 健康事务尝试提交
   alt COMMITTED
    A --> V : 已确认新 Session 与成功审计一同提交
-   V --> B : 登录成功及新认证 Cookie
+   V --> M : 已提交的 Cookie 决议
+   M --> B : 登录成功及新认证 Cookie
   else ROLLED_BACK
    A --> V : 已确认未提交或整体回滚
    V --> B : 通用失败，无新认证 Cookie

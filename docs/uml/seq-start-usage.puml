@@ -14,7 +14,7 @@ participant "RES / USAGE / FAULT（C）" as U
 participant "EQUIP（B）" as E
 participant "NOTICE / AUDIT" as L
 database MySQL as D
-M -> V : POST / CSRF，格式、初步身份及对象范围
+M -> V : POST / CSRF，明确选择正常或发现故障\n格式、初步身份及对象范围
 V -> W : 入口检查通过
 W -> T : 外层 atomic
 T -> D : 全局锁、升序 User 行锁、必要 Session 等记录锁
@@ -71,5 +71,5 @@ else 身份及范围已验证
   W --> V : 未确认则 503 / COMMIT_OUTCOME_UNKNOWN，提示先查询
  end
 end
-V --> M : 安全响应
+V --> M : 展示已确认事实或未知/失败提示\n故障写入失败或未知时提示线下安全处置
 @enduml

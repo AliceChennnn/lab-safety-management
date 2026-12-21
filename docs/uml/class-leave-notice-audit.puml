@@ -5,7 +5,7 @@ skinparam classAttributeIconSize 0
 skinparam defaultFontSize 13
 hide empty methods
 
-title class-leave-notice-audit
+title SD-05 请假、通知与审计
 class LeaveRequest {
   id : PK
   membership : FK
@@ -14,7 +14,15 @@ class LeaveRequest {
   effective_end_at : DateTime
   status : Char(16)
   reviewed_by : FK
+  cancelled_reservation_count : PositiveInteger (nullable)
 }
+class LeaveReservationCancellation {
+  reservation : OneToOne PK
+  leave : FK
+}
+class Reservation <<reference>>
+LeaveRequest "1" -- "0..*" LeaveReservationCancellation
+Reservation "1" -- "0..1" LeaveReservationCancellation
 class Announcement {
   id : PK
   lab : FK
@@ -37,6 +45,7 @@ class Notification {
   lab : FK
   event_key : Char(191)
   target_type : Char(32)
+  target_id : PositiveBigInteger
   read_at : DateTime
 }
 class AuditLog {

@@ -28,7 +28,7 @@ actor "E5 本实验室成员" as E5
 actor "E6 本实验室负责人" as E6
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Django Web" as P1
+  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2
@@ -38,7 +38,7 @@ rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
     }
   }
 
-  usecase "P9 系统调度与周期任务\nprocess_due_events" as P9
+  usecase "P9 系统调度与周期任务\nsystemd timer\nprocess_due_events / send_business_reminders" as P9
   usecase "P11 公共事务 / 锁 / 上下文\ncommon" as P11
 
   rectangle "TB4 应用 / 同机 MySQL（数据访问）" <<trust>> {
@@ -47,27 +47,27 @@ rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
   }
 
   rectangle "TB5 受控 SSH 与运维资产（主机权限）" <<trust>> {
-    usecase "P12 受控部署与维护\nSSH / 部署命令 / 备份恢复" as P12
-    database "DS8 受限配置 / 运行日志 / 备份" as DS8
+    usecase "P12 受控部署与维护\nSSH / 发布迁移 / 隔离备份恢复" as P12
+    database "DS8 受限配置 / 运行日志 / 备份\n独立 release / current / venv" as DS8
   }
 }
 
 E1 --> P1 : F1 注册字段或业务/管理登录凭据
-E2 --> P1 : F2 Session、账号维护、申请与授权查询输入
-E3 --> P1 : F3 Session、账号与实验室治理、全局公告及审计输入
+E2 --> P1 : F2 Session、账号维护、申请与授权查询输入（工作台）
+E3 --> P1 : F3 Session、账号与实验室治理、全局公告及审计输入（治理筛选）
 E4 --> P12 : F4 SSH 凭据与受控维护请求
 P1 --> P2 : F5 凭据、认证入口类型、Session 与请求上下文
 P1 --> E1 : F12 注册或登录结果、确认提交后的会话 Cookie
-P1 --> E2 : F13 业务结果、授权信息与本人有限历史
-P1 --> E3 : F14 治理及全局公告结果、授权审计视图
+P1 --> E2 : F13 业务结果、授权工作台及本人有限历史
+P1 --> E3 : F14 治理列表与统计、全局公告结果、授权审计视图
 P12 --> E4 : F15 SSH 执行结果及受控配置、日志或备份输出
 P2 --> P1 : F16 认证结果、当前账号与 Session 状态
 E5 --> P1 : F23 Session、当地退出、资格、预约使用、故障及请假输入
 P1 --> E5 : F24 当地授权数据与成员操作结果
-E6 --> P1 : F25 Session、当地成员与设备治理、审批、安全处置、公告及审计输入
+E6 --> P1 : F25 Session、当地成员与设备治理、简介编辑、审批、安全处置、公告及审计输入
 P1 --> E6 : F26 当地授权数据、审批、安全处置及审计结果
-P1 --> P10 : F27 经初检的跨模块写入命令与请求上下文
-P10 --> P1 : F28 已核实业务结果、拒绝或提交结果未知
+P1 --> P10 : F27 经初检的跨模块写入命令与请求上下文（含简介及安全确认）
+P10 --> P1 : F28 已核实业务事实、拒绝、回滚或提交结果未知
 P10 --> P11 : F29 事务范围、必要账号、请求或系统上下文
 P11 --> P10 : F30 锁内时间与操作上下文、事务结果或异常
 P11 --> DS9 : F31 ORM 加锁查询（id=1，FOR UPDATE）
@@ -83,9 +83,13 @@ DS8 --> P12 : F91 授权配置、运行日志及待恢复备份
 DS8 --> P1 : F92 受控 Web 与应用运行配置
 DS8 --> P9 : F93 周期任务使用的受控项目运行配置
 
+P9 --> P10 : F115 SYSTEM 提醒调度调用与分页参数
+P10 --> P9 : F116 经锁内重验的新增提醒计数或失败结果
+
 legend bottom
   完整流程、编号及信任边界以 docs/threat/dfd-level1.puml 为准。
+  两个每分钟 systemd timer 分别处理到期和提醒；部署模板及隔离恢复仍待云端验收。
   仅展示浏览器和运维入口、系统任务及公共事务主干。业务处理与逻辑存储见 DFD-02。
-  公网 HTTPS 到达 P1，运维人员通过独立受控 SSH 到达 P12。TB2、TB3 为逻辑边界。
+  公网 HTTPS 到 Nginx，经回环连接 Gunicorn；E4 经独立受控 SSH 到 P12。TB2、TB3 为逻辑边界。
 endlegend
 @enduml

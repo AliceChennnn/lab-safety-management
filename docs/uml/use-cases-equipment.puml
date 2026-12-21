@@ -18,8 +18,9 @@ title 设备与资格
 actor "本实验室成员（含负责人）" as M
 actor "本实验室负责人" as L
 rectangle "校园科研实验室安全与设备预约管理平台" {
+  usecase "UC-13 发现当地设备 / 查看状态" as u13q
   usecase "UC-08 分类 / 添加 / 普通编辑" as u08
-  usecase "UC-09 变更 / 审批安全策略" as u09
+  usecase "UC-09 预填目标 / 变更或审批安全策略" as u09
   usecase "UC-10 归档设备" as u10
   usecase "UC-11 申请资格" as u11
   usecase "UC-11 授予 / 重新授予 / 审批" as u11b
@@ -27,6 +28,7 @@ rectangle "校园科研实验室安全与设备预约管理平台" {
   usecase "校验当前授权及职责分离" as auth
   usecase "记录关键操作审计" as audit
 }
+M -- u13q
 L -- u08
 L -- u09
 L -- u10

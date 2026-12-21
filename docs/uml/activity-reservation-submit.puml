@@ -4,6 +4,8 @@ skinparam defaultFontSize 14
 skinparam shadowing false
 title 预约提交（UC-13）
 start
+:通过单设备周视图选择连续时间格，或手动填写起止时间;
+:确认设备及时间；推荐与预填不授予预约权;
 :检查格式、POST / CSRF、初步身份及对象范围;
 if (入口检查通过？) then (是)
 else (否)
@@ -43,6 +45,9 @@ switch (外层结果？)
 case (COMMITTED)
   :返回实际分支结果
 若为业务拒绝，保留独立到期事实，事务外尽力审计拒绝;
+  if (时段冲突？) then (是)
+    :在当前授权范围查询同类合法候选；可重新进入正常预约表单;
+  endif
 case (ROLLED_BACK)
   :报告已确认失败，事务外尽力审计
 到期事实可由后续合法检查补办;

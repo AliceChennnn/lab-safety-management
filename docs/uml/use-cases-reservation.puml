@@ -15,18 +15,22 @@ title 预约与使用登记
 actor "本实验室成员（含负责人）" as M
 actor "本实验室负责人" as L
 rectangle "校园科研实验室安全与设备预约管理平台" {
-  usecase "UC-13 查询时段 / 提交预约" as u13
+  usecase "UC-13 周视图 / 手动选时段 / 提交预约" as u13
+  usecase "UC-13 查询同类推荐" as u13b
   usecase "UC-14 人工审批 / 管理取消" as u14
   usecase "UC-14 取消本人未执行预约" as u14b
-  usecase "UC-15 开始本人使用" as u15
+  usecase "UC-15 检查状态 / 开始本人使用" as u15
   usecase "UC-16 确认结束本人使用" as u16
   usecase "UC-16 代为结束使用" as u16b
-  usecase "UC-17 处置异常使用" as u17
+  usecase "UC-17 查询当前使用 / 处置异常" as u17
   usecase "UC-18 报告设备故障" as u18
   usecase "校验当前使用授权" as auth
   usecase "记录成功审计" as audit
 }
 M -- u13
+M -- u13b
+u13b ..> u13 : <<extend>>\n[预约冲突]
+u13b ..> u15 : <<extend>>\n[前序占用受阻]
 L -- u14
 M -- u14b
 M -- u15

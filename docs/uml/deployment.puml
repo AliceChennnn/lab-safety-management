@@ -2,27 +2,35 @@
 skinparam defaultFontName Microsoft YaHei
 skinparam shadowing false
 skinparam defaultFontSize 13
-skinparam componentStyle rectangle
-title SD-08 华为云候选部署
-actor "浏览器" as Client
-actor "部署人员" as Ops
-node "华为云 ECS Ubuntu 22.04.5\n1核 / 1.7 GiB / 40 GB" as ECS {
- node "Nginx" as N
- node "非root Django应用进程\nPython 3.13独立venv\nuWSGI候选" as App
- node "系统调度器\nprocess_due_events" as S
- database "MySQL InnoDB\n独立项目库和账号\n仅回环监听" as DB
- artifact "受限配置 / 备份 / 运行日志" as C
+title SD-08 PR #85 部署架构（云端待验收）
+actor 浏览器 as Client
+actor 部署人员 as Ops
+node "Ubuntu ECS" as ECS {
+ node "Nginx / TLS / 限流" as N
+ node "systemd / lab-safety 非 root" {
+  node "Gunicorn 23.0.0 / Django WSGI\n2 sync workers" as App
+  node "每分钟到期与提醒 timer" as S
+  node "每日备份 timer" as B
+ }
+ database "MySQL / 独立生产库\n仅本机连接" as DB
+ artifact "current → release/app + venv" as Release
+ artifact "受限环境配置 / journal" as Config
+ artifact "受限备份目录 / 恢复验证库" as Backup
 }
-Client --> N : HTTPS 443（待配置）
-Ops --> ECS : 受控 SSH 22
-N --> App : Unix socket / loopback
-App --> DB : 本机3306 / ORM
-S --> DB : 同项目ORM / 公共锁
-App ..> C : 环境配置、日志
-Ops ..> C : 备份恢复 / 权限管理
+Client --> N : HTTPS 443
+Ops --> ECS : 受控 SSH
+N --> App : 127.0.0.1:8001
+App --> DB : 应用 DML 账号
+S --> DB : 应用账号 / 公共锁
+B --> DB : 备份账号
+B --> Backup : 03:30 / 保留14日
+Ops --> DB : 独立迁移 DDL 账号
+App ..> Release
+S ..> Release
+App ..> Config
+Ops ..> Backup : 独立恢复验证
 note bottom of ECS
-保留 Lab4 和系统 Python 3.10
-不暴露公网3306；不以root运行应用
-部署及HTTPS尚未验证
+开发 / 测试 / 生产隔离；保留 Lab4
+部署模板已入库，实际云端调度与恢复验收待完成
 end note
 @enduml

@@ -22,7 +22,7 @@ skinparam rectangle {
 ' 本图仅投影 ../threat/dfd-level1.puml 中已编号的图元与数据流。
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Django Web" as P1
+  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2
@@ -38,15 +38,15 @@ rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
     }
   }
 
-  usecase "P9 系统调度与周期任务\nprocess_due_events" as P9
+  usecase "P9 系统调度与周期任务\nsystemd timer\nprocess_due_events / send_business_reminders" as P9
   usecase "P11 公共事务 / 锁 / 上下文\ncommon" as P11
 
   rectangle "TB4 应用 / 同机 MySQL（数据访问）" <<trust>> {
     database "DS1 用户与 DB Session\nUser / django_session" as DS1
     database "DS2 组织\nLab / LabMembership\nLabCreationRequest / LabJoinRequest" as DS2
-    database "DS3 设备与资格\nEquipmentCategory / Equipment\nEquipmentPolicyRequest\nQualification / QualificationRequest" as DS3
-    database "DS4 预约 / 使用 / 故障\nReservation / ReservationSlot\nUsageRecord / ActiveUsage / UsageAnomaly\nFaultReport / ActiveFault" as DS4
-    database "DS5 请假\nLeaveRequest" as DS5
+    database "DS3 设备与资格\nEquipmentCategory / Equipment\nEquipmentPolicyRequest（含比较快照）\nQualification / QualificationRequest" as DS3
+    database "DS4 预约 / 使用 / 故障\nReservation / ReservationSlot\nUsageRecord / ActiveUsage / UsageAnomaly\nFaultReport / ActiveFault\nFaultBookingRecovery" as DS4
+    database "DS5 请假\nLeaveRequest / LeaveReservationCancellation" as DS5
     database "DS6 公告与通知\nAnnouncement / AnnouncementRevision\nNotification" as DS6
     database "DS7 审计\nAuditLog" as DS7
     database "DS9 全局写锁\nSystemWriteLock" as DS9
@@ -54,18 +54,18 @@ rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
 }
 
 P1 --> P2 : F5 凭据、认证入口类型、Session 与请求上下文
-P1 --> P3 : F6 授权组织查询与对象范围
-P1 --> P4 : F7 授权设备策略与资格查询
-P1 --> P5 : F8 授权预约、使用与故障查询
-P1 --> P6 : F9 授权请假查询
+P1 --> P3 : F6 授权组织与对象范围查询、工作台及负责人筛选
+P1 --> P4 : F7 授权设备发现、策略对比与资格查询
+P1 --> P5 : F8 授权周视图、时段推荐、预填及预约使用故障查询
+P1 --> P6 : F9 授权请假及历史取消影响查询
 P1 --> P7 : F10 公告与本人通知查询、允许的公告或已读输入
 P1 --> P8 : F11 授权审计查询范围与筛选条件
 P2 --> P1 : F16 认证结果、当前账号与 Session 状态
-P3 --> P1 : F17 授权组织视图与本人有限历史
-P4 --> P1 : F18 授权设备策略、资格视图与本人有限历史
-P5 --> P1 : F19 授权时段、预约、使用、故障视图与本人有限历史
-P6 --> P1 : F20 授权请假视图与本人有限历史
-P7 --> P1 : F21 授权公告、本人通知、安全目标信息及处理结果
+P3 --> P1 : F17 授权组织视图、有效负责人计数与本人有限历史
+P4 --> P1 : F18 授权设备发现、策略对比、资格视图与本人有限历史
+P5 --> P1 : F19 授权预约、时段格、候选设备、使用/故障及恢复历史
+P6 --> P1 : F20 授权请假、取消关联与有限历史
+P7 --> P1 : F21 授权公告、本人通知、重新授权的目标信息及处理结果
 P8 --> P1 : F22 白名单审计视图或拒绝结果
 P10 --> P11 : F29 事务范围、必要账号、请求或系统上下文
 P11 --> P10 : F30 锁内时间与操作上下文、事务结果或异常
@@ -75,14 +75,14 @@ P11 --> DS1 : F33 ORM 必要 User 行升序加锁请求
 DS1 --> P11 : F34 事务内锁定的账号记录
 P10 --> P2 : F35 锁内当前会话重验、已授权禁用或恢复命令
 P2 --> P10 : F36 当前身份、会话有效性、账号治理结果与影响账号
-P10 --> P3 : F37 组织治理命令、当前成员与负责人校验条件
+P10 --> P3 : F37 组织治理及简介编辑、当前成员与负责人校验条件
 P3 --> P10 : F38 当前实验室范围、成员关系、正式/有效负责人与变更事实
 P10 --> P4 : F39 设备与资格变更、范围及区间、失权策略待办处理条件
-P4 --> P10 : F40 当前开放状态、策略版本、完整区间资格与变更事实
-P10 --> P5 : F41 预约、开始或确认实际停止、代结束理由及故障核查条件
-P5 --> P10 : F42 未执行预约与时段、实际占用冲突、开放故障及首报结果
+P4 --> P10 : F40 当前开放状态、策略版本与比较快照、完整区间资格及变更事实
+P10 --> P5 : F41 预约、开始状态选择、实际停止确认、代结束理由及故障核查/恢复条件
+P5 --> P10 : F42 未执行预约与时段、实际占用冲突、开放故障、首报及恢复结果
 P10 --> P6 : F43 请假命令、有效区间及冲突查询条件
-P6 --> P10 : F44 当前请假、有效区间与审批或变更事实
+P6 --> P10 : F44 当前请假、有效区间与审批、实际取消影响事实
 P9 --> P10 : F55 SYSTEM 批次调用与到期处理范围
 P10 --> P9 : F56 批次结果、去重后的到期处理状态
 P10 --> P4 : F57 锁后时间、资格到期条件
@@ -90,22 +90,27 @@ P10 --> P5 : F58 锁后时间、预约到期与使用超时条件
 P10 --> P6 : F59 锁后时间、请假到期条件
 P2 --> DS1 : F60 ORM 账号与 Session 查询、哈希/状态/版本/会话变更
 DS1 --> P2 : F61 账号类型、哈希、状态、失败锁定及当前 Session
-P3 --> DS2 : F62 ORM 实验室、成员、角色、创建与加入申请查询及变更
-DS2 --> P3 : F63 实验室、成员、当前角色及组织申请记录
-P4 --> DS3 : F64 ORM 分类设备、策略申请与资格查询及变更
-DS3 --> P4 : F65 设备策略及版本、开放状态、资格与申请记录
-P5 --> DS4 : F66 ORM 预约时段、使用占用、异常及故障查询与变更
-DS4 --> P5 : F67 预约区间、时段占用、实际占用、异常及故障记录
-P6 --> DS5 : F68 ORM 请假范围查询、状态及有效区间变更
-DS5 --> P6 : F69 请假状态、有效区间及授权历史
+P3 --> DS2 : F62 ORM 实验室简介、成员、角色、创建与加入申请查询及变更
+DS2 --> P3 : F63 实验室、简介、成员、当前角色及组织申请记录
+P4 --> DS3 : F64 ORM 分类设备、策略申请及比较快照、资格查询及变更
+DS3 --> P4 : F65 设备策略及版本、开放状态、资格与申请快照
+P5 --> DS4 : F66 ORM 预约时段、使用占用、异常、故障及恢复历史查询与变更
+DS4 --> P5 : F67 预约区间、时段占用、实际占用、异常、故障及恢复记录
+P6 --> DS5 : F68 ORM 请假范围查询、状态、区间及取消关联写入
+DS5 --> P6 : F69 请假状态、有效区间及授权历史（含已核实取消数量）
 P7 --> DS6 : F70 ORM 范围查询、公告修订、通知去重及已读写入
 DS6 --> P7 : F71 授权公告与修订、本人通知及未读状态
 P8 --> DS7 : F72 ORM 白名单追加事件与范围查询
 DS7 --> P8 : F73 范围内审计记录
 
+P10 --> P7 : F79 协调事件键、接收者、安全快照及目标标识（含提醒）
+P7 --> P10 : F80 必要通知、提醒或系统公告的创建/去重结果
+P9 --> P10 : F115 SYSTEM 提醒调度调用与分页参数
+P10 --> P9 : F116 经锁内重验的新增提醒计数或失败结果
+
 legend bottom
   完整流程、编号及信任边界以 docs/threat/dfd-level1.puml 为准。
-  展示分发、协调、到期、公共事务和 ORM 存储映射。请求入口与协调层的 F27、F28 见 DFD-01。
+  展示分发、协调、到期/提醒、公共事务和 ORM 存储映射。请求入口与协调层的 F27、F28 见 DFD-01。
   详细撤权、故障、通知和审计事件见完整一层 DFD。
   TB1 圈示服务端部署；HTTPS 与受控 SSH 通道见 DFD-01。
   TB2、TB3 为逻辑边界。TB4 的存储是同一回环 MySQL 的逻辑分类。
