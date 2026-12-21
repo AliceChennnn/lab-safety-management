@@ -59,3 +59,28 @@ class GovernancePages(SimpleTestCase):
         response = self.client.get(reverse("org:membership_history"))
         self.assertContains(response, "&lt;past&gt;")
         self.assertNotContains(response, reverse("org:lab_home", args=[2]))
+
+    @patch("org.governance_views.active_labs_with_leader_counts")
+    def test_governance_table_filter_pagination_and_escape(self, source):
+        query = source.return_value
+        rows = [{"id": n, "name": "<lab>", "effective_leader_count": 0} for n in range(1, 22)]
+        query.filter.return_value.order_by.return_value.values.return_value = rows
+        url = reverse("org:governance_labs")
+        response = self.client.get(url, {"leaders": "unstaffed"})
+        query.filter.assert_called_once_with(effective_leader_count=0)
+        self.assertContains(response, 'class="data-table"')
+        self.assertContains(response, 'value="unstaffed" selected')
+        self.assertContains(response, 'class="status status--warning">无有效负责人')
+        self.assertContains(response, "&lt;lab&gt;")
+        self.assertContains(response, reverse("org:leaders", args=[1]))
+        self.assertContains(response, "?leaders=unstaffed&amp;page=2")
+        self.assertNotContains(response, reverse("org:leaders", args=[21]))
+        query.filter.reset_mock()
+        self.client.get(url, {"leaders": "staffed"})
+        query.filter.assert_called_once_with(effective_leader_count__gt=0)
+        query.filter.reset_mock()
+        query.order_by.return_value.values.return_value = []
+        response = self.client.get(url, {"leaders": "unknown"})
+        query.filter.assert_not_called()
+        self.assertContains(response, 'value="all" selected')
+        self.assertContains(response, "暂无符合筛选条件的实验室")

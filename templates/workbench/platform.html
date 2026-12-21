@@ -1,10 +1,10 @@
 <section class="card">
     <h2>平台治理 · {{ account.get_username }}</h2>
     <div class="metrics">
-        <a href="{% url 'org:governance_labs' %}">运行中实验室<strong>{{ labs.running }}</strong></a>
+        <a href="{% url 'org:governance_labs' %}?leaders=all">运行中实验室<strong>{{ labs.running }}</strong></a>
         <a href="{% url 'org:creation_review_list' %}">待审创建申请<strong>{{ pending_count }}</strong></a>
         <a href="{% url 'accounts:platform_accounts' %}">启用业务账号<strong>{{ enabled }}</strong></a>
-        <a href="{% url 'org:governance_labs' %}">无有效负责人实验室<strong>{{ labs.unstaffed }}</strong></a>
+        <a href="{% url 'org:governance_labs' %}?leaders=unstaffed">无有效负责人实验室<strong>{{ labs.unstaffed }}</strong></a>
     </div>
     <h2>治理待办</h2>
     {% if labs.unstaffed %}<p class="message message--warning">有 {{ labs.unstaffed }} 个运行中实验室缺少有效负责人，请核查负责人或账号状态。</p>{% endif %}
