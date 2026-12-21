@@ -40,5 +40,6 @@ urlpatterns = [
     path("me/labs/", views.my_labs, name="my_labs"),
     path("labs/", views.lab_discovery, name="lab_discovery"),
     path("labs/<int:lab_id>/overview/", views.lab_overview, name="lab_overview"),
+    path("labs/<int:lab_id>/description/edit/", views.edit_lab_description, name="edit_lab_description"),
     path("labs/<int:lab_id>/", views.lab_home, name="lab_home"),
 ]

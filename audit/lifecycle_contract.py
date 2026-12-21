@@ -12,6 +12,7 @@ _ORG = {
     "LAB_MEMBER_LEFT": ("LAB_MEMBERSHIP", ActorRole.MEMBER, {"status": "ACTIVE"}, {"status": "ENDED", "end_reason": "LEFT"}),
     "LAB_MEMBER_REMOVED": ("LAB_MEMBERSHIP", ActorRole.LEADER, {"status": "ACTIVE"}, {"status": "ENDED", "end_reason": "REMOVED"}),
     "LAB_DISSOLVED": ("LAB", ActorRole.PLATFORM_ADMIN, {"status": "ACTIVE"}, {"status": "ARCHIVED"}),
+    "LAB_DESCRIPTION_EDITED": ("LAB", ActorRole.LEADER, None, None),
 }
 
 # Rows with several allowed roles represent the same operation by an owner whose
@@ -41,6 +42,8 @@ def validate_fields(ctx, action, result, reason_code, target_id):
         if (not isinstance(ctx, OperationContext) or ctx.scope is not Scope.LAB
                 or reason_code not in (None, "")):
             raise ValueError("A verified lab operation is required.")
+        if action == "LAB_DESCRIPTION_EDITED" and target_id != ctx.lab_id:
+            raise ValueError("Description edit must identify its authorized lab.")
         return
     if not isinstance(ctx, DeniedAuditContext):
         raise ValueError("A verified denial context is required.")
@@ -57,6 +60,11 @@ def validate_payload(ctx, action, before, after):
         raise ValueError("Invalid lifecycle snapshot.")
     if action in _ORG:
         _, role, old, new = _ORG[action]
+        if action == "LAB_DESCRIPTION_EDITED":
+            if (ctx.actor_role is not role or before is not None
+                    or after != {"changed_fields": ["description"]}):
+                raise ValueError("Only the description field name is allowed.")
+            return
         if ctx.actor_role is not role or before != old or after != new:
             raise ValueError("Invalid organization transition.")
         return

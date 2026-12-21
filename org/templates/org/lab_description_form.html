@@ -1,0 +1,14 @@
+{% extends "workspace.html" %}
+{% block title %}编辑实验室简介 · {{ lab.name }}{% endblock %}
+{% block content %}
+    <h1>编辑实验室简介</h1>
+    <p>{{ lab.name }}</p>
+    <form class="card" method="post" action="{% url 'org:edit_lab_description' lab.id %}">
+        {% csrf_token %}
+        {% include "components/form_fields.html" %}
+        <div class="form-actions">
+            <button class="button" type="submit">保存修改</button>
+            <a class="button button--secondary" href="{% url 'org:lab_home' lab.id %}">取消</a>
+        </div>
+    </form>
+{% endblock %}

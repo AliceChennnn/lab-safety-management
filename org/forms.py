@@ -23,3 +23,10 @@ class ReviewRejectionForm(forms.Form):
     review_reason = RequiredText(
         label="驳回原因", max_length=500, strip=False, widget=forms.Textarea(attrs={"rows": 4}),
     )
+
+
+class LabDescriptionForm(forms.Form):
+    description = forms.CharField(
+        label="实验室简介", required=False, max_length=2000, strip=False,
+        widget=forms.Textarea(attrs={"rows": 6}), help_text="其他业务账号可查看简介，最多 2000 字符。",
+    )

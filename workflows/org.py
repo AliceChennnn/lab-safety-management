@@ -6,19 +6,23 @@ from dataclasses import replace
 from django.db.transaction import TransactionManagementError
 from django.utils import timezone
 
+from accounts.models import User
+from accounts.permissions import lock_session, revalidate_session
+from accounts.services import refresh_locked_session
 from audit import services as audit
 from audit.models import Result
 from audit.services import Action
-from common.context import DeniedAuditContext, RequestContext
+from common.context import DeniedAuditContext, OperationContext, RequestContext
 from common.enums import ActorRole, Scope
 from common.exceptions import (
-    AuthRequired, CommitOutcomeUnknown, ExpectedBusinessError, InvalidInput,
+    AccessDenied, AuthRequired, CommitOutcomeUnknown, ExpectedBusinessError, InvalidInput,
     PostCommitError, ServiceUnavailable, StateConflict,
 )
-from common.transactions import TransactionOutcome, business_savepoint
+from common.transactions import TransactionOutcome, business_savepoint, business_transaction, lock_users
 from notice import services as notice
 from org import services as org
-from org.models import LabCreationRequest, LabJoinRequest, LabRequestStatus
+from org.models import Lab, LabCreationRequest, LabJoinRequest, LabMembership, LabRequestStatus
+from org.permissions import require_lab_leader
 
 from .org_context import OperationEvidence, OrgOperation, PreparedOperation, prepare_operation_context
 
@@ -168,3 +172,50 @@ def reject_lab_join_request(
         request_ctx, OrgOperation.REVIEW_JOIN, Action.LAB_JOIN_REJECTED,
         org.reject_lab_join_request, lab_id=lab_id, request_id=request_id, review_reason=review_reason,
     )
+
+
+def edit_lab_description(*, request_ctx: RequestContext, lab_id: int, description: str) -> Lab:
+    if not isinstance(request_ctx, RequestContext):
+        raise InvalidInput()
+    org._validate_id(lab_id)
+    action = Action.LAB_DESCRIPTION_EDITED
+    evidence = OperationEvidence()
+    try:
+        with business_transaction(lab_ids=(lab_id,), request_id=request_ctx.request_id) as receipt:
+            evidence.receipt = receipt
+            lock_users(user_ids=(request_ctx.actor_id,))
+            lock_session(request_ctx)
+            lab = Lab.objects.select_for_update().filter(pk=lab_id).first()
+            list(LabMembership.objects.select_for_update().filter(
+                lab_id=lab_id, user_id=request_ctx.actor_id, status=LabMembership.Status.ACTIVE,
+            ).order_by("pk").values_list("pk", flat=True))
+            now = timezone.now()
+            user = revalidate_session(request_ctx, now=now)
+            role = ActorRole.PLATFORM_ADMIN if user.account_type == User.AccountType.ADMIN else ActorRole.BUSINESS_USER
+            evidence.identity = DeniedAuditContext(
+                user.pk, role, Scope.PLATFORM, None, now, request_ctx.request_id, request_ctx.source_ip,
+            )
+            if user.account_type != User.AccountType.BUSINESS:
+                raise AccessDenied()
+            require_lab_leader(user.pk, lab_id)
+            ctx = OperationContext(user.pk, ActorRole.LEADER, Scope.LAB, lab_id, now,
+                                   request_ctx.request_id, request_ctx.request_id, request_ctx.source_ip)
+            with business_savepoint():
+                refresh_locked_session(request_ctx, now=now)
+                updated = org.edit_lab_description(ctx=ctx, description=description)
+                if lab.description == updated.description:
+                    return updated
+                log = audit.record_event(
+                    ctx=ctx, action=action, target_type="LAB", target_id=lab_id, result=Result.SUCCESS,
+                    after_data={"changed_fields": ["description"]},
+                )
+                if log is None:
+                    raise ServiceUnavailable()
+                return updated
+    except (CommitOutcomeUnknown, PostCommitError):
+        raise
+    except Exception as error:
+        if not (isinstance(error, TransactionManagementError) and evidence.receipt is None):
+            with suppress(Exception):
+                _record_unsuccessful(request_ctx, action, evidence, None, error)
+        raise
