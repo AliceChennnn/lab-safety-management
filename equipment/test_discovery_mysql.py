@@ -1,3 +1,4 @@
+import html
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -153,6 +154,23 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
             search_miss, category_miss, health_miss, booking_miss, effective_health_miss, foreign_device,
         ):
             self.assertNotContains(response, excluded.asset_code)
+
+        fault_response = self.member_client.get(self.root + "devices/", {
+            "q": special,
+            "category": category.pk,
+            "status": Equipment.Status.SUSPECTED_FAULT,
+            "booking": "closed",
+        })
+        self.assertEqual(fault_response.status_code, 200)
+        fault_page = fault_response.context["page_obj"]
+        self.assertEqual(fault_page.paginator.count, 1)
+        self.assertEqual([row["id"] for row in fault_page], [health_miss.pk])
+        self.assertContains(fault_response, health_miss.asset_code)
+        for excluded in (
+            target, search_miss, category_miss, booking_miss, effective_health_miss, foreign_device,
+        ):
+            self.assertNotContains(fault_response, excluded.asset_code)
+
         self.assertEqual(
             list(Equipment.objects.order_by("pk").values_list(
                 "lab_id", "category_id", "asset_code", "name", "status", "booking_open",
@@ -165,10 +183,12 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
     def test_sqli_04_cross_lab_direct_list_access_denied_with_matching_search(self):
         """SQLI-04: a lab member cannot search another lab's equipment list directly."""
         special = "O'R\"illy \\ 50%_UV -- SELECT"
+        plain_name_marker = "SQLI04-PLAIN-NAME"
         foreign_lab = Lab.objects.create(name="Foreign SQLI04 lab", created_by=self.outside)
         foreign_category = EquipmentCategory.objects.create(lab=foreign_lab, name="Foreign SQLI04 optics")
         foreign_device = Equipment.objects.create(
-            lab=foreign_lab, category=foreign_category, name=f"Foreign target {special}",
+            lab=foreign_lab, category=foreign_category,
+            name=f"{plain_name_marker} Foreign target {special}",
             asset_code="SQLI04-FOREIGN", status=Equipment.Status.AVAILABLE, booking_open=True,
         )
         foreign_url = f"/labs/{foreign_lab.pk}/equipment/devices/"
@@ -183,9 +203,10 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
         denied = self.member_client.get(foreign_url, {"q": special})
         # Existing page contract hides an unauthorized lab resource as 404.
         self.assertEqual(denied.status_code, 404)
-        denied_body = denied.content.decode("utf-8", errors="replace")
+        denied_body = html.unescape(denied.content.decode("utf-8", errors="replace"))
         self.assertNotIn(foreign_device.asset_code, denied_body)
         self.assertNotIn(foreign_device.name, denied_body)
+        self.assertNotIn(plain_name_marker, denied_body)
         self.assertNotIn(foreign_category.name, denied_body)
 
         LabMembership.objects.create(lab=foreign_lab, user=self.outside, role="LEADER")
@@ -195,6 +216,10 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
         self.assertEqual(page.paginator.count, 1)
         self.assertEqual([row["id"] for row in page], [foreign_device.pk])
         self.assertContains(allowed, foreign_device.asset_code)
+        allowed_body = html.unescape(allowed.content.decode("utf-8", errors="replace"))
+        self.assertIn(plain_name_marker, allowed_body)
+        self.assertIn(foreign_device.name, allowed_body)
+        self.assertIn(foreign_category.name, allowed_body)
         self.assertEqual(
             list(Equipment.objects.order_by("pk").values_list(
                 "lab_id", "category_id", "asset_code", "name", "status", "booking_open",
