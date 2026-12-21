@@ -50,7 +50,7 @@
         <ul class="record-list">
             {% for reservation in impact.reservations %}
             <li><strong>{{ reservation.equipment_name_snapshot }}</strong> · {{ reservation.start_at|date:"Y-m-d H:i" }} 至 {{ reservation.end_at|date:"Y-m-d H:i" }}
-                {% if reservation.rebook_equipment_id %}<a class="button button--secondary button--compact" href="{% url 'reservation:availability' row.membership__lab_id reservation.rebook_equipment_id %}">重新预约</a>{% endif %}
+                {% if reservation.rebook_equipment_id %}<a class="button button--secondary button--compact" href="{% url 'reservation:week' row.membership__lab_id reservation.rebook_equipment_id %}">重新预约</a>{% endif %}
             </li>
             {% endfor %}
         </ul>

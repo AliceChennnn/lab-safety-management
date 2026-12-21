@@ -1,0 +1,6 @@
+# 仅由维护窗口内的迁移操作使用；复制到 /etc/lab-safety/migrator-my.cnf，权限 0600 root:root。
+[client]
+user=lab_safety_migrator
+password=CHANGE_ME_MIGRATOR_PASSWORD
+host=127.0.0.1
+port=3306

@@ -1,0 +1,106 @@
+{
+  "date": "2026-12-20",
+  "pr": 81,
+  "branch": "feature/reservation-week-view",
+  "scope": "PR #81 A 侧评审整改后本轮实际浏览器回归（review-remediation）",
+  "base_commit": "f91562fab4f614a9460c2e0cde409d1fad597f62",
+  "working_tree_fix": [
+    "reservation/templates/reservation/availability.html（补齐冲突时无同类设备推荐的显式空结果提示）",
+    "reservation/test_review_remediation_mysql.py（补充 availability 空推荐与推荐查询不可用回归断言）"
+  ],
+  "distinct_from_historical_evidence": "本目录及本文件是 2026-12-20 PR #81 评审整改后本轮实际浏览器证据；docs/verification/m4-b/merge-walkthrough.json、week-merge-mobile.png、week-prefill-merge-mobile.png、availability-conflict-merge-mobile.png、candidate-prefill-merge-mobile.png 以及更早的 week-desktop.png/week-mobile.png 等均为历史走查证据，未作为本轮证据引用或覆盖。",
+  "environment": {
+    "django": "PR #81 worktree local runserver against disposable MySQL 8.0/InnoDB instance",
+    "browser": "built-in Chromium browser (browser-operator)",
+    "viewport": "493x644",
+    "base_url": "http://127.0.0.1:62069",
+    "login_account": "member（测试一次性库本地账号）",
+    "database_disposable": true,
+    "cleanup": "本轮一次性 runserver 与临时 MySQL 已停止并清理（info 文件已删除，62069 无监听）"
+  },
+  "checks": [
+    {
+      "name": "invalid_and_nonexistent_dates_no_500",
+      "result": "pass",
+      "observed": "格式非法与格式正确但不存在的日期均进入“访问提示 / 输入无效，请检查后重试。”页面，未出现 HTTP 500 或异常堆栈：week?week=not-a-date、week?week=2026-02-30、reservations/new/?start_at=2026-12-22T25:00:00+08:00&end_at=2026-12-22T26:00:00+08:00、reservations/new/?start_at=2026-02-30T10:00:00+08:00&end_at=2026-02-30T11:00:00+08:00。",
+      "evidence": [
+        "review-invalid-week-format.png",
+        "review-invalid-week-date.png",
+        "review-invalid-create-format.png",
+        "review-invalid-create-date.png"
+      ]
+    },
+    {
+      "name": "week_slot_selection_then_conflict_enters_ordinary_create",
+      "result": "pass",
+      "observed": "周视图选择 2026-12-22 14:00 与 14:30 后自动填入 2026-12-22T14:00 至 15:00，slot_starts 为两个连续起点；向一次性库插入其他成员在该设备的 14:00-15:00 占用后点击周视图“正式提交预约”，进入普通预约页，提示“预约发生冲突，请核对时段或选择其他设备…已保留所选时段”，保留 14:00-15:00，页面不存在 input[name=slot_starts]，并展示同类设备推荐。",
+      "evidence": [
+        "review-week-slot-selected.png",
+        "review-week-conflict-landed-create.png"
+      ]
+    },
+    {
+      "name": "ordinary_create_manual_time_change_resubmit_without_stale_slot_starts",
+      "result": "pass",
+      "observed": "冲突落地页手动改为 2026-12-22 16:00-17:00 并点击“改时段并查询”，进入可用时段页显示“该时段无预约占用”与“下一步：确认预约”；继续确认页显示 16:00-17:00、无 slot_starts 字段、按钮“正式提交预约”；提交后跳转预约详情 /labs/1/my-reservations/6/，显示 2026-12-22 16:00 至 17:00、已批准。",
+      "evidence": [
+        "review-week-manual-modified-availability.png",
+        "review-week-manual-confirm.png",
+        "review-week-manual-resubmitted.png"
+      ]
+    },
+    {
+      "name": "query_confirm_submit_button_copy",
+      "result": "pass",
+      "observed": "可用时段查询页按钮为“下一步：确认预约”，确认预约页标题“确认预约”且按钮为“正式提交预约”，周视图提交表单按钮为“正式提交预约”；文案与行为区分正确。",
+      "evidence": [
+        "review-availability-next-step.png",
+        "review-confirm-page.png",
+        "review-week-view.png"
+      ]
+    },
+    {
+      "name": "recommendation_approval_mode_display",
+      "result": "pass",
+      "observed": "冲突查询展开“看同类设备”后，自动审批类别显示“同类备选设备（自动）· A-302 · 审批方式：自动审批”；人工审批类别显示“同类备选设备（人工）· A-304 · 审批方式：人工审批”。",
+      "evidence": [
+        "review-recommendation-auto.png",
+        "review-recommendation-manual.png"
+      ]
+    },
+    {
+      "name": "empty_and_unavailable_recommendation_messages",
+      "result": "pass",
+      "observed": "独占设备无同类候选时显示“当前没有符合条件的同类设备，可修改时段或返回设备列表查看其他设备。”；在一次性库临时 RENAME leave_leaverequest 表模拟推荐查询真实数据库异常时，页面显示“暂时无法查询同类设备（推荐查询暂时不可用），仍可修改时段。”，随后已恢复原表名并复验页面恢复。",
+      "evidence": [
+        "review-recommendation-empty.png",
+        "review-recommendation-unavailable.png"
+      ]
+    },
+    {
+      "name": "week_view_normal_selection_prefill_and_submit_regression",
+      "result": "pass",
+      "observed": "周视图展示 2026-12-21 至 2026-12-27、48×7 可预约时段与 2026-12-21 10:00/10:30 已占用；选择 2026-12-23 10:00 与 10:30 自动填入 2026-12-23T10:00 至 11:00，预填链接“核对并前往预约页”可见且仅含 URL 编码带时区参数 start_at=2026-12-23T10%3A00%3A00%2B08%3A00&end_at=2026-12-23T11%3A00%3A00%2B08%3A00；点击进入确认页预填 10:00-11:00、无 slot_starts、按钮“正式提交预约”；提交后跳转预约详情 /labs/1/my-reservations/7/，显示 2026-12-23 10:00 至 11:00、已批准。",
+      "evidence": [
+        "review-week-view.png",
+        "review-week-normal-selected.png",
+        "review-week-prefill-link.png",
+        "review-week-prefill-confirm.png",
+        "review-week-prefill-submitted.png"
+      ]
+    }
+  ],
+  "defect_found_and_fixed": {
+    "defect": "可用时段查询发生冲突且无同类设备推荐时，模板冲突分支仅 include alternatives partial，没有任何空结果提示。",
+    "fix": "availability.html 在冲突分支无 alternatives 且无 alternatives_unavailable 时显示空结果提示“当前没有符合条件的同类设备，可修改时段或返回设备列表查看其他设备。”",
+    "targeted_test": {
+      "command": "设置 LAB_SAFETY_REPO 指向 PR #81 worktree 后运行 reservation.test_review_remediation_mysql（真实隔离 MySQL，一次性测试库）",
+      "result": "5/5 通过，1.392 秒，0 失败/错误/跳过",
+      "coverage": "包含本次 availability 空推荐与推荐查询不可用断言"
+    }
+  },
+  "remaining_blockers": [
+    "C 侧开始受阻推荐实际页面入口及联调测试数据尚未提供，C 侧联调保持未完成；需求清单见 docs/verification/m4-b/c-blocked-start-integration.md",
+    "PR #81 / #82 等待 A/C 复核；未自行合并"
+  ]
+}

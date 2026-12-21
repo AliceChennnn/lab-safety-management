@@ -724,12 +724,15 @@ class LeaveWorkflowTests(BusinessMySQLTestCase):
         owner = self.browser(self.mine)
         current = reverse("leave:detail", args=[self.lab.pk, row.pk])
         history = reverse("leave:history_detail", args=[row.pk])
-        first_url = reverse("reservation:availability", args=[self.lab.pk, first.equipment_id])
-        second_url = reverse("reservation:availability", args=[self.lab.pk, second.equipment_id])
+        first_url = reverse("reservation:week", args=[self.lab.pk, first.equipment_id])
+        second_url = reverse("reservation:week", args=[self.lab.pk, second.equipment_id])
         first_detail = owner.get(reverse("reservation:my_detail", args=[self.lab.pk, first.pk]))
         self.assertContains(first_detail, "这笔预约因请假获批而取消")
         self.assertContains(first_detail, f'href="{current}"')
         self.assertContains(first_detail, f'href="{first_url}"')
+        week = owner.get(first_url)
+        self.assertContains(week, "预约周视图")
+        self.assertEqual(week.context["equipment"].pk, first.equipment_id)
         second_detail = owner.get(reverse("reservation:my_detail", args=[self.lab.pk, second.pk]))
         self.assertNotContains(second_detail, f'href="{second_url}"')
         for url in (current, history):
@@ -772,7 +775,7 @@ class LeaveWorkflowTests(BusinessMySQLTestCase):
         row = self.submit()
         leave.approve_leave(**self.args(row))
         owner = self.browser(self.mine)
-        slot = reverse("reservation:availability", args=[self.lab.pk, booking.equipment_id])
+        slot = reverse("reservation:week", args=[self.lab.pk, booking.equipment_id])
         pages = [
             (reverse("leave:history_detail", args=[row.pk]), "AS `rebook_equipment_id`"),
             (reverse("reservation:my_detail", args=[self.lab.pk, booking.pk]), "AS `a` FROM `equipment_equipment`"),

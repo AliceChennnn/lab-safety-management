@@ -11,9 +11,18 @@
 {% if result %}<p class="message {% if slot_conflict %}message--warning{% else %}message--info{% endif %}" role="status">{{ result }}</p>{% endif %}
 {% if slot_conflict %}
     <p class="form-actions"><a class="button button--secondary" href="#id_start_at">改时段</a></p>
-    {% include "reservation/alternatives.html" %}
+    {% if alternatives or alternatives_unavailable %}
+        {% include "reservation/alternatives.html" %}
+    {% else %}
+        <p class="muted">当前没有符合条件的同类设备，可返回设备列表查看其他设备或稍后再试。</p>
+    {% endif %}
 {% elif result or not form.is_bound %}
-    <p class="form-actions"><button class="button" type="submit" form="availability-interval" formaction="{% url 'reservation:create' lab.id equipment.id %}">提交预约</button></p>
+    <p class="form-actions">
+        <button class="button" type="submit" form="availability-interval" formaction="{% url 'reservation:create' lab.id equipment.id %}">下一步：确认预约</button>
+        <a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">查看周视图</a>
+    </p>
+{% else %}
+    <p class="form-actions"><a class="button button--secondary" href="{% url 'reservation:week' lab.id equipment.id %}">查看周视图</a></p>
 {% endif %}
 {% else %}
 <p class="message message--warning" role="status">{% if open_for_booking is None %}预约开放状态暂无法确认，请稍后再试。{% else %}当前设备未开放预约。{% endif %}</p>

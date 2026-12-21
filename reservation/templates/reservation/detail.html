@@ -21,7 +21,7 @@
     {% if qualification_action %}<p class="form-actions"><a class="button" href="{{ qualification_action.url }}">{{ qualification_action.label }}</a></p>{% endif %}
     {% if qualification_action.hint %}<p>{{ qualification_action.hint }}</p>{% endif %}
     {% if can_start %}<p class="form-actions"><a class="button" href="{% url 'usage:start' lab.id item.id %}">开始登记</a> · 提交时将重新校验当前条件。</p>{% endif %}
-    {% if can_find_slot %}<p>{% if rebook_open %}<a class="button button--secondary" href="{% url 'reservation:availability' lab.id item.equipment_id %}">{% if item.cancel_reason == 'LEAVE_APPROVED' %}重新预约{% else %}查询其他时段{% endif %}</a> {% endif %}<a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">选择其他设备</a></p>{% endif %}
+    {% if can_find_slot %}<p>{% if rebook_open %}<a class="button button--secondary" href="{% url 'reservation:week' lab.id item.equipment_id %}">{% if item.cancel_reason == 'LEAVE_APPROVED' %}重新预约{% else %}查询其他时段{% endif %}</a> {% endif %}<a class="button button--secondary" href="{% url 'equipment:equipment_list' lab.id %}">选择其他设备</a></p>{% endif %}
     {% if item.usagerecord %}<p class="form-actions"><a class="button button--secondary" href="{% url 'usage:my_detail' lab.id item.usagerecord.id %}">查看使用记录</a></p>{% endif %}
 {% endif %}
 {% if can_review %}

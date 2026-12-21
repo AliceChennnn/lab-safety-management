@@ -22,7 +22,8 @@
     {% endif %}
     <p class="muted">当前状态仅供参考，预约及开始使用时仍需重新校验。</p>
     <p class="form-actions">
-        {% if item.status != 'ARCHIVED' %}<a class="button" href="{% url 'reservation:availability' lab.id item.id %}">查询预约时段</a>{% endif %}
+        {% if item.status != 'ARCHIVED' %}<a class="button" href="{% url 'reservation:week' lab.id item.id %}">预约周视图</a>{% endif %}
+        {% if item.status != 'ARCHIVED' %}<a class="button button--secondary" href="{% url 'reservation:availability' lab.id item.id %}">查询预约时段</a>{% endif %}
         <a class="button button--secondary" href="{% url 'fault:device_status' lab.id item.id %}">故障状态</a>
         {% if item.status != 'ARCHIVED' %}<a class="button button--secondary" href="{% url 'fault:report' lab.id %}?equipment_id={{ item.id }}">报告故障</a>{% endif %}
     </p>
