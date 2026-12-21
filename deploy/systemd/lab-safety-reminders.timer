@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Lab Safety Management business reminders every minute
+Documentation=https://github.com/AliceChennnn/lab-safety-management
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Unit=lab-safety-reminders.service
+Persistent=false
+
+[Install]
+WantedBy=timers.target

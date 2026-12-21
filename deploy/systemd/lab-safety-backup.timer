@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Lab Safety Management MySQL backup daily
+Documentation=https://github.com/AliceChennnn/lab-safety-management
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+AccuracySec=1min
+Persistent=true
+Unit=lab-safety-backup.service
+
+[Install]
+WantedBy=timers.target
