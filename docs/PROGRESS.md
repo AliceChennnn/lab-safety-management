@@ -1,5 +1,36 @@
 # 项目进度与任务跟踪
 
+## 2026-12-21 M4 主线集成 #81、#82、#83
+
+- #81 已合入 main `36b461b`；#82 在原分支同步 #81，保留双方工程记录，部署配置 28/28、脚本本地模拟测试通过，经 A 授权合并至 `fb42a5b`。M4.B01 保持 IN_PROGRESS，云端预检、实际部署、HTTPS、备份恢复及回滚验证仍待执行。
+- #83 原分支 `feature/m4-a-lab-description` 同步 `fb42a5b`，仅 PLAN 和 PROGRESS 有文本冲突，保留 A/B/C 历史验收记录及当前接口契约。简介编辑业务、幂等审计、权限校验与专项测试相比原分支没有变化。A 授权集成合并，B 侧反馈已整改；正式合并状态见 [PR #83](https://github.com/AliceChennnn/lab-safety-management/pull/83)。
+- 合流后运行下方 12 月 20 日记录的离线回归（210/210，3.332 秒），真实 MySQL 回归在原命令上追加 `accounts.test_proxy_ip_mysql`（130/130，157.735 秒），均 0 失败、0 错误、0 跳过。Django `check`、实库 `makemigrations --check --dry-run` 和 `git diff --check` 通过。独立 MySQL 8.0.46/InnoDB 临时测试库及实例已清理。未执行云端验收、全量冻结版本回归及 #84 工作。
+
+## 2026-12-21 M4.A-3.5 PR #83 B 侧评审整改（TESTED，待复审）
+
+- 在原 `feature/m4-a-lab-description@33d3b5f` 上调整简介编辑幂等语义。原事务锁序、身份与 Session 重验、负责人和实验室状态校验、输入校验及 Session 续期机制继续适用。验证通过后精确比较简介字符串，相同内容正常返回且不执行简介 UPDATE、不新增 `LAB_DESCRIPTION_EDITED` 成功审计；实际修改与成功审计原子提交。成功快照严格为 `{"changed_fields":["description"]}`，拒绝空数组；设备编辑审计口径保持原样。
+- 新增 2 项 MySQL 专项测试，核对直接保存原值、变更后重复保存及恢复原值的实际 UPDATE 和成功审计次数，验证空格及换行均计为变更。补充普通成员、跨实验室账号、管理员及免职后相同简介提交拒绝，双连接锁等待后免职的测试使用相同原值；离线契约覆盖空 `changed_fields` 拒绝，保留实际修改时成功审计失败回滚测试。
+- 使用下方 12 月 20 日记录中的两组定向回归命令复跑整改版。Windows Python 3.13.1 / Django 5.2.20 离线 **210/210 通过（2.733 秒）**；独立 MySQL 8.0.46/InnoDB **125/125 通过（146.718 秒）**，均 0 失败、0 错误、0 跳过。Django `check`、实库 `makemigrations --check --dry-run`（No changes detected）和 `git diff --check` 通过。临时测试实例及测试库已清理。12 月 20 日人工网页验收与本地 123 项复验仍对应原版本，本次整改待 B 复审。
+
+## 2026-12-20 M4.A-3.5 实验室简介维护（TESTED，A 人工验收通过）
+
+- A 在 `feature/m4-a-lab-description` 基于 `origin/main@f221ffd`（#80 合并提交）实施，#79 已合并。#81 周视图、#82 部署准备均开放，交叉文件为 PLAN、PROGRESS（#81 另含 interfaces）；本项使用原公共 CSS 和导航。新增审计契约见 [interfaces §4](interfaces.md#m4a-35-实验室简介维护83-幂等契约)，待 B 核对。
+- 实验室首页为有效当地 LEADER 提供简介编辑，复用 `Lab.description`，最多 2000 字符、可为空并保留空白。GET/HEAD 读取，POST 严格字段白名单及 CSRF。公共事务按锁序重验 Session、身份、实验室状态和成员关系，业务和 `LAB_DESCRIPTION_EDITED` 审计原子提交；审计仅记录变化字段名。无模型、迁移及依赖变更。追踪 UC-07，BR-AUTH-02、BR-ORG-01/02/08/14/17/18，SEC-REQ-04/05/06/12/13/14/15/17/18/20/21。
+- Windows 项目 `.venv`（Python 3.13.1、Django 5.2.20），以下离线专项与 ORG、账号及 AUDIT 回归 **210/210 通过（2.734 秒，0 失败、0 错误、0 跳过）**。包含 3 项新增离线测试。Django `check` 通过。
+
+```powershell
+python manage.py test org.test_lab_description org.test_permissions org.test_governance org.test_navigation org.test_page_urls org.test_page_forms org.test_join_pages org.test_governance_pages org.test_lab_creation_services org.test_lab_join_services org.test_approvals workflows.test_org workflows.test_org_context workflows.test_governance accounts.tests accounts.test_authentication accounts.test_inputs audit.tests audit.test_org audit.test_announcement_contract audit.test_fault_closed_contract audit.test_qualification_contract --noinput -v 1
+```
+
+- 使用本机 MySQL 8.0.46 程序、独立临时数据目录及随机本机端口，专用测试账号连接 InnoDB 测试库，以下专项及回归 **123/123 通过（153.341 秒，0 失败、0 错误、0 跳过）**，包含 10 项新增 MySQL 测试。覆盖保存、可见范围、CSRF、超长及非法输入、字段白名单、旧表单失权、两连接全局锁等待中免职后的拒绝、成功审计失败回滚。`makemigrations --check --dry-run` 实库执行无变更。测试库及临时实例已清理。
+
+```powershell
+python manage.py test org.test_lab_description_mysql org.test_lab_pages_mysql org.test_creation_pages_mysql org.test_join_pages_mysql org.test_governance_mysql org.test_permissions_mysql workflows.test_org_mysql workflows.test_org_atomicity_mysql audit.test_org_mysql audit.test_org_leave_m3_mysql accounts.test_account_pages_mysql --noinput -v 1
+```
+
+- 独立临时 Django/MySQL 服务与 Chrome 无头浏览器，通过真实 HTTP、真实登录和 DOM 操作验证负责人进入编辑、预填、取消、超长输入的就地错误及原值保留、纠正保存、多行及脚本文字的安全显示、普通成员读取最新简介且无编辑入口。编辑页、错误页和长正文首页均在 320/390/1280px 实际视口检测无横向溢出，按钮无下划线。临时服务、数据库及浏览器配置已清理。此为自动业务走查。A 随后确认网页人工查看效果通过，并报告本地 MySQL 回归 123/123 通过（153.959 秒，OK）；未单独记录键盘操作结果。
+- `python -m bandit -q org/forms.py org/services.py org/views.py org/urls.py workflows/org.py audit/services.py audit/lifecycle_contract.py` 报告 1 项既有 B105 LOW/MEDIUM（`audit/services.py` 的动作名 `AUTH_CHANGE_PASSWORD`，与基点相同）；其余 6 个文件定向检查退出码 0，新增代码无报告项。`git diff --check` 通过。A 本地验收已通过，授权提交并推送功能分支，待 B/C 人工评审及合并。
+
 ## 2026-12-21 PR #82 主线集成复验
 
 - 合入 `origin/main@36b461b`（#81 已合并），手工合并 PLAN、PROGRESS 的双方记录，保留周视图及部署准备、两轮部署整改证据。接口文档随主线同步。部署配置测试 28/28 通过（10.823 秒），Git Bash 脚本语法检查及部署脚本本地模拟测试通过；Windows 跳过 Linux 文件权限位断言。`git diff --check` 通过。M4.B01 仍为 IN_PROGRESS，云端只读预检、实际 Linux 部署、HTTPS、备份恢复及回滚演练待执行。

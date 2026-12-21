@@ -1,10 +1,11 @@
+from django.contrib import messages
 from django.core.paginator import Paginator
 from django.shortcuts import redirect, render
 
-from common.exceptions import ResourceNotFound, StateConflict
+from common.exceptions import InvalidInput, ResourceNotFound, StateConflict
 from common.page_responses import ObjectAccessDenied, business_read_page, protected_page
 from org import selectors
-from org.forms import LabCreationRequestForm, ReviewRejectionForm
+from org.forms import LabCreationRequestForm, LabDescriptionForm, ReviewRejectionForm
 from org.models import LabRequestStatus
 from org.permissions import require_lab_leader, require_lab_member
 from workflows import org as workflow
@@ -133,6 +134,24 @@ def _leader_lab(user_id, lab_id):
     lab = _member_lab(user_id, lab_id)
     require_lab_leader(user_id, lab_id)
     return lab
+
+
+@protected_page("org/lab_description_form.html", methods=("GET", "HEAD", "POST"),
+                post_scope=_leader_lab, not_found_denial=True,
+                result_list="org:lab_home", result_params=("lab_id",), result_label="查看实验室首页")
+def edit_lab_description(request, *, lab_id, user_id=None, request_ctx=None, scope=None):
+    if request.method != "POST":
+        lab = _leader_lab(user_id, lab_id)
+        return {"lab": lab, "form": LabDescriptionForm(initial={"description": lab["description"]})}
+    if (request.FILES or set(request.POST) - {"csrfmiddlewaretoken", "description"}
+            or len(request.POST.getlist("description")) != 1):
+        raise InvalidInput()
+    form = LabDescriptionForm(request.POST)
+    if not form.is_valid():
+        return render(request, "org/lab_description_form.html", {"lab": scope, "form": form}, status=400)
+    workflow.edit_lab_description(request_ctx=request_ctx, lab_id=lab_id, **form.cleaned_data)
+    messages.success(request, "实验室简介已保存。")
+    return redirect("org:lab_home", lab_id=lab_id)
 
 
 def _join_review_scope(*, user_id, lab_id, request_id):

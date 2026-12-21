@@ -25,5 +25,8 @@
     <section class="card">
         <h2>实验室简介</h2>
         <p>{{ lab.description|default:"暂无简介"|linebreaksbr }}</p>
+        {% if role == "LEADER" %}
+            <a class="button button--secondary" href="{% url 'org:edit_lab_description' lab.id %}">编辑简介</a>
+        {% endif %}
     </section>
 {% endblock %}
