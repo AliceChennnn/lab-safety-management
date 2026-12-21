@@ -7,27 +7,15 @@ set -euo pipefail
 # 校验失败不创建恢复库或导入数据；不自动删除临时库，失败后保留现场供人工排查。
 # 用法：restore-verify.sh --create <backup.sql.gz> <lab_safety_restore_YYYYMMDD>
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/lib/backup-verify.sh"
+
 ADMIN_CONFIG="${RESTORE_ADMIN_MY_CNF:-/etc/lab-safety/restore-admin-my.cnf}"
 PRODUCTION_DATABASE="${MYSQL_DATABASE:-lab_safety_prod}"
 
 usage() {
   echo "用法：$0 --create <backup.sql.gz> <lab_safety_restore_YYYYMMDD>" >&2
   exit 2
-}
-
-normalize_permissions_for_check() {
-  # 备份与校验文件不得是符号链接，且不得允许组/其他用户写入。
-  local path="$1" label="$2" mode
-  if [[ -L "$path" ]]; then
-    echo "${label}不能是符号链接：$path" >&2
-    exit 1
-  fi
-  if mode="$(stat -c '%a' -- "$path" 2>/dev/null)"; then
-    if (( (8#$mode & 8#022) != 0 )); then
-      echo "${label}不得允许组或其他用户写入：$path (mode $mode)" >&2
-      exit 1
-    fi
-  fi
 }
 
 if [[ "${1:-}" != "--create" || "$#" -ne 3 ]]; then
@@ -52,44 +40,13 @@ if [[ "$restore_db" == "$PRODUCTION_DATABASE" || "$restore_db" == *lab4* ]]; the
   echo "拒绝覆盖生产库或 legacy lab4 数据库名称。" >&2
   exit 1
 fi
-normalize_permissions_for_check "$backup_file" "备份文件"
+normalize_permissions_for_check "$backup_file" "备份文件" || exit 1
 
-checksum_file="${backup_file}.sha256"
-if [[ -L "$checksum_file" || ! -r "$checksum_file" || ! -f "$checksum_file" ]]; then
-  echo "缺少或不可读备份校验文件：$checksum_file" >&2
+if ! verify_backup_checksum_binding "$backup_file"; then
   exit 1
 fi
-normalize_permissions_for_check "$checksum_file" "校验文件"
-
-# checksum 文件必须恰好包含一条 SHA-256 记录，且记录的文件名必须等于待恢复文件 basename。
-mapfile -t checksum_lines < "$checksum_file"
-if [[ ${#checksum_lines[@]} -ne 1 ]]; then
-  echo "备份校验文件格式异常：必须且只能包含一条 SHA-256 记录。" >&2
-  exit 1
-fi
-checksum_line="${checksum_lines[0]}"
-if [[ ! "$checksum_line" =~ ^([0-9a-fA-F]{64})\ [\ *](.+)$ ]]; then
-  echo "备份校验文件格式异常：应为 '<64位SHA-256>  <文件名>'。" >&2
-  exit 1
-fi
-expected_hash="${BASH_REMATCH[1]}"
-expected_hash="${expected_hash,,}"
-checksum_target="${BASH_REMATCH[2]}"
-backup_name="$(basename -- "$backup_file")"
-if [[ "$checksum_target" != "$backup_name" || "$checksum_target" == */* || "$checksum_target" == ".." || "$checksum_target" == "." ]]; then
-  echo "备份校验文件绑定不匹配：期望文件名 ${backup_name}，实际为 ${checksum_target}。" >&2
-  exit 1
-fi
-
-verify_backup_digest() {
-  local actual
-  actual="$(sha256sum -- "$backup_file" | awk '{print tolower($1)}')"
-  if [[ "$actual" != "$expected_hash" ]]; then
-    echo "备份文件 SHA-256 校验失败。" >&2
-    return 1
-  fi
-}
-if ! verify_backup_digest; then
+expected_hash="$VERIFIED_BACKUP_HASH"
+if ! verify_backup_digest "$backup_file" "$expected_hash"; then
   exit 1
 fi
 backup_identity="$(stat -Lc '%d:%i' -- "$backup_file" 2>/dev/null || true)"
@@ -110,7 +67,7 @@ if [[ -n "$backup_identity" && "$(stat -Lc '%d:%i' -- "$backup_file" 2>/dev/null
   echo "备份文件在校验后被替换，拒绝恢复。" >&2
   exit 1
 fi
-if ! verify_backup_digest; then
+if ! verify_backup_digest "$backup_file" "$expected_hash"; then
   exit 1
 fi
 
@@ -122,7 +79,7 @@ if [[ -n "$backup_identity" && "$(stat -Lc '%d:%i' -- "$backup_file" 2>/dev/null
   echo "备份文件在恢复前被替换；临时库 ${restore_db} 未自动删除，请人工核对。" >&2
   exit 1
 fi
-if ! verify_backup_digest; then
+if ! verify_backup_digest "$backup_file" "$expected_hash"; then
   echo "备份文件在恢复前发生变化；临时库 ${restore_db} 未自动删除，请人工核对。" >&2
   exit 1
 fi
