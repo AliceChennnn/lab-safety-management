@@ -1,5 +1,5 @@
 # 仅用于独立生产虚拟环境；A 侧已于 2026-12-20 原则上确认 Gunicorn 方案（非正式评审/云端验收），目标 Linux 环境安装与实测待维护窗口执行，不修改开发依赖。
 # 使用 Python 3.13；requirements.txt 的 Django/mysqlclient 均为精确版本，
-# Gunicorn 也固定精确版本；安装后执行 pip check 并保存 pip freeze 证据。
+# Gunicorn 固定为维护方 SECURITY.md 明确列为受支持的稳定版本；安装后执行 pip check 并保存 pip freeze 证据。
 -r ../requirements.txt
-gunicorn==23.0.0
+gunicorn==26.0.0

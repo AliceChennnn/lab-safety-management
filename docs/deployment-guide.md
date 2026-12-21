@@ -439,7 +439,7 @@ readlink -f /opt/lab-safety/current
 
 从 `deploy/systemd/` 复制以下模板到 `/etc/systemd/system/`，按实际路径/端口核对后再启用：
 
-- `lab-safety-web.service`：以 `lab-safety` 非 root 运行；`WorkingDirectory=/opt/lab-safety/current/app`；Gunicorn 路径 `/opt/lab-safety/current/venv/bin/gunicorn`；2 个 sync worker（若内存紧张可改为 1 个，需经确认并记录）；绑定 `127.0.0.1:8001`；超时 30s；日志写入 journal；`ProtectSystem=strict`、`PrivateTmp`、内存限制 512M。
+- `lab-safety-web.service`：以 `lab-safety` 非 root 运行；`WorkingDirectory=/opt/lab-safety/current/app`；Gunicorn 路径 `/opt/lab-safety/current/venv/bin/gunicorn`；2 个 sync worker（若内存紧张可改为 1 个，需经确认并记录）；绑定 `127.0.0.1:8001`；超时 30s；日志写入 journal；`ProtectSystem=strict`、`PrivateTmp`、内存限制 512M。Gunicorn 26.0.0 默认启用本地控制 socket，而服务以只读的 `/opt/lab-safety` 为家目录并启用 `ProtectSystem=strict`，因此显式添加 `--no-control-socket`，避免启动时报控制 socket 目录不可写并减少本地管理面。
 - `lab-safety-due-events.service` + `.timer`：每分钟执行 `/opt/lab-safety/current/venv/bin/python /opt/lab-safety/current/app/manage.py process_due_events --batch-size 25 --max-batches 10 --settings=config.production_settings`，负责业务自然到期；单次超时 50s；服务为 oneshot。
 - `lab-safety-reminders.service` + `.timer`：每分钟执行 `/opt/lab-safety/current/venv/bin/python /opt/lab-safety/current/app/manage.py send_business_reminders --batch-size 25 --settings=config.production_settings`，独立于 Web 请求和自然到期任务；单次超时 50s；服务为 oneshot。
 - `lab-safety-backup.service` + `.timer`：以 `lab-safety` 非 root 身份每日 03:30 执行 `/opt/lab-safety/current/app/deploy/scripts/backup-mysql.sh`，写入 `/var/backups/lab-safety`；只读取 `/etc/lab-safety/backup-my.cnf`；不加载 Web 环境变量文件。

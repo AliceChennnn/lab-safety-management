@@ -406,6 +406,7 @@ class DeploymentTemplateTests(unittest.TestCase):
             "--bind 127.0.0.1:8001",
             "--workers 2",
             "--forwarded-allow-ips 127.0.0.1",
+            "--no-control-socket",
             "EnvironmentFile=/etc/lab-safety/lab-safety.env",
             "Environment=DJANGO_SETTINGS_MODULE=config.production_settings",
         ):
@@ -543,7 +544,7 @@ class DeploymentTemplateTests(unittest.TestCase):
                 self.assertIn(fragment, rollback)
 
         requirements = read_text(DEPLOY / "requirements-production.txt")
-        self.assertIn("gunicorn==23.0.0", requirements)
+        self.assertIn("gunicorn==26.0.0", requirements)
         self.assertIn("-r ../requirements.txt", requirements)
 
         expected_python_entrypoints = {
