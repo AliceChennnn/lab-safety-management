@@ -776,7 +776,27 @@ C 在公共写锁及收件人、实际对象锁内重新核验，按 `SYSTEM / L
 - A 的业务用户工作台可链接 `reverse("usage:current")`，无需当前实验室 ID。页面从登录账号取本人当前有效成员关系，结束登记和报告故障入口重新验证具体实验室、对象和身份。当地负责人监控继续使用 `usage:manage_list`。
 - B 的设备预约入口在出现时段冲突时，可调用 `reservation.recommendations.recommend_for_reservation_conflict(*, user_id, lab_id, equipment_id, start_at, end_at, now)`。调用方从已认证请求取用户、从路由取实验室和设备、从合法预约表单取时段，`now` 由服务器采样。
 - C 的开始受阻入口使用同模块的 `recommend_for_blocked_start(*, user_id, lab_id, reservation_id, now, start_at=None, end_at=None)`。查询核实本人已批准预约处在开始窗口内，且阻断原因确为实际占用。未另选时段时尝试原区间，已不合法则返回空列表。另选的起止须成对、落在原预约内，且仍是可重新预约的未来时段。
-- 两个查询都只返回同实验室、同类别、符合条件的其他设备，最多 5 台。每项包含 `equipment_id`、`name`、`location`、`approval_mode`、`start_at`、`end_at`。推荐只读，空列表表示当前无适用推荐，权限异常沿用原页面映射。成员自行选择后，由 B 的正常预约入口 `reservation:create` 预填时间并在提交时重新校验。原预约和实际占用保持原有生命周期。页面跳转待 B 的预填入口联验。
+- 两个查询都只返回同实验室、同类别、符合条件的其他设备，最多 5 台。每项包含 `equipment_id`、`name`、`location`、`approval_mode`、`start_at`、`end_at`。推荐只读，空列表表示当前无适用推荐，权限异常沿用原页面映射。成员自行选择后，由 B 的正常预约入口 `reservation:create` 预填时间并在提交时重新校验。原预约和实际占用保持原有生命周期。
+
+### M4 预约周视图与推荐预填跳转（B 提供）
+
+| 入口 | 路由与参数 |
+| --- | --- |
+| 单设备预约周视图 | `reservation:week`，路径 `/labs/<lab_id>/equipment/<equipment_id>/week/`。可选查询参数 `week=YYYY-MM-DD`，规范到该日期所在周的周一；非法、重复或额外参数返回 400。页面按本地时区（Asia/Shanghai）展示周一至周日、每日 48 个 30 分钟时段，支持上一周、下一周和返回本周。 |
+| 正常预约表单预填 | `reservation:create`，路径 `/labs/<lab_id>/equipment/<equipment_id>/reservations/new/`。GET 仅接受成对查询参数 `start_at`、`end_at`，规范值为 URL 编码的带时区 ISO 8601 时间；兼容旧版 `datetime-local` 无时区值（按当前本地时区补全）；缺一、重复、非法、未知参数或结束不晚于开始返回 400。 |
+
+- 目标设备通过路由中的 `equipment_id` 指定；预填只初始化页面表单，不创建预约，不改变当前设备开放、实际占用或预约记录。POST 仍由原 `workflows.reservation.submit_reservation` 在服务端锁内重新校验实验室权限、资格、已批准请假、设备开放、故障、实际占用和时段冲突。
+- 两个推荐场景统一使用同一跳转格式：预约提交因时段冲突返回 409 时，B 调用 `recommend_for_reservation_conflict` 生成同类设备链接；可用性查询冲突和创建页冲突推荐共用 `reservation.prefill.create_prefill_url(*, lab_id, equipment_id, start_at, end_at)`；C 的开始受阻入口调用 `recommend_for_blocked_start` 取得推荐后也使用同一函数生成链接。生成格式由 `reservation.prefill.prefill_query` 统一，只包含 URL 编码的 `start_at` 与 `end_at`；不得携带 `slot_starts`、其他表单字段或用户隐私数据。
+- 示例（Asia/Shanghai）：
+
+```text
+/labs/1/equipment/2/reservations/new/?start_at=2026-12-21T10%3A00%3A00%2B08%3A00&end_at=2026-12-21T11%3A00%3A00%2B08%3A00
+```
+
+- 规范生成值始终为 URL 编码后的带时区 ISO 8601（如 `2026-12-21T10:00:00+08:00`，编码后 `2026-12-21T10%3A00%3A00%2B08%3A00`）；页面输入框仍以本地 `datetime-local` 显示，并兼容旧版无时区查询值。周视图的连续选段通过可选隐藏字段 `slot_starts` 提交逗号分隔的 30 分钟时段起点；契约要求严格按用户提交顺序排列、严格升序、不重复、相邻起点恰好间隔 30 分钟且首尾与 `start_at`/`end_at` 一致，实现不得通过静默排序接受乱序输入。普通手填时间可不带该字段。周视图可选时段另提供同契约的预约页预填链接；可用性查询页的冲突推荐链接也使用规范预填格式。页面当前占用和开放状态仅供参考，正式预约与开始使用仍由服务端重新校验。
+- 周视图选段提交失败后进入普通预约创建页时，必须移除失效的 `slot_starts` 隐藏选段数据，普通表单以用户当前手动输入的开始和结束时间为准；周视图提交仍严格验证选段连续性、顺序、去重及与起止一致。日期/时间解析、时区和运算遇非法格式、格式正确但实际不存在日期（如 `2026-02-30`、非闰年 2 月 29 日）、非法月/日/时/分或超范围转换，统一转为 `InvalidInput`/页面 400 安全提示，不产生 HTTP 500，也不得捕获所有 `Exception` 掩盖程序错误。
+- 查询可用时段页按钮文案为“下一步：确认预约”，仅跳转/进入预约确认页；确认页按钮文案为“正式提交预约”，周视图页按钮为“正式提交预约”，实际提交行为不变。同类设备推荐展示 `approval_mode` 对应“人工审批（MANUAL）/自动审批（AUTO）/暂无法确认”，复用设备审批策略口径不新增规则；无推荐结果明确显示“当前没有符合条件的同类设备”，推荐查询不可用时明确显示“推荐查询暂时不可用”，不泄露其他成员预约、使用或身份信息。
+- 需 C 联调确认：C 的开始受阻推荐页使用上述 `create_prefill_url`（不自行拼接无时区 `datetime-local` 查询串），点击推荐设备后进入 B 的 `reservation:create` 并预填原时段；提交时仍由 B 的服务层重新校验权限、资格、请假、设备开放、故障和冲突。C 侧页面不得依赖 B 的预填作为授权或成功凭据。截至本轮整改，C 当前 `usage` 页面尚无开始受阻推荐入口/推荐列表渲染，B 已完成 `recommend_for_blocked_start` 与预填链接服务侧测试，实际页面联调待 C 提供入口与测试数据，不修改 C 业务分支。
 
 ### 基础占用与故障接口
 

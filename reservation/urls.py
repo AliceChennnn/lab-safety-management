@@ -11,6 +11,7 @@ object_id = "<int:reservation_id>/"
 
 urlpatterns = [
     path(equipment + "availability/", views.availability, name="availability"),
+    path(equipment + "week/", views.week, name="week"),
     path(equipment + "reservations/new/", views.create, name="create"),
     path(mine, views.mine, name="mine"),
     path(mine + object_id, views.my_detail, name="my_detail"),

@@ -1,5 +1,9 @@
 # 项目进度与任务跟踪
 
+## 2026-12-21 PR #82 主线集成复验
+
+- 合入 `origin/main@36b461b`（#81 已合并），手工合并 PLAN、PROGRESS 的双方记录，保留周视图及部署准备、两轮部署整改证据。接口文档随主线同步。部署配置测试 28/28 通过（10.823 秒），Git Bash 脚本语法检查及部署脚本本地模拟测试通过；Windows 跳过 Linux 文件权限位断言。`git diff --check` 通过。M4.B01 仍为 IN_PROGRESS，云端只读预检、实际 Linux 部署、HTTPS、备份恢复及回滚演练待执行。
+
 ## 2026-12-20 PR #82 最终定向整改（恢复验证独立密钥 / 既有应用口径 / 合并与云端验收分离）
 
 - **范围与状态**：继续现有分支 `feature/m4-b01-deployment-prep` / PR #82，基于 `f415f4d0f04a59177463068b37de51304b0e1497`，仅调整部署工程配置、模板说明、文档、测试和验收口径；不重新设计已通过评审的部署方案，不放宽生产/恢复数据库及账号严格白名单，不新增业务功能，不合并 PR。M4.B01 保持 IN_PROGRESS。
@@ -35,7 +39,28 @@
 - **M4.B01 部署准备整改**：生产设置加强 DEBUG/密钥/ALLOWED_HOSTS/CSRF/HTTPS 重定向/HSTS/静态目录校验；Nginx `/static/` 补齐独立安全响应头并关闭 autoindex；备份 systemd 改为非 root `lab-safety`，备份脚本改为临时文件原子发布、SHA-256 校验后才保留目标、失败清理部分文件、限制 `lab_safety_` 库名与配置权限；恢复脚本强制校验 `.sha256`/gzip/目标不存在，拒绝生产库/Lab4，并检查非 InnoDB/空库/空迁移；MySQL 模板新增仅作用于 `lab_safety_restore_*` 的隔离恢复账号替代本地 DBA；手册补充固定 SHA、停损/人工确认点、非 root 备份权限和云端未执行边界；新增 `deploy/tests/test_deployment_config.py` 与 `deploy/tests/test_deployment_scripts.sh`。
 - **首轮实际检查（历史证据，仅本地，非云端验收）**：`deploy/tests/test_deployment_config.py` 11/11 通过（Python 3.13.2）；Git Bash 5.3.9 下 `bash -n` 4 个部署脚本及测试脚本通过，`deploy/tests/test_deployment_scripts.sh` 的备份/恢复模拟命令用例全部通过（非 Linux 跳过文件权限位断言）；`python -m py_compile config/production_settings.py` 通过；`python manage.py check --deploy --settings=config.production_settings` 退出 0，仅 1 条预期 `security.W004`（HSTS 初始 0）；`git diff --check` 通过。未执行真实 systemd/Nginx/Gunicorn/MySQL 运行、HTTPS 验证、备份恢复演练或 Lab4 隔离复测；未安装依赖、未迁移、未发布、未影响 Lab4，维护窗口仍需云服务器连接条件与 A/C 确认。
 
-## 2026-12-20 用户流程走查整改
+## 2026-12-20 PR #81 同步 #80 合流整改与定向验收（IMPLEMENTED，待 A/C 正式评审）
+
+- 最新主线基线：`origin/main` 为 `f221ffd`（Merge PR #80，`fix/user-flow-feedback`），#81 在现有 `feature/reservation-week-view` 分支合流原提交 `c960c77` 与 #80；处理 6 个冲突文件：`reservation/page_forms.py`、`reservation/views.py`、`reservation/templates/reservation/create.html`、`availability.html`、`docs/PLAN.md`、`docs/PROGRESS.md`。未新建分支/PR，未修改 #82 或 Lab4。
+- 功能合流：保留 #81 周视图 48×7 时段投影、实际占用与预约开放状态分离及隐私隔离、连续 30 分钟选择与 `slot_starts` 校验、手动输入、周/日/时段状态及降级展示；保留 #80 手动查询时段、冲突后同类设备推荐与降级、开始受阻/资格申请/待审进度/历史引导、重复报障、未入组首页和请假纠错。创建页在 `ResourceConflict` 时同时保留原时段、推荐结果、`alternatives.html` 统一链接及改时段查询入口；`QualificationIntervalNotCovered`、`InvalidInput` 与 `Create` 400/409 语义均保留。
+- 预填契约：`reservation/prefill.py` 抽出 `prefill_query` 并统一 `create_prefill_url`，生成的链接仅包含 URL 编码的显式时区 ISO `start_at`/`end_at`（如 `+08:00`），不携带 `slot_starts`、其他表单字段或隐私数据；`parse_prefill_query` 继续严格拒绝额外、重复、缺失、非法及倒置区间，兼容旧版无时区 `datetime-local` 输入并按本地时区补全。`IntervalForm.interval_query`、`alternatives.html`、可用性查询冲突、创建页冲突推荐与周视图预填入口共用该契约；新增 `LocalDateTimeInput` 使带时区查询值在 `datetime-local` 输入框中以本地时间显示。周视图每个可预约时段提供 `week-prefill-link`，通过 `data-slot-start-iso`/`data-slot-end-iso` 生成同契约创建页预填链接。服务层权限、资格、请假、开放、故障、时间与冲突校验未绕过。
+- 真实 MySQL 定向测试（独立临时 MySQL 8.0.46/InnoDB，自动迁移并销毁测试库，未连接云主机或开发库）：`python work\run_pr80_isolated_mysql.py reservation.test_merge_prefill_mysql reservation.test_week_pages_mysql reservation.test_m2_pages_mysql reservation.test_recommendations_mysql` **39/39 通过，6.457 秒，0 失败、0 错误、0 跳过**。其中本轮新增 `reservation/test_merge_prefill_mysql.py` 5 项（规范/旧版参数与非法拒绝、周视图到创建页预填、旧版/规范参数兼容与非法拒绝、冲突推荐不泄漏 `slot_starts`/隐私、可用性冲突规范链接），其余 34 项为 #81/#80 既有页面与推荐回归（`test_week_pages_mysql` 8、`test_m2_pages_mysql` 15、`test_recommendations_mysql` 11）。历史 #81 原提交 `c960c77` 的测试结果仍保留在下方历史记录，不作为本轮合流验收结果。
+- 浏览器定向走查（独立临时 MySQL + seeded Django 服务，内置 Chromium 493×644 视口）：周视图显示实际占用但不阻断未来时段，2026-12-22 10:00/10:30 连续点选自动填入起止和 `slot_starts` 并显示规范预填链接；点击预填链接进入创建页后提交成功到预约详情；非连续点选提示“只能选择连续的 30 分钟时段，请清空后重新选择”；可用性查询冲突显示“看同类设备”规范链接，点击后预填备选设备并提交成功。证据：[周视图选段](verification/m4-b/week-merge-mobile.png)、[周视图预填](verification/m4-b/week-prefill-merge-mobile.png)、[可用性冲突](verification/m4-b/availability-conflict-merge-mobile.png)、[备选设备预填](verification/m4-b/candidate-prefill-merge-mobile.png)，结构化记录见 `verification/m4-b/merge-walkthrough.json`。
+- `git diff --check` 通过；本轮未重复全量回归，PR #81 合流后待 A/C 正式评审；C 需按 `docs/interfaces.md` 的 M4 预填契约确认开始受阻推荐链接。
+
+## 2026-12-20 M4 B 线第二批预约周视图、连续选段及推荐预填（历史实现，原提交 `c960c77`）
+
+- 分支 `feature/reservation-week-view`，基于 `origin/main` 的 `9e6ff78`（#78、#79 已合入）。新增单设备周视图 `reservation:week`（`/labs/<lab_id>/equipment/<equipment_id>/week/`），按本地时区展示周一至周日 48 个 30 分钟时段，支持上一周、下一周和返回本周，分别展示预约开放、当前实际占用与每时段可预约/已占用/已过去/不可预约，不读取其他预约人身份；占用读取失败、开放状态未知或无可用时段时不提供提交入口。
+- `reservation:create` 支持 `start_at`、`end_at` 成对预填参数（URL 编码的带时区 ISO 8601），并新增可选手填隐藏字段 `slot_starts` 校验连续 30 分钟选段；周视图前端自动填开始/结束时间，不连续选段拒绝并提示，清空或手动编辑时重置旧选择，切换页面不保留旧选择。预约提交、审批及冲突判断仍走原 `workflows.reservation` 服务端锁内校验；冲突 409 页面复用 `recommend_for_reservation_conflict`，按统一跳转参数生成同类设备预填链接；开始受阻推荐由 C 使用 `recommend_for_blocked_start` 后复用同一链接约定，详见 [interfaces §7](interfaces.md#m4-预约周视图与推荐预填跳转b-提供)。
+- 修改文件：`reservation/weekly.py`、`reservation/prefill.py`、`reservation/selectors.py`、`reservation/page_forms.py`、`reservation/views.py`、`reservation/urls.py`、`reservation/templates/reservation/week.html`、`create.html`、`availability.html`、`equipment/templates/equipment/equipment_detail.html`、`org/templatetags/navigation.py`、`static/css/components.css`；新增 `reservation/test_week_pages_mysql.py`；同步更新 `docs/interfaces.md`、`docs/PLAN.md`、`docs/PROGRESS.md`。
+- 真实 MySQL 定向测试（独立临时 MySQL 8.0.46/InnoDB 实例，自动迁移并销毁测试库，未连接或迁移开发库）：
+  - `python work\run_c02_fault_closed_mysql.py reservation.test_week_pages_mysql reservation.test_m2_pages_mysql`：**21/21 通过，3.727 秒**（新增 8 项周视图/连续选段/预填/越权/并发冲突/资格请假故障开放变化测试 + 13 项既有预约页面回归）。覆盖跨日跨周与当前时间边界、列表与详情实际占用/开放状态分离及降级“暂无法确认”、连续与非连续选段拒绝、两类推荐链接预填、非法参数/重复参数/跨实验室/越权对象、页面显示可预约后真实并发冲突 409、资格/请假/故障/停开状态变化后的正式提交校验。
+  - `python work\run_c02_fault_closed_mysql.py equipment.test_pages_mysql`：**9/9 通过，26.408 秒**（核对设备详情新增预约周视图入口未破坏原有页面行为及归档入口）。
+  - `manage.py check`：`System check identified no issues (0 silenced).`；`manage.py makemigrations --check --dry-run`：`No changes detected`；`git diff --check` 通过。
+- 人工浏览器走查（独立临时 MySQL + seeded Django 服务，Chrome headless CDP，桌面 1440×900、移动触摸模拟 390×844）：周视图显示实际占用但未来时段仍可预约；连续点击两个 30 分钟时段自动填入开始/结束及隐藏 `slot_starts`，非连续点击提示“只能选择连续的 30 分钟时段，请清空后重新选择”，清空及手动编辑会清除旧选择；源设备冲突提交返回 409 并显示同类设备推荐；预填链接在桌面和移动端均显示正确起止时间，最终提交预填设备成功跳转预约详情；普通成员页面不出现其他预约人用户名；窄屏表格容器 322/960 px 可横向滚动到 638 px，整页无横向溢出。证据：[桌面周视图](verification/m4-b/week-desktop.png) · [桌面冲突推荐](verification/m4-b/conflict-recommendation-desktop.png) · [桌面预填](verification/m4-b/prefill-desktop.png) · [移动端周视图](verification/m4-b/week-mobile.png) · [移动端预填](verification/m4-b/prefill-mobile.png)。
+- 华为云部署环境：本机未配置目标华为云主机的 SSH 配置或只读凭据，本轮未连入云主机、未改动任何云端资源或 Lab4 服务；只读现状沿用 PROGRESS 前文 2026-12-11 记录（Ubuntu 22.04.5、1 核 1.7 GiB、40 GB、33 GB 可用、无 Swap；Python 3.10.12；MySQL 客户端 8.0.46、Nginx 1.18.0；监听 22/80，MySQL 3306/33060 仅回环，无 443；uWSGI 未安装，Lab4 既有应用/虚拟环境待核实）。M4.B01 发布前需在不改系统 Python 3.10、Lab4 目录/数据库/服务及现有 22/80 的前提下，补核并规划独立项目目录、非 root 系统用户、独立 Python 3.13 虚拟环境、独立 systemd 服务（Web + 提醒/到期调度）、独立回环 socket/端口与独立 Nginx server 块（443 证书待配置）、独立 MySQL 库及专用账号（连接 `READ COMMITTED`，不改全局配置）、仅本库的隔离备份恢复演练和关键只读检查记录；确认维护窗口后再发布，当前保持不发布、不影响 Lab4。
+---
+## 2026-12-20 用户流程走查整改（已随 #80 合入 main `f221ffd`）
 
 基于 #79 合并后的 `9e6ff78`，本地分支 `fix/user-flow-feedback` 已完成以下定向验收。
 
@@ -2195,3 +2220,24 @@ P2-01、P3-01 均已关闭。整改后表单及页面专项测试 8/8 通过（0
 - 基于 `feature/m4-b01-deployment-prep` 原 HEAD `4ecfabcb4d677321d36326eae64c47f249cc5472`，完成五项 P1 整改：新增 `common/client_ip.py` 可信单层代理解析并接入审计来源 IP 中间件，生产以 `DJANGO_TRUSTED_PROXY_IPS` 显式声明代理，Nginx 以 `$remote_addr` 覆盖 `X-Lab-Safety-Client-IP`/`X-Forwarded-For` 且不再透传链；新增 `deploy/scripts/stop-services-safe.sh` 维护静默顺序（停 Web→停 timer→等待 oneshot→复核无 active/activating→无残留业务进程，超时停止发布）；`restore-verify.sh` 将校验文件严格绑定到实际恢复文件（单记录、basename 一致、SHA-256 复算、拒绝符号链接/组写、失败不建库不导入、导入前复核）；静态资源版本化为 `<release>/staticfiles` 并随 `current` 与代码/独立 venv 同步切换，Nginx 读取 `current/staticfiles`，回滚恢复旧静态资源；新增 `config/restore_validation_settings.py` 与只读账号 `lab_safety_restore_verify`，仅允许 `lab_safety_restore_YYYYMMDD(_HHMM)` 库并拒绝生产/Lab4 库与生产账号，恢复文档改用独立验证配置核验 `showmigrations`。
 - 本轮本地验证：`deploy/tests/test_deployment_config.py` 23/23 通过（含生产配置拒绝、恢复验证配置隔离、可信代理安全用例、路径/静态/静默契约与 LF/敏感信息检查）；`deploy/tests/test_deployment_scripts.sh` 全部模拟场景通过（含 checksum 绑定、校验失败无创建/导入、静默等待/超时/残留进程）；真实 MySQL 8.0/InnoDB 隔离库运行新增 `accounts.test_proxy_ip_mysql` 5/5 通过（实际 AUTH_LOGIN 审计来源 IP、IPv4/IPv6、非可信伪造头、缺失/非法/多值回退、默认不信任）；`manage.py check --deploy --settings=config.production_settings` 仅剩已接受 W004 时区配置提示（输出见下）。
 - 待执行（不得标记通过）：真实 Linux/systemd/Nginx 环境验证、HTTPS/HSTS 实测、真实云端预检、真实 MySQL 备份及隔离恢复演练（含恢复验证账号 showmigrations）、实际 Linux 权限位与 Nginx 反代审计来源 IP 验证。未连接或修改华为云/Lab4，未合并 PR，等待 A/C 复核。
+
+## 2026-12-20 M4.B01 PR #81 A 侧静态评审定向整改（IN_PROGRESS，待复核）
+
+- 基于 `feature/reservation-week-view` 原 HEAD `4ba2c9742657c2bea32a134bbe12eb974ca847ed`，仅定向整改不扩大 M4 范围。统一 `reservation/time_input.py` 解析非法/不存在日期时间及超范围转换，避免 HTTP 500 而不捕获所有 Exception；`slot_starts` 严格升序/去重/连续/首尾一致，普通预约页移除失效选段；查询页“下一步：确认预约”、确认页“正式提交预约”文案区分；推荐展示审批方式并区分无推荐与查询不可用；新增周视图失败后手动改时重新提交与开始受阻推荐预填回归。
+- 本轮真实 MySQL 8.0/InnoDB 定向（隔离临时库，自动迁移并销毁）：既有回归 `reservation.test_merge_prefill_mysql reservation.test_week_pages_mysql reservation.test_m2_pages_mysql reservation.test_recommendations_mysql` 39/39 通过（6.113 秒，历史证据）；本轮新增 `reservation.test_review_remediation_mysql` 5/5 通过（1.348 秒），覆盖格式错误与不存在日期/非法月日时、slot 乱序/重复/非连续/非法、周视图失败后手改重置、推荐审批方式/空结果/不可用、开始受阻推荐进入预填确认页并提交。
+- 当前限制：C 侧 `usage` 页面尚无开始受阻推荐入口及联调测试数据，实际页面联调待 C 配合；本轮未新增浏览器截图证据（历史 #80/#81 走查证据保留，本轮浏览器走查待执行）；未连接或修改华为云/Lab4，未合并 PR，等待 A/C 复核。
+
+### 2026-12-20 M4.B01 PR #81 本轮补充浏览器回归与缺陷整改（IN_PROGRESS）
+
+- 基线为 `feature/reservation-week-view@f91562fab4f614a9460c2e0cde409d1fad597f62`；使用 PR #81 worktree runserver + 一次性本地 MySQL 8.0/InnoDB、内置 Chromium 493×644 完成实际浏览器走查。本轮证据单独归档于 `docs/verification/m4-b/review-remediation/`（`walkthrough.json`、`README.md` 及 20 张实际截图），与历史 `docs/verification/m4-b/merge-walkthrough.json`、`week-merge-mobile.png` 等明确区分，未复用历史截图。
+- 浏览器实际验证通过：格式非法与格式正确但不存在日期均进入安全“访问提示”且无 HTTP 500；周视图选 2026-12-22 14:00/14:30 后注入占用再提交，落入普通预约页并保留时段、提示冲突、无 `slot_starts`；手改 16:00-17:00 后经查询/确认页重新提交成功（详情 `/labs/1/my-reservations/6/`，已批准）；查询页“下一步：确认预约”、确认页/周视图“正式提交预约”文案正确；自动/人工审批同类设备推荐分别显示“审批方式：自动审批/人工审批”；无推荐结果与临时真实数据库异常模拟的“推荐查询暂时不可用”提示正确（表名随后恢复）；周视图正常选 2026-12-23 10:00/10:30、自动填入与带时区 ISO 预填链接、确认页预填并提交成功（详情 `/labs/1/my-reservations/7/`，已批准）。
+- 走查发现实际缺陷：`reservation/templates/reservation/availability.html` 在时段冲突且无同类设备推荐时缺少空结果提示；已补充仅在无推荐且非查询不可用时显示“当前没有符合条件的同类设备，可修改时段或返回设备列表查看其他设备。”，并在 `reservation/test_review_remediation_mysql.py` 补充 availability 空推荐/不可用断言。整改后真实 MySQL 定向 `reservation.test_review_remediation_mysql` 5/5 通过（1.392 秒，0 失败/错误/跳过）。
+- C 侧联调依赖已整理至 `docs/verification/m4-b/c-blocked-start-integration.md`：需 C 提供实际页面入口/路由、推荐列表渲染方式、统一 `create_prefill_url` 接入、测试账号/设备/业务状态及资格不足/设备占用/故障/查询不可用等预期反馈；C 未提供入口前保持联调未完成，不修改 C 分支、不虚构联调结果。一次性 runserver/MySQL 已停止清理，未合并 PR，未连接或修改华为云/Lab4，M4.B01 保持 IN_PROGRESS。
+
+### 2026-12-20 M4.B01 PR #81 最终定向整改（IN_PROGRESS，申请 A 最终复核）
+
+- 基线 `feature/reservation-week-view@ff3c37ab62c1f12ba04d93314a3c4b69c580b46f`。`reservation/page_forms.py` 的 `ReservationForm.clean()` 移除直接 `astimezone(UTC)`，对起止时间统一复用 `reservation/time_input.py` 的 `aware_local_datetime` 安全转换；转换失败为对应字段添加“预约时间无效。”错误并返回安全表单反馈，不捕获所有 Exception，合法输入转换结果、预约状态机、事务边界、资格及权限校验不变。新增专项覆盖开始时间极端转换、结束时间极端转换及正常时间带 `slot_starts` 提交无回归。
+- `reservation/templates/reservation/availability.html` 冲突且无推荐设备的提示统一为与创建页相同的“当前没有符合条件的同类设备，可返回设备列表查看其他设备或稍后再试。”，继续与推荐查询不可用提示明确区分；未新增推荐规则。
+- 真实 MySQL 8.0/InnoDB 定向 `reservation.test_review_remediation_mysql` **6/6 通过（1.716 秒，0 失败/错误/跳过）**（日志 `work/pr81-final-review-out.txt`，隔离临时库自动迁移并销毁）。
+- 最终版实际浏览器回归（PR #81 worktree + 一次性本地 MySQL，内置 Chromium 493×644，环境已清理）全部通过并独立归档于 `docs/verification/m4-b/final-review-remediation/`（`walkthrough.json`、`README.md`、21 张本轮新截图），与 `review-remediation/` 及历史合流证据明确区分：非法/不存在日期与预填极端时间进入安全访问提示，实际 POST 起止极端时间分别显示“预约时间无效。”且无 500；周视图选 2026-12-22 14:00/14:30 后注入占用提交失败落入普通页并保留时段、无 `slot_starts`；手改 16:00-17:00 经查询/确认页重新提交成功（详情 `/labs/1/my-reservations/6/`，已批准）；周视图正常选 2026-12-23 10:00/10:30、自动填入与带时区 ISO 预填链接、确认页预填并提交成功（详情 `/labs/1/my-reservations/7/`，已批准）；查询/确认/正式提交文案、自动/人工审批方式、空推荐与真实数据库异常模拟的“推荐查询暂时不可用”均正确。
+- 合并口径按 A 确认更新：B 侧统一预填接口 `reservation.prefill.create_prefill_url` 已完成并通过验收；C 侧实际推荐页面联调仍待后续完成，不再作为 #81 合并前置条件，统一预填接口保留供 C 在 #81 合入 main 后继续接入。已更新 `docs/PLAN.md`、本文件、`docs/verification/m4-b/c-blocked-start-integration.md` 与 PR 描述，申请 A 最终复核及批准，不自行合并；未修改 C 分支，未连接或修改华为云/Lab4，M4.B01 保持 IN_PROGRESS。

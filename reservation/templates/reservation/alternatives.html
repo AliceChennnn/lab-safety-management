@@ -3,10 +3,10 @@
     <summary>看同类设备</summary>
     <ul>
         {% for device in alternatives %}
-        <li><a href="{% url 'reservation:create' lab.id device.equipment_id %}?{{ form.interval_query }}">{{ device.name }}</a>{% if device.location %} · {{ device.location }}{% endif %}</li>
+        <li><a href="{{ device.url }}">{{ device.name }}</a>{% if device.location %} · {{ device.location }}{% endif %} · 审批方式：{% if device.approval_mode == 'MANUAL' %}人工审批{% elif device.approval_mode == 'AUTO' %}自动审批{% else %}暂无法确认{% endif %}</li>
         {% endfor %}
     </ul>
 </details>
 {% elif alternatives_unavailable %}
-<p role="status">暂时无法查询同类设备，仍可修改时段。</p>
+<p role="status">暂时无法查询同类设备（推荐查询暂时不可用），仍可修改时段。</p>
 {% endif %}
