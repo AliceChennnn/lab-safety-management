@@ -14,7 +14,9 @@
 
 采用 Django 模块化单体，浏览器 HTML/CSS/原生 JavaScript，Django Templates 渲染。传统表示、业务、数据三层细分为表示、请求处理、业务协调/服务、ORM 数据访问。请求由 URL、Middleware、View、Form 处理；selectors 只读查询，services 维护本模块状态，workflows 组织跨模块写入；common 提供公共锁、异常、类型。禁止 View 直接完成复杂跨模块写入，禁止 service 循环调用 workflow；跨模块只读依赖必须单向可解释。
 
-组件图：[SD-01](img/component.svg)。业务 App 共10个；common 是含锁模型的 Django App，workflows 是 Python 协调包，不设业务表。
+组件图 SD-01 如下。业务 App 共10个；common 是含锁模型的 Django App，workflows 是 Python 协调包，不设业务表。
+
+![SD-01 组件图](img/component.svg)
 
 | 技术 | 发布版本实现 |
 |---|---|
@@ -26,9 +28,11 @@
 
 开发目录为 config、common、workflows、十个业务 App、templates、static、tests。View 负责入口授权、Form 解析与白名单验证、Selector 提供范围受限查询、Service 管理本模块写入、Workflow 协调多模块事务、Model 声明关系与约束。M4 工作台、设备发现、周视图、推荐及操作结果均复用这些层。
 
-### 2.2 部署草图
+### 2.2 部署架构
 
-[SD-08](img/deployment.svg) 描述正式发布的目标部署与课堂访问方案。Windows 浏览器访问 https://lab-safety.classroom.local:18443，本机 hosts 解析至127.0.0.1，通过受控 SSH 本地转发至 ECS 回环443；临时课堂 CA 仅装入当前用户证书存储，公网不开放Web/数据库端口。Nginx 负责 TLS、静态资源、登录限流及转发头清洗，经 127.0.0.1:8001 调用 Gunicorn（仓库通用配置2个 sync worker、1 thread；课堂受管 drop-in 覆盖为1个 worker、1 thread，保留 --no-control-socket），运行 Django WSGI。systemd 以 lab-safety 非 root 用户运行 Web 与任务。MySQL 仅本机连接，独立生产数据库，应用 DML 账号与迁移 DDL 账号分开；环境文件位于 /etc/lab-safety/，发布目录的 app 与 venv 由 /opt/lab-safety/current 软链接定位。开发、测试与恢复验证库隔离，保留系统 Python 及已有服务（如存在）。
+![SD-08 部署架构](img/deployment.svg)
+
+SD-08 描述正式发布的目标部署与课堂访问方案。Windows 浏览器访问 https://lab-safety.classroom.local:18443，本机 hosts 解析至127.0.0.1，通过受控 SSH 本地转发至 ECS 回环443；临时课堂 CA 仅装入当前用户证书存储，公网不开放Web/数据库端口。Nginx 负责 TLS、静态资源、登录限流及转发头清洗，经 127.0.0.1:8001 调用 Gunicorn（仓库通用配置2个 sync worker、1 thread；课堂受管 drop-in 覆盖为1个 worker、1 thread，保留 --no-control-socket），运行 Django WSGI。systemd 以 lab-safety 非 root 用户运行 Web 与任务。MySQL 仅本机连接，独立生产数据库，应用 DML 账号与迁移 DDL 账号分开；环境文件位于 /etc/lab-safety/，发布目录的 app 与 venv 由 /opt/lab-safety/current 软链接定位。开发、测试与恢复验证库隔离，保留系统 Python 及已有服务（如存在）。
 
 systemd 每分钟分别运行到期、提醒任务，每日 03:30 进行逻辑备份，保留14日。进程 stdout/stderr 进入服务日志，备份受限目录 /var/backups/lab-safety；恢复使用独立账号与验证配置。课堂终端至SSH管理入口、隧道至Nginx、Nginx至回环应用、应用至数据库及备份各有信任边界。SSH隧道的Web审计来源为回环，不应冒充课堂终端公网IP。#86 的release配置快照、严格备份校验、事故现场独立捕获及跨版本rollback脚本保证旧代码、venv、静态资源和受管配置同步恢复；reload失败保持安全停服。B已验证服务器准备与临时HTTPS访问机制（EV-18/19），正式云端业务、定时器及恢复演练未执行。
 
@@ -43,6 +47,14 @@ systemd 每分钟分别运行到期、提醒任务，每日 03:30 进行逻辑�
 | [SD-04](img/class-reservation-usage-fault.svg) | Reservation、ReservationSlot、UsageRecord、ActiveUsage、UsageAnomaly、FaultReport、ActiveFault、FaultBookingRecovery | 8 |
 | [SD-05](img/class-leave-notice-audit.svg) | LeaveRequest、Announcement、AnnouncementRevision、Notification、AuditLog、LeaveReservationCancellation | 6 |
 | 公共事务 | SystemWriteLock | 1 |
+
+![SD-02 组织与认证类图](img/class-org-auth.svg)
+
+![SD-03 设备与资格类图](img/class-equipment-qualification.svg)
+
+![SD-04 预约、使用与故障类图](img/class-reservation-usage-fault.svg)
+
+![SD-05 请假、通知与审计类图](img/class-leave-notice-audit.svg)
 
 共25个自定义模型，Django 框架表不计入此数。User 使用 AbstractUser；BUSINESS/ADMIN 互斥，平台管理员不设 is_staff/is_superuser 权限，不暴露 Django Admin。BUSINESS 才可建立成员关系，同一自然人两种账号不建立系统关联。临时登录锁定不等于禁用。正式负责人统计负责实验室 ACTIVE/LEADER 成员记录，包含被禁用者及异常 ADMIN 记录，不依赖实验室是否 ACTIVE；有效负责人要求 ACTIVE/LEADER 成员、ACTIVE 实验室、启用 BUSINESS 账号；临时登录锁不影响计数。正常退出/免职不得使有效负责人归零；紧急禁用业务账号例外。管理账号不得自禁用或禁用最后有效管理账号。
 
@@ -83,7 +95,11 @@ systemd 每分钟分别运行到期、提醒任务，每日 03:30 进行逻辑�
 | audit | B | 审计事件白名单、范围查询 |
 | common/workflows | A 统筹 | 锁/上下文/异常；按触发业务分文件协调 |
 
-精确接口见 interfaces.md。SD-06 [登录时序](img/seq-login.svg)，SD-07 [开始使用时序](img/seq-start-usage.svg)。
+精确接口见 [接口说明](interfaces.md)。
+
+![SD-06 登录时序](img/seq-login.svg)
+
+![SD-07 开始使用时序](img/seq-start-usage.svg)
 
 ### 4.1.1 M4 查询、管理及操作反馈
 
