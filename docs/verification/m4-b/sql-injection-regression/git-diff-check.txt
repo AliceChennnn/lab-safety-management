@@ -1,5 +1,7 @@
 command: git diff --check
-checked_at: 2026-12-21 22:17:29 +08:00
-code_sha: afdbc4cc1dc73d05065765de7d1cdfca5669929e
+checked_at: 2026-12-21 22:37:49 +08:00
+code_commit_sha: f213fde99eae5dbcaba29fe5edc480389b049045
+review_baseline_sha: 98b161ce5e4b5b7503bc5bd4ee47b021a1530299
 exit_code: 0
 output: (no output)
+note: 该结果覆盖 PR #88 增量整改工作区；证据文件暂存后另执行 git diff --cached --check，并在干净 worktree 中复核 SHA256SUMS。
