@@ -544,7 +544,7 @@ class DeploymentTemplateTests(unittest.TestCase):
                 self.assertIn(fragment, rollback)
 
         requirements = read_text(DEPLOY / "requirements-production.txt")
-        self.assertIn("gunicorn==26.0.0", requirements)
+        self.assertIn("gunicorn==27.0.1", requirements)
         self.assertIn("-r ../requirements.txt", requirements)
 
         expected_python_entrypoints = {
@@ -912,6 +912,93 @@ class DeploymentTemplateTests(unittest.TestCase):
         backup_cnf = read_text(DEPLOY / "mysql" / "backup-my.cnf.example")
         self.assertIn("user=lab_safety_backup", backup_cnf)
         self.assertIn("0640 root:lab-safety", backup_cnf)
+
+    def test_deployment_config_version_binding_and_rollback_contract(self):
+        guide = read_text(GUIDE)
+        scripts = DEPLOY / "scripts"
+        for name in (
+            "snapshot-deployment-config.sh",
+            "verify-config-snapshot.sh",
+            "restore-deployment-config.sh",
+            "rollback-release.sh",
+            "withdraw-first-deployment.sh",
+        ):
+            with self.subTest(script=name):
+                path = scripts / name
+                self.assertTrue(path.is_file(), path)
+                text = read_text(path)
+                self.assertIn("set -euo pipefail", text)
+                self.assertNotIn("BEGIN " + "PRIVATE KEY", text)
+
+        snapshot = read_text(scripts / "snapshot-deployment-config.sh")
+        for fragment in (
+            "lab-safety-web.service",
+            "lab-safety-due-events.service",
+            "lab-safety-due-events.timer",
+            "lab-safety-reminders.service",
+            "lab-safety-reminders.timer",
+            "lab-safety-backup.service",
+            "lab-safety-backup.timer",
+            "nginx/sites-available/lab-safety.conf",
+            "SHA256SUMS",
+        ):
+            self.assertIn(fragment, snapshot)
+        self.assertNotIn("/etc/lab-safety/lab-safety.env", snapshot)
+        self.assertNotIn("privkey.pem", snapshot)
+        self.assertIn("不记录任何生产凭据", snapshot)
+
+        rollback = read_text(scripts / "rollback-release.sh")
+        ordered_fragments = (
+            "1/16 核对当前 release SHA 与目标回滚 SHA",
+            "2/16 确认数据库迁移兼容性及必要备份",
+            "3/16 停止 Web 服务与 timer",
+            "4/16 已等待已启动 oneshot",
+            "5/16 保存当前配置与状态",
+            "6/16 再次校验目标 release 与匹配的配置快照",
+            "7/16 恢复目标版本对应的 systemd 配置",
+            "8/16 恢复目标版本对应的 Nginx 站点配置",
+            "9/16 原子切换 current 软链接",
+            "10/16 执行 systemctl daemon-reload",
+            "11/16 执行 systemd 配置检查与 nginx -t",
+            "12/16 启动目标版本 Web 服务",
+            "13/16 检查实际 Gunicorn 版本、进程、监听端口与 journal",
+            "14/16 验证 HTTP/HTTPS、静态资源及应用基础冒烟",
+            "15/16 验证通过后恢复回滚前已启用的 timer",
+            "16/16 记录回滚结果",
+        )
+        positions = [rollback.index(fragment) for fragment in ordered_fragments]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("verify-config-snapshot.sh", rollback)
+        self.assertIn("restore-deployment-config.sh", rollback)
+        self.assertIn("--db-compatible-confirmed", rollback)
+        self.assertIn("--no-pager", rollback)
+
+        withdraw = read_text(scripts / "withdraw-first-deployment.sh")
+        for fragment in (
+            "--confirm",
+            "停止 Web/timer",
+            "保留 release、venv、staticfiles、env 与数据库",
+            "未虚构旧版本，未恢复 timer",
+        ):
+            self.assertIn(fragment, withdraw)
+
+        rollback_guide = section_between(guide, "### 9.3 版本回滚与依赖恢复", "## 10. 既有应用隔离与复测方案")
+        for fragment in (
+            "/var/lib/lab-safety/deploy-configs/",
+            "rollback-release.sh",
+            "withdraw-first-deployment.sh",
+            "--db-compatible-confirmed",
+            "配置快照缺失/损坏",
+            "仅切换 `current`",
+            "不得虚构可回滚的历史版本",
+            "9.4 Gunicorn 27.0.1",
+            "pip-audit",
+            "CVE-2026-134820",
+            "CVE-2026-134821",
+            "不替代**正式云端验收",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, rollback_guide)
 
     def test_deployment_files_are_lf_and_contain_no_real_secrets(self):
         files = [

@@ -439,4 +439,303 @@ if grep -qE '^(DJANGO_SECRET_KEY|MYSQL_PASSWORD|MYSQL_USER|MYSQL_DATABASE)=' "$R
 fi
 echo "ok: 独立恢复验证环境模板可由 POSIX shell 解析且不复用生产变量"
 
+# --- 配置版本绑定、跨版本回滚与首次部署失败撤回（模拟 systemctl/curl）---
+SNAPSHOT_SCRIPT="$REPO_ROOT/deploy/scripts/snapshot-deployment-config.sh"
+VERIFY_SNAPSHOT_SCRIPT="$REPO_ROOT/deploy/scripts/verify-config-snapshot.sh"
+RESTORE_CONFIG_SCRIPT="$REPO_ROOT/deploy/scripts/restore-deployment-config.sh"
+ROLLBACK_SCRIPT="$REPO_ROOT/deploy/scripts/rollback-release.sh"
+WITHDRAW_SCRIPT="$REPO_ROOT/deploy/scripts/withdraw-first-deployment.sh"
+RB="$TMP/rollback-env"
+RB_BIN="$TMP/bin-rollback"
+RB_STATE="$TMP/rb-state"
+RB_CFG_ROOT="$RB/var/lib/lab-safety/deploy-configs"
+RB_HISTORY="$RB/var/lib/lab-safety/rollback-history.log"
+mkdir -p "$RB_BIN" "$RB_STATE" "$RB/etc/systemd/system" "$RB/etc/nginx/sites-available" \
+  "$RB/etc/nginx/sites-enabled" "$RB/opt/lab-safety/releases"
+RB_SYSTEMCTL_LOG="$TMP/rb-systemctl.log"
+RB_CURL_LOG="$TMP/rb-curl.log"
+OLD_SHA="1111111111111111111111111111111111111111"
+NEW_SHA="2222222222222222222222222222222222222222"
+MISSING_SHA="3333333333333333333333333333333333333333"
+CORRUPT_SHA="6666666666666666666666666666666666666666"
+FAIL_SHA="5555555555555555555555555555555555555555"
+
+cat > "$RB_BIN/systemctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemctl %s\n' "$*" >> "$RB_SYSTEMCTL_LOG"
+action="${1:-}"; shift || true
+case "$action" in
+  is-enabled)
+    if [[ "${1:-}" == *.timer ]]; then echo "${RB_TIMER_ENABLED:-enabled}"; else echo enabled; fi
+    exit 0 ;;
+  is-active)
+    unit="${1:-}"
+    case "$unit" in
+      lab-safety-web.service)
+        if [[ -f "$RB_STATE_DIR/web_active" ]]; then echo active; exit 0; else echo inactive; exit 3; fi ;;
+      *.timer)
+        if [[ -f "$RB_STATE_DIR/timers_active" ]]; then echo active; exit 0; else echo inactive; exit 3; fi ;;
+      *) echo inactive; exit 3 ;;
+    esac ;;
+  start)
+    if [[ "${1:-}" == "lab-safety-web.service" ]]; then : > "$RB_STATE_DIR/web_active"; fi
+    exit 0 ;;
+  stop)
+    rm -f "$RB_STATE_DIR/web_active" "$RB_STATE_DIR/timers_active"; exit 0 ;;
+  enable)
+    for arg in "$@"; do [[ "$arg" == *.timer ]] && : > "$RB_STATE_DIR/timers_active"; done
+    exit 0 ;;
+  disable)
+    rm -f "$RB_STATE_DIR/web_active" "$RB_STATE_DIR/timers_active"; exit 0 ;;
+  daemon-reload|reload) exit 0 ;;
+  *) exit 0 ;;
+esac
+EOF
+cat > "$RB_BIN/pgrep" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *"/opt/lab-safety/"* || "$*" == *"[[:space:]]"* ]]; then exit 1; fi
+if [[ "$*" == *"config\.wsgi:application"* ]]; then
+  echo "123 /opt/lab-safety/current/venv/bin/python /opt/lab-safety/current/venv/bin/gunicorn config.wsgi:application"
+  exit 0
+fi
+exit 1
+EOF
+cat > "$RB_BIN/journalctl" <<'EOF'
+#!/usr/bin/env bash
+printf 'journalctl %s\n' "$*" >> "$RB_JOURNAL_LOG"
+echo "fake journal line"
+exit 0
+EOF
+cat > "$RB_BIN/ss" <<'EOF'
+#!/usr/bin/env bash
+echo "LISTEN 0 2048 127.0.0.1:8001 0.0.0.0:*"
+exit 0
+EOF
+cat > "$RB_BIN/systemd-analyze" <<'EOF'
+#!/usr/bin/env bash
+printf 'systemd-analyze %s\n' "$*" >> "$RB_SYSTEMD_ANALYZE_LOG"
+exit 0
+EOF
+cat > "$RB_BIN/nginx" <<'EOF'
+#!/usr/bin/env bash
+printf 'nginx %s\n' "$*" >> "$RB_NGINX_LOG"
+exit 0
+EOF
+cat > "$RB_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "$RB_CURL_LOG"
+out=""; hdr=""; url=""; wfmt=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -D) hdr="$2"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    -w) wfmt="$2"; shift 2 ;;
+    --resolve|--max-time|--data-urlencode|-H|-b|-c) shift 2 ;;
+    -sS|-k) shift ;;
+    http*|https*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+if [[ "$wfmt" == *"%{http_code} %{redirect_url}"* ]]; then
+  printf '301 https://lab-safety.test/\n'
+  exit 0
+fi
+if [[ "$url" == *"/login/"* ]]; then
+  [[ -n "$hdr" ]] && printf 'HTTP/1.1 200 OK\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: same-origin\r\n\r\n' > "$hdr"
+  [[ -n "$out" ]] && printf '<form><input type="hidden" name="csrfmiddlewaretoken" value="x"></form>\n' > "$out"
+  printf '200'
+elif [[ "$url" == *"/static/css/base.css"* ]]; then
+  [[ -n "$out" ]] && printf 'body{color:#000}\n' > "$out"
+  printf '200'
+else
+  printf '200'
+fi
+EOF
+chmod +x "$RB_BIN/"*
+
+make_release() {
+  local sha="$1" version="$2" dir="$RB/opt/lab-safety/releases/$1"
+  mkdir -p "$dir/app/deploy" "$dir/venv/bin" "$dir/staticfiles"
+  : > "$dir/app/manage.py"
+  printf 'gunicorn==%s\n' "$version" > "$dir/app/deploy/requirements-production.txt"
+  printf '#!/usr/bin/env bash\necho "gunicorn (version %s)"\n' "$version" > "$dir/venv/bin/gunicorn"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/venv/bin/python"
+  chmod +x "$dir/venv/bin/gunicorn" "$dir/venv/bin/python"
+}
+make_release "$OLD_SHA" "23.0.0"
+make_release "$NEW_SHA" "27.0.1"
+make_release "$MISSING_SHA" "27.0.1"
+make_release "$CORRUPT_SHA" "27.0.1"
+make_release "$FAIL_SHA" "27.0.1"
+
+rm -rf "$RB/etc/systemd/system" "$RB/etc/nginx/sites-available" "$RB/etc/nginx/sites-enabled"
+mkdir -p "$RB/etc/systemd/system" "$RB/etc/nginx/sites-available" "$RB/etc/nginx/sites-enabled"
+cp "$REPO_ROOT/deploy/systemd/"* "$RB/etc/systemd/system/"
+cp "$REPO_ROOT/deploy/nginx/lab-safety.conf" "$RB/etc/nginx/sites-available/lab-safety.conf"
+ln -sfn "$RB/etc/nginx/sites-available/lab-safety.conf" "$RB/etc/nginx/sites-enabled/lab-safety.conf"
+mkdir -p "$RB/etc/systemd/system/lab-safety-web.service.d"
+echo '[Service]' > "$RB/etc/systemd/system/lab-safety-web.service.d/override.conf"
+# 不应进入配置快照的敏感/无关文件。
+mkdir -p "$RB/etc/lab-safety" "$RB/etc/ssl/lab-safety"
+echo 'MYSQL_PASSWORD=SHOULD_NOT_BE_SNAPSHOTTED' > "$RB/etc/lab-safety/lab-safety.env"
+echo 'TLS_PRIVATE_KEY_SENTINEL' > "$RB/etc/ssl/lab-safety/privkey.pem"
+
+run_snapshot() {
+  env LAB_SAFETY_ETC_ROOT="$RB" LAB_SAFETY_CONFIG_BACKUP_ROOT="$RB_CFG_ROOT" \
+    bash "$SNAPSHOT_SCRIPT" "$@"
+}
+run_verify_snapshot() {
+  env LAB_SAFETY_CONFIG_BACKUP_ROOT="$RB_CFG_ROOT" bash "$VERIFY_SNAPSHOT_SCRIPT" "$@"
+}
+run_restore_config() {
+  env LAB_SAFETY_ETC_ROOT="$RB" LAB_SAFETY_CONFIG_BACKUP_ROOT="$RB_CFG_ROOT" \
+    bash "$RESTORE_CONFIG_SCRIPT" "$@"
+}
+run_rollback() {
+  env PATH="$RB_BIN:$PATH" \
+    LAB_SAFETY_RELEASES_ROOT="$RB/opt/lab-safety/releases" \
+    LAB_SAFETY_CURRENT_LINK="$RB/opt/lab-safety/current" \
+    LAB_SAFETY_CONFIG_BACKUP_ROOT="$RB_CFG_ROOT" \
+    LAB_SAFETY_ETC_ROOT="$RB" \
+    LAB_SAFETY_SYSTEMCTL="$RB_BIN/systemctl" \
+    LAB_SAFETY_SYSTEMD_ANALYZE="$RB_BIN/systemd-analyze" \
+    LAB_SAFETY_NGINX="$RB_BIN/nginx" \
+    LAB_SAFETY_JOURNALCTL="$RB_BIN/journalctl" \
+    LAB_SAFETY_SS="$RB_BIN/ss" \
+    LAB_SAFETY_PGREP="$RB_BIN/pgrep" \
+    LAB_SAFETY_ROLLBACK_HISTORY="$RB_HISTORY" \
+    LAB_SAFETY_WEB_START_SLEEP=0 LAB_SAFETY_STOP_SLEEP=0 LAB_SAFETY_STOP_TIMEOUT=5 \
+    RB_SYSTEMCTL_LOG="$RB_SYSTEMCTL_LOG" RB_STATE_DIR="$RB_STATE" \
+    RB_JOURNAL_LOG="$TMP/rb-journal.log" RB_SYSTEMD_ANALYZE_LOG="$TMP/rb-systemd-analyze.log" \
+    RB_NGINX_LOG="$TMP/rb-nginx.log" RB_CURL_LOG="$RB_CURL_LOG" \
+    bash "$ROLLBACK_SCRIPT" "$@"
+}
+run_withdraw() {
+  env PATH="$RB_BIN:$PATH" \
+    LAB_SAFETY_RELEASES_ROOT="$RB/opt/lab-safety/releases" \
+    LAB_SAFETY_CURRENT_LINK="$RB/opt/lab-safety/current" \
+    LAB_SAFETY_CONFIG_BACKUP_ROOT="$RB_CFG_ROOT" \
+    LAB_SAFETY_ETC_ROOT="$RB" \
+    LAB_SAFETY_SYSTEMCTL="$RB_BIN/systemctl" \
+    LAB_SAFETY_NGINX="$RB_BIN/nginx" \
+    LAB_SAFETY_JOURNALCTL="$RB_BIN/journalctl" \
+    LAB_SAFETY_SS="$RB_BIN/ss" \
+    LAB_SAFETY_PGREP="$RB_BIN/pgrep" \
+    LAB_SAFETY_ROLLBACK_HISTORY="$RB_HISTORY" \
+    LAB_SAFETY_STOP_SLEEP=0 LAB_SAFETY_STOP_TIMEOUT=5 \
+    RB_SYSTEMCTL_LOG="$RB_SYSTEMCTL_LOG" RB_STATE_DIR="$RB_STATE" \
+    bash "$WITHDRAW_SCRIPT" "$@"
+}
+
+# 保存 NEW/OLD 两个 release 的配置快照；OLD 配置不含 --no-control-socket。
+expect_ok run_snapshot "$NEW_SHA"
+expect_ok run_verify_snapshot "$NEW_SHA"
+if find "$RB_CFG_ROOT/$NEW_SHA" -type f -name 'lab-safety.env' -o -name 'privkey.pem' | grep -q .; then
+  fail "配置快照不应包含环境文件或 TLS 私钥"
+fi
+grep -q 'SHOULD_NOT_BE_SNAPSHOTTED' -R "$RB_CFG_ROOT/$NEW_SHA" && fail "配置快照泄露了环境文件内容"
+if grep -q 'TLS_PRIVATE_KEY_SENTINEL' -R "$RB_CFG_ROOT/$NEW_SHA"; then fail "配置快照泄露了 TLS 私钥内容"; fi
+case "$(uname -s)" in
+  Linux)
+    [[ "$(stat -c '%a' "$RB_CFG_ROOT/$NEW_SHA")" == "700" ]] || fail "配置快照目录权限不是 700"
+    [[ "$(stat -c '%a' "$RB_CFG_ROOT/$NEW_SHA/SHA256SUMS")" == "600" ]] || fail "配置快照清单权限不是 600"
+    ;;
+esac
+expect_fail run_snapshot "$NEW_SHA"
+grep -q '拒绝覆盖' "$TMP/last.err" || fail "重复快照未拒绝覆盖"
+
+# 构造 OLD 配置（Gunicorn 23 配置不含 --no-control-socket，且无 drop-in）。
+rm -rf "$RB/etc/systemd/system/lab-safety-web.service.d"
+cp "$REPO_ROOT/deploy/systemd/lab-safety-web.service" "$TMP/old-web.service"
+grep -v -- '--no-control-socket' "$TMP/old-web.service" > "$RB/etc/systemd/system/lab-safety-web.service"
+expect_ok run_snapshot "$OLD_SHA"
+expect_ok run_verify_snapshot "$OLD_SHA"
+
+# 损坏/缺失快照校验拒绝。
+expect_ok run_snapshot "$OLD_SHA" "corrupttest"
+printf '# tampered\n' >> "$RB_CFG_ROOT/corrupttest/systemd/lab-safety-web.service"
+expect_fail run_verify_snapshot "$OLD_SHA" "corrupttest"
+expect_fail run_verify_snapshot "$MISSING_SHA"
+echo "ok: 配置快照按 release SHA 绑定、排除生产凭据并拒绝损坏/缺失快照"
+
+# 恢复配置：从 OLD 恢复到 NEW，再恢复 OLD；旧项目 drop-in 清理且 Nginx 正确恢复。
+expect_ok run_restore_config "$NEW_SHA" --systemd-only
+grep -q -- '--no-control-socket' "$RB/etc/systemd/system/lab-safety-web.service" || fail "恢复 NEW systemd 配置失败"
+[[ -f "$RB/etc/systemd/system/lab-safety-web.service.d/override.conf" ]] || fail "未恢复 NEW drop-in"
+mkdir -p "$RB/etc/systemd/system/lab-safety-web.service.d"
+echo '[Service]' > "$RB/etc/systemd/system/lab-safety-web.service.d/stale.conf"
+expect_ok run_restore_config "$OLD_SHA" --systemd-only
+if grep -q -- '--no-control-socket' "$RB/etc/systemd/system/lab-safety-web.service"; then fail "恢复 OLD systemd 配置后仍含新参数"; fi
+[[ ! -e "$RB/etc/systemd/system/lab-safety-web.service.d/stale.conf" ]] || fail "恢复 OLD 配置后未清理旧 drop-in"
+expect_ok run_restore_config "$OLD_SHA" --nginx-only
+[[ -L "$RB/etc/nginx/sites-enabled/lab-safety.conf" ]] || fail "未恢复 Nginx 启用链接"
+echo "ok: 配置恢复清理旧 drop-in 并恢复 Nginx 站点"
+
+# 模拟回滚：当前 NEW 配置与 current，回滚到 OLD（Gunicorn 23 配置）。
+expect_ok run_restore_config "$NEW_SHA"
+ln -sfn "$RB/opt/lab-safety/releases/$NEW_SHA" "$RB/opt/lab-safety/current"
+: > "$RB_STATE/web_active"; : > "$RB_STATE/timers_active"
+echo 'db-backup-content' | gzip -c > "$RB/db-backup.sql.gz"
+( cd "$RB" && sha256sum db-backup.sql.gz > db-backup.sql.gz.sha256 )
+: > "$RB_SYSTEMCTL_LOG"; : > "$RB_CURL_LOG"
+expect_ok run_rollback --current-sha "$NEW_SHA" --target-sha "$OLD_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "回滚未切换 current 到 OLD"
+if grep -q -- '--no-control-socket' "$RB/etc/systemd/system/lab-safety-web.service"; then fail "回滚后 systemd 配置仍为新版"; fi
+[[ -f "$RB_STATE/timers_active" ]] || fail "回滚验证通过后未恢复 timer"
+grep -q 'result=success' "$RB_HISTORY" || fail "回滚历史未记录成功"
+grep -q 'snapshot_checksum_sha256=' "$RB_HISTORY" || fail "回滚历史缺少配置快照校验值"
+if find "$RB_CFG_ROOT/incidents" -maxdepth 1 -mindepth 1 -type d | grep -q .; then :; else fail "未保存回滚失败现场"; fi
+# systemd 操作顺序：停止 Web -> 停止 timer -> daemon-reload -> 启动 Web -> 恢复 timer。
+stop_web_line="$(grep -n 'systemctl stop lab-safety-web.service' "$RB_SYSTEMCTL_LOG" | head -1 | cut -d: -f1)"
+daemon_line="$(grep -n 'systemctl daemon-reload' "$RB_SYSTEMCTL_LOG" | tail -1 | cut -d: -f1)"
+start_web_line="$(grep -n 'systemctl start lab-safety-web.service' "$RB_SYSTEMCTL_LOG" | tail -1 | cut -d: -f1)"
+enable_timer_line="$(grep -n 'systemctl enable --now .*lab-safety-.*\.timer' "$RB_SYSTEMCTL_LOG" | head -1 | cut -d: -f1)"
+[[ -n "$stop_web_line" && -n "$daemon_line" && -n "$start_web_line" && -n "$enable_timer_line" ]] || fail "回滚 systemctl 日志不完整"
+(( stop_web_line < daemon_line && daemon_line < start_web_line && start_web_line < enable_timer_line )) || fail "回滚服务操作顺序错误"
+if awk -v s="$stop_web_line" -v e="$start_web_line" 'NR>s && NR<e && /systemctl enable --now .*\.timer/' "$RB_SYSTEMCTL_LOG" | grep -q .; then
+  fail "回滚过程中 timer 在 Web 验证前被提前恢复"
+fi
+grep -q 'systemd-analyze verify' "$TMP/rb-systemd-analyze.log" || fail "回滚未执行 systemd 配置检查"
+grep -q 'nginx -t' "$TMP/rb-nginx.log" || fail "回滚未执行 nginx -t"
+echo "ok: 跨版本回滚顺序、配置恢复、daemon-reload/检查及 timer 延后恢复"
+
+# 快照缺失/损坏时安全拒绝，不停止当前服务、不切换 current。
+cp "$RB_SYSTEMCTL_LOG" "$TMP/rb-before-reject.log"
+ln -sfn "$RB/opt/lab-safety/releases/$OLD_SHA" "$RB/opt/lab-safety/current"
+: > "$RB_STATE/web_active"; : > "$RB_STATE/timers_active"
+expect_fail run_rollback --current-sha "$OLD_SHA" --target-sha "$MISSING_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "快照缺失时仍修改了 current"
+[[ -f "$RB_STATE/web_active" && -f "$RB_STATE/timers_active" ]] || fail "快照缺失拒绝时不应停止当前服务"
+[[ "$(wc -l < "$RB_SYSTEMCTL_LOG")" == "$(wc -l < "$TMP/rb-before-reject.log")" ]] || fail "快照缺失拒绝发生前已执行 systemctl 操作"
+
+expect_ok run_snapshot "$CORRUPT_SHA"
+printf '# tampered\n' >> "$RB_CFG_ROOT/$CORRUPT_SHA/systemd/lab-safety-web.service"
+expect_fail run_rollback --current-sha "$OLD_SHA" --target-sha "$CORRUPT_SHA" --site-host lab-safety.test \
+  --db-compatible-confirmed --db-backup "$RB/db-backup.sql.gz"
+[[ "$(readlink -f "$RB/opt/lab-safety/current")" == "$RB/opt/lab-safety/releases/$OLD_SHA" ]] || fail "快照损坏时仍修改了 current"
+[[ -f "$RB_STATE/web_active" && -f "$RB_STATE/timers_active" ]] || fail "快照损坏拒绝时不应停止当前服务"
+echo "ok: 配置快照缺失或损坏时在停止服务前安全拒绝"
+
+# 首次部署失败撤回：不虚构历史版本，保留 release/数据并只停用本项目访问。
+ln -sfn "$RB/opt/lab-safety/releases/$FAIL_SHA" "$RB/opt/lab-safety/current"
+expect_ok run_restore_config "$NEW_SHA"
+expect_ok run_snapshot "$FAIL_SHA"
+: > "$RB_STATE/web_active"; : > "$RB_STATE/timers_active"
+: > "$RB_SYSTEMCTL_LOG"
+expect_fail run_withdraw "$FAIL_SHA"
+grep -q -- '--confirm' "$TMP/last.err" || fail "首次部署撤回缺少确认时应拒绝"
+expect_fail run_withdraw "$NEW_SHA" --confirm
+[[ -L "$RB/opt/lab-safety/current" ]] || fail "current 不匹配时不应移除 current"
+expect_ok run_withdraw "$FAIL_SHA" --confirm
+[[ ! -e "$RB/opt/lab-safety/current" && ! -L "$RB/opt/lab-safety/current" ]] || fail "首次部署撤回未移除 current"
+[[ -d "$RB/opt/lab-safety/releases/$FAIL_SHA" ]] || fail "首次部署撤回不应删除 release 目录"
+[[ ! -e "$RB/etc/nginx/sites-enabled/lab-safety.conf" && ! -L "$RB/etc/nginx/sites-enabled/lab-safety.conf" ]] || fail "首次部署撤回未停用 Nginx 站点"
+[[ -f "$RB/etc/nginx/sites-available/lab-safety.conf" ]] || fail "首次部署撤回不应删除 Nginx 站点配置"
+grep -q 'systemctl disable lab-safety-web.service' "$RB_SYSTEMCTL_LOG" || fail "首次部署撤回未禁用 Web 服务"
+[[ ! -f "$RB_STATE/timers_active" ]] || fail "首次部署撤回不应恢复 timer"
+grep -q 'action=withdraw-first-deployment result=success' "$RB_HISTORY" || fail "首次部署撤回未记录结果"
+echo "ok: 首次部署失败撤回、无历史版本不虚构回滚目标"
+
 echo "部署脚本本地模拟测试通过。"

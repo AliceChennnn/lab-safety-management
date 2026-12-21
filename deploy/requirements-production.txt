@@ -1,5 +1,6 @@
-# 仅用于独立生产虚拟环境；A 侧已于 2026-12-20 原则上确认 Gunicorn 方案（非正式评审/云端验收），目标 Linux 环境安装与实测待维护窗口执行，不修改开发依赖。
-# 使用 Python 3.13；requirements.txt 的 Django/mysqlclient 均为精确版本，
-# Gunicorn 固定为维护方 SECURITY.md 明确列为受支持的稳定版本；安装后执行 pip check 并保存 pip freeze 证据。
+# 仅用于独立生产虚拟环境；目标 Linux/Python 3.13 环境安装、pip check 与兼容性验证记录见 docs/deployment-guide.md。
+# 使用 Python 3.13；requirements.txt 的 Django/mysqlclient 均为精确版本。
+# Gunicorn 固定为 27.0.1：该版本包含 27.0.0 的 HTTP 协议解析/请求边界修复及 27.0.1 的
+# keep-alive/ASGI 修复；不将维护方滞后的 SECURITY.md 支持表作为唯一安全依据。
 -r ../requirements.txt
-gunicorn==26.0.0
+gunicorn==27.0.1
