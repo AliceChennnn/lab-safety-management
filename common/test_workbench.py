@@ -86,6 +86,8 @@ class WorkbenchTests(SimpleTestCase):
         accounts.assert_called_once_with(account_type="BUSINESS", is_active=True)
         record.assert_called_once_with(request_ctx=self.ctx, actor_id=8, platform=True, lab_id=None, returned_count=5)
         html = self.render(**data, pending_count=1)
+        self.assertIn(reverse("org:governance_labs") + "?leaders=all", html)
+        self.assertIn(reverse("org:governance_labs") + "?leaders=unstaffed", html)
         self.assertEqual(html.count("AUDIT_QUERIED"), 5)
         self.labs.assert_not_called()
         for text in ("private", "192.0.2.1", "个人工作台", "加入审批", "我的当前使用"):

@@ -9,8 +9,9 @@ from common.page_responses import protected_page
 from workflows import governance
 
 from . import governance_queries as queries
-from .models import Lab, LabMembership
+from .models import LabMembership
 from .permissions import require_active_lab
+from .selectors import active_labs_with_leader_counts
 
 TEMPLATE = "org/governance.html"
 
@@ -23,8 +24,17 @@ def _page(request, rows):
 
 @protected_page(TEMPLATE, platform=True)
 def labs(request, *, user_id):
-    rows = Lab.objects.filter(status=Lab.Status.ACTIVE).order_by("pk").values("id", "name")
-    return {"heading": "实验室治理", "mode": "labs", "page_obj": _page(request, rows)}
+    selected = request.GET.get("leaders", "all")
+    rows = active_labs_with_leader_counts()
+    if selected == "staffed":
+        rows = rows.filter(effective_leader_count__gt=0)
+    elif selected == "unstaffed":
+        rows = rows.filter(effective_leader_count=0)
+    else:
+        selected = "all"
+    rows = rows.order_by("pk").values("id", "name", "effective_leader_count")
+    return {"heading": "实验室治理", "mode": "labs", "leader_filter": selected,
+            "page_obj": _page(request, rows)}
 
 
 @protected_page(TEMPLATE, platform=True)

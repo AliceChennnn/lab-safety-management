@@ -1,5 +1,18 @@
 # 项目进度与任务跟踪
 
+## 2026-12-21 A-3 平台治理指标与筛选列表（TESTED，待 PR 评审）
+
+- 人工验收发现无有效负责人指标无法定位具体实验室。基于当前 `feature/m4-acceptance-seed` 的 `447802e` 工作区补充只读治理表格，展示实验室名称、有效负责人数、治理状态和负责人管理入口。使用 A-1 公共表格、筛选、状态和分页组件。
+- `active_labs_with_leader_counts` 复用 `_effective_lab_leaders`，工作台 `active_lab_counts` 与治理列表共享相关子查询。筛选参数 `leaders=all/staffed/unstaffed`，分页保留参数。启用 BUSINESS、ACTIVE 成员及 LEADER 语义不变，归档实验室排除。平台管理员入口及任免事务不变。关联 UC-05/07、BR-AUTH-12、SEC-REQ-04/05。
+- Django check、git diff --check 通过。离线定向 44/44 通过（0.434 秒）。临时 SQLite 内存库只读 ORM 验证通过，汇总、列表及筛选各一次查询；该验证未涉及 MySQL 或事务安全。新增真实 MySQL 用例覆盖数量一致、角色与账号状态、分页、越权及查询数不随记录增加。
+
+- A 本地真实 MySQL 定向复验反馈 **36/36 通过（29.344 秒，OK）**，人工网页验收通过。核实远端 main 为 `447802e` 后，创建 `fix/m4-governance-list` 并保留现有 9 个文件的未提交整改，待评审合并。
+
+```text
+python manage.py test org.test_governance_pages common.test_workbench org.test_navigation org.test_permissions common.test_ui_components --noinput -v 1
+python manage.py test common.test_workbench_mysql org.test_governance_mysql --noinput -v 2
+```
+
 ## 2026-12-21 M4.A01 验收数据初始化（TESTED，待人工走查与评审）
 
 - A 在 `feature/m4-acceptance-seed` 基于 #84 合并提交 `5d0cd83` 实现 `seed_acceptance_data`。初始化只在显式授权、本地回环且确定的 MySQL 数据库模式下执行；生产 settings 默认拒绝，`--cloud-demo` 另需授权变量且只接受 `lab_safety_prod` 应用账号。检测实际库名、当前账号、InnoDB、迁移和基础全局锁，拒绝其他非空库与部分初始化，完成后重复执行无新增数据。仅调用正常业务 workflow/service，不改业务状态机、不新增迁移、不清理既有数据。参见 [验收指南](acceptance-guide.md)。

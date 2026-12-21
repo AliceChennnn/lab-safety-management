@@ -1,4 +1,5 @@
-from django.db.models import Count, Exists, OuterRef, QuerySet
+from django.db.models import Count, Exists, OuterRef, Q, QuerySet, Subquery
+from django.db.models.functions import Coalesce
 
 from accounts.models import User
 from common.exceptions import ResourceNotFound
@@ -124,11 +125,21 @@ def selected_lab(labs, selected):
     return next((lab for lab in labs if selected == [str(lab["lab_id"])]), None)
 
 
+def active_labs_with_leader_counts():
+    """Platform governance only. One row per active lab, including those without leaders."""
+    leaders = (
+        _effective_lab_leaders(OuterRef("pk")).order_by()
+        .values("lab_id").annotate(total=Count("pk")).values("total")
+    )
+    return Lab.objects.filter(status=Lab.Status.ACTIVE).annotate(
+        effective_leader_count=Coalesce(Subquery(leaders), 0),
+    )
+
+
 def active_lab_counts():
-    """Platform governance only. Reuse the effective leader predicate in one subquery."""
-    leaders = _effective_lab_leaders(OuterRef("pk"))
-    return Lab.objects.filter(status=Lab.Status.ACTIVE).aggregate(
-        running=Count("pk"), unstaffed=Count("pk", filter=~Exists(leaders)),
+    """Platform governance only. Share the list's effective leader count."""
+    return active_labs_with_leader_counts().aggregate(
+        running=Count("pk"), unstaffed=Count("pk", filter=Q(effective_leader_count=0)),
     )
 
 
