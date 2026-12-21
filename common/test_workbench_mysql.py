@@ -312,3 +312,41 @@ class WorkbenchMySQLTests(BusinessMySQLTestCase):
             page = self.home(self.a)
         self.assertEqual(page.context["recent_count"], 11)
         self.assertEqual(len(expanded), len(baseline))
+
+    def test_governance_filter_matches_platform_counts_and_permissions(self):
+        admin, client = self.login("governance-admin", admin=True)
+        url = reverse("org:governance_labs")
+        # One active leader with a temporary login lock, one disabled leader.
+        User.objects.filter(pk=self.peer.pk).update(locked_until=self.now + timedelta(hours=1))
+        disabled = User.objects.create_user(username="disabled-leader", is_active=False)
+        LabMembership.objects.create(user=disabled, lab=self.b, role="LEADER")
+        LabMembership.objects.create(user=admin, lab=self.b, role="LEADER")
+        archived = Lab.objects.create(name="Archived lab", created_by=self.peer, status="ARCHIVED")
+        LabMembership.objects.create(user=self.peer, lab=archived, role="LEADER")
+        ended = User.objects.create_user(username="ended-leader")
+        LabMembership.objects.create(user=ended, lab=self.b, role="LEADER", status="ENDED",
+                                     active_marker=None, ended_at=self.now)
+        counts = client.get("/").context["labs"]
+        self.assertEqual(counts, {"running": 2, "unstaffed": 1})
+        for scope, expected in (("all", [self.a.pk, self.b.pk]),
+                                ("staffed", [self.a.pk]), ("unstaffed", [self.b.pk])):
+            page = client.get(url, {"leaders": scope})
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual([row["id"] for row in page.context["page_obj"]], expected)
+            for row in page.context["page_obj"]:
+                self.assertEqual(row["effective_leader_count"], get_effective_leader_count(row["id"]))
+            self.assertNotContains(page, archived.name)
+        self.assertContains(page, reverse("org:leaders", args=[self.b.pk]))
+        self.assertContains(page, "无有效负责人")
+        self.assertEqual(page.context["page_obj"].paginator.count, counts["unstaffed"])
+        self.assertEqual(self.client.get(url, {"leaders": "unstaffed"}).status_code, 403)
+        self.assertEqual(Client().get(url).status_code, 302)
+        with CaptureQueriesContext(connection) as baseline:
+            client.get(url, {"leaders": "unstaffed"})
+        Lab.objects.bulk_create([Lab(name=f"Additional {n}", created_by=self.peer) for n in range(22)])
+        with CaptureQueriesContext(connection) as expanded:
+            page = client.get(url, {"leaders": "unstaffed"})
+        self.assertEqual(len(expanded), len(baseline))
+        self.assertEqual(page.context["page_obj"].paginator.count, 23)
+        self.assertContains(page, "?leaders=unstaffed&amp;page=2")
+        self.assertEqual(len(client.get(url, {"leaders": "unstaffed", "page": 2}).context["page_obj"]), 3)

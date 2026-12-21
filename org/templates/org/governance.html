@@ -4,9 +4,43 @@
 <h1>{{ heading }}{% if lab %} · {{ lab.name }}{% endif %}</h1>
 <section class="card">
 {% if mode == "labs" %}
-    <ul class="record-list">{% for row in page_obj %}
-        <li><a href="{% url 'org:leaders' row.id %}">{{ row.name }}</a></li>
-    {% empty %}<li class="empty-state">暂无有效实验室。</li>{% endfor %}</ul>
+    <form method="get" class="filter-bar" action="{% url 'org:governance_labs' %}">
+        <div class="form-field">
+            <label for="leader-filter">有效负责人</label>
+            <select id="leader-filter" name="leaders">
+                <option value="all"{% if leader_filter == "all" %} selected{% endif %}>全部</option>
+                <option value="staffed"{% if leader_filter == "staffed" %} selected{% endif %}>有有效负责人</option>
+                <option value="unstaffed"{% if leader_filter == "unstaffed" %} selected{% endif %}>无有效负责人</option>
+            </select>
+        </div>
+        <button class="button" type="submit">筛选</button>
+        <a class="button button--secondary" href="{% url 'org:governance_labs' %}">重置</a>
+    </form>
+    <p>共 {{ page_obj.paginator.count }} 个实验室</p>
+    <div class="table-wrap" tabindex="0" role="region" aria-label="实验室治理表格">
+        <table class="data-table">
+            <thead><tr>
+                <th scope="col">实验室名称</th><th scope="col">有效负责人数</th>
+                <th scope="col">治理状态</th><th scope="col">操作</th>
+            </tr></thead>
+            <tbody>
+            {% for row in page_obj %}
+                <tr>
+                    <td>{{ row.name }}</td>
+                    <td>{{ row.effective_leader_count }}</td>
+                    <td>{% if row.effective_leader_count %}
+                        <span class="status status--success">有有效负责人</span>
+                    {% else %}
+                        <span class="status status--warning">无有效负责人</span>
+                    {% endif %}</td>
+                    <td><a class="button button--secondary" href="{% url 'org:leaders' row.id %}">负责人管理</a></td>
+                </tr>
+            {% empty %}
+                <tr><td class="empty-state" colspan="4">暂无符合筛选条件的实验室。</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
 {% elif mode == "history" %}
     <p>这里只显示已结束的成员关系。重新加入须重新申请，原授权不会恢复。</p>
     <div class="table-wrap" tabindex="0" role="region" aria-label="{{ heading }}表格">
