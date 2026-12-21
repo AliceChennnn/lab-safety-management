@@ -1,0 +1,89 @@
+Initializing a clean MySQL data directory.
+Verified dedicated MySQL 8.0.46, InnoDB, port 49762. Test schema: authm2test793fed41f93ef1f2.
+Found 27 test(s).
+Creating test database for alias 'default' ('authm2test793fed41f93ef1f2')...
+
+Operations to perform:
+  Synchronize unmigrated apps: messages, staticfiles
+  Apply all migrations: accounts, audit, auth, common, contenttypes, equipment, fault, leave, notice, org, qualification, reservation, sessions, usage
+Synchronizing apps without migrations:
+  Creating tables...
+    Running deferred SQL...
+Running migrations:
+  Applying contenttypes.0001_initial... OK
+  Applying contenttypes.0002_remove_content_type_name... OK
+  Applying auth.0001_initial... OK
+  Applying auth.0002_alter_permission_name_max_length... OK
+  Applying auth.0003_alter_user_email_max_length... OK
+  Applying auth.0004_alter_user_username_opts... OK
+  Applying auth.0005_alter_user_last_login_null... OK
+  Applying auth.0006_require_contenttypes_0002... OK
+  Applying auth.0007_alter_validators_add_error_messages... OK
+  Applying auth.0008_alter_user_username_max_length... OK
+  Applying auth.0009_alter_user_last_name_max_length... OK
+  Applying auth.0010_alter_group_name_max_length... OK
+  Applying auth.0011_update_proxy_permissions... OK
+  Applying auth.0012_alter_user_first_name_max_length... OK
+  Applying accounts.0001_initial... OK
+  Applying org.0001_initial... OK
+  Applying audit.0001_initial... OK
+  Applying common.0001_initial... OK
+  Applying common.0002_seed_system_write_lock... OK
+  Applying equipment.0001_initial... OK
+  Applying equipment.0002_equipmentpolicyrequest... OK
+  Applying equipment.0003_remove_equipmentpolicyrequest_equip_creation_type_version_and_more... OK
+  Applying equipment.0004_policy_change_reason... OK
+  Applying equipment.0005_equipmentpolicyrequest_comparison_snapshot... OK
+  Applying reservation.0001_initial... OK
+  Applying usage.0001_initial... OK
+  Applying fault.0001_initial... OK
+  Applying fault.0002_initial... OK
+  Applying fault.0003_faultbookingrecovery... OK
+  Applying reservation.0002_reservation_cancellation_note... OK
+  Applying leave.0001_initial... OK
+  Applying leave.0002_leave_reservation_impact... OK
+  Applying leave.0003_backfill_verified_cancellations... OK
+  Applying notice.0001_initial... OK
+  Applying notice.0002_announcement_and_revision... OK
+  Applying qualification.0001_initial... OK
+  Applying qualification.0002_qualificationrequest_invalidated_reason... OK
+  Applying sessions.0001_initial... OK
+System check identified no issues (0 silenced).
+test_approval_rejects_extra_fields_and_stale_category_is_invalidated (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_approval_rejects_extra_fields_and_stale_category_is_invalidated) ... ok
+test_booking_open_effective_state_uses_status_flag_and_open_fault_marker (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_booking_open_effective_state_uses_status_flag_and_open_fault_marker) ... ok
+test_both_ends_of_misplaced_historical_markers_agree_on_list_and_detail (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_both_ends_of_misplaced_historical_markers_agree_on_list_and_detail) ... ok
+test_category_edit_preserves_policy_and_rejects_foreign_object (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_category_edit_preserves_policy_and_rejects_foreign_object) ... ok
+test_current_qualification_is_scoped_by_membership_time_and_version (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_current_qualification_is_scoped_by_membership_time_and_version) ... ok
+test_direct_equipment_edit_and_field_whitelist (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_direct_equipment_edit_and_field_whitelist) ... ok
+test_filtered_pagination_preserves_scope_and_parameters (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_filtered_pagination_preserves_scope_and_parameters) ... ok
+test_get_head_read_only_csrf_and_revoked_session (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_get_head_read_only_csrf_and_revoked_session) ... ok
+test_inconsistent_occupation_and_authorization_end (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_inconsistent_occupation_and_authorization_end) ... ok
+test_list_projection_uses_bounded_queries_and_table_statuses (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_list_projection_uses_bounded_queries_and_table_statuses) ... ok
+test_member_read_xss_and_leader_create (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_member_read_xss_and_leader_create) ... ok
+test_occupation_privacy_pending_and_unknown (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_occupation_privacy_pending_and_unknown) ... ok
+test_open_filter_and_detail_agree_with_workbench_on_unmarked_report (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_open_filter_and_detail_agree_with_workbench_on_unmarked_report) ... ok
+test_pagination_is_stable_and_scoped (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_pagination_is_stable_and_scoped) ... ok
+test_search_filter_and_archived_detail (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_search_filter_and_archived_detail) ... ok
+test_search_passes_quoted_term_to_mysql_as_a_bound_parameter (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_search_passes_quoted_term_to_mysql_as_a_bound_parameter) ... ok
+test_search_treats_sql_special_characters_as_literal_text_within_lab (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_search_treats_sql_special_characters_as_literal_text_within_lab) ... ok
+test_session_revoked_while_post_waits_on_account_lock (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_session_revoked_while_post_waits_on_account_lock) ... ok
+test_special_category_approval_is_other_leader_only (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_special_category_approval_is_other_leader_only) ... ok
+test_special_equipment_reject_and_cross_lab_requests (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_special_equipment_reject_and_cross_lab_requests) ... ok
+test_sqli_03_special_search_intersects_all_equipment_filters (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_sqli_03_special_search_intersects_all_equipment_filters)
+SQLI-03: special LIKE/SQL text remains a literal search intersection. ... ok
+test_sqli_04_cross_lab_direct_list_access_denied_with_matching_search (equipment.test_discovery_mysql.EquipmentDiscoveryMySQLTests.test_sqli_04_cross_lab_direct_list_access_denied_with_matching_search)
+SQLI-04: a lab member cannot search another lab's equipment list directly. ... ok
+test_count_propagates_database_failure (equipment.test_booking_open_scope_mysql.BookingOpenScopeMySQLTests.test_count_propagates_database_failure) ... ok
+test_filters_lab_category_health_and_booking_flag (equipment.test_booking_open_scope_mysql.BookingOpenScopeMySQLTests.test_filters_lab_category_health_and_booking_flag) ... ok
+test_misbound_marker_excludes_both_devices_even_across_labs (equipment.test_booking_open_scope_mysql.BookingOpenScopeMySQLTests.test_misbound_marker_excludes_both_devices_even_across_labs) ... ok
+test_occupation_reservation_slots_and_qualification_do_not_reduce_count (equipment.test_booking_open_scope_mysql.BookingOpenScopeMySQLTests.test_occupation_reservation_slots_and_qualification_do_not_reduce_count) ... ok
+test_open_reports_with_and_without_markers_and_closed_history (equipment.test_booking_open_scope_mysql.BookingOpenScopeMySQLTests.test_open_reports_with_and_without_markers_and_closed_history) ... ok
+
+----------------------------------------------------------------------
+Ran 27 tests in 73.797s
+
+OK
+Destroying test database for alias 'default' ('authm2test793fed41f93ef1f2')...
+
+Verified the test schema was dropped.
+Removed the disposable MySQL data directory.

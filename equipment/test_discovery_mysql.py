@@ -1,3 +1,4 @@
+import html
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -54,6 +55,177 @@ class EquipmentDiscoveryMySQLTests(EquipmentPagesMySQLTests):
         self.assertNotContains(detail, "报告故障")
         self.assertEqual(self.outside_client.get(url + f"{item.pk}/").status_code, 404)
         self.assertEqual(self.member_client.get(url, {"status": "INVALID"}).status_code, 400)
+
+    def test_search_treats_sql_special_characters_as_literal_text_within_lab(self):
+        local = self.category()
+        foreign_lab = Lab.objects.create(name="Foreign optics lab", created_by=self.outside)
+        foreign = EquipmentCategory.objects.create(lab=foreign_lab, name="Optics")
+        name = "O'Brien 50% UV_A"
+        match = Equipment.objects.create(lab=self.lab, category=local, name=name, asset_code="OPT-1")
+        Equipment.objects.create(lab=self.lab, category=local, name="OBrien 500 UVXA", asset_code="OPT-2")
+        Equipment.objects.create(lab=foreign_lab, category=foreign, name=name, asset_code="OPT-3",
+                                 location="Annex 80%")
+
+        for query, expected in (("O'Brien", [match.pk]), ("50%", [match.pk]),
+                                ("UV_A", [match.pk]), (name, [match.pk]), ("80%", [])):
+            with self.subTest(query=query):
+                response = self.member_client.get(self.root + "devices/", {"q": query})
+                self.assertEqual(response.status_code, 200)
+                page = response.context["page_obj"]
+                self.assertEqual(page.paginator.count, len(expected))
+                self.assertEqual([row["id"] for row in page], expected)
+
+    def test_search_passes_quoted_term_to_mysql_as_a_bound_parameter(self):
+        term = "O'Brien optics"
+        patterns = []
+
+        def observe_query(execute, sql, params, many, context):
+            if " LIKE " in sql.upper() and Equipment._meta.db_table in sql:
+                self.assertNotIn(term, sql)
+                patterns.extend(value for value in (params or ()) if value == f"%{term}%")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(observe_query):
+            response = self.member_client.get(self.root + "devices/", {"q": term})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(patterns, "Expected the equipment search term in the database parameters")
+
+    def test_sqli_03_special_search_intersects_all_equipment_filters(self):
+        """SQLI-03: special LIKE/SQL text remains a literal search intersection."""
+        self.assert_innodb_tables(Equipment, EquipmentCategory, Lab, LabMembership)
+        special = "O'R\"illy \\ 50%_UV -- SELECT"
+        category = self.category()
+        other_category = EquipmentCategory.objects.create(lab=self.lab, name="Other optics")
+        target = Equipment.objects.create(
+            lab=self.lab, category=category, name=f"Target {special}", asset_code="SQLI03-TARGET",
+            model="M-50%_A", location="Bench \\ --", status=Equipment.Status.AVAILABLE, booking_open=True,
+        )
+        search_miss = Equipment.objects.create(
+            lab=self.lab, category=category, name="Plain calibrated laser", asset_code="SQLI03-NO-Q",
+            status=Equipment.Status.AVAILABLE, booking_open=True,
+        )
+        category_miss = Equipment.objects.create(
+            lab=self.lab, category=other_category, name=f"Wrong category {special}",
+            asset_code="SQLI03-NO-CATEGORY", status=Equipment.Status.AVAILABLE, booking_open=True,
+        )
+        # The database invariant equip_open_only_when_available forces a non-AVAILABLE
+        # device to have booking_open=False; this fixture isolates the explicit status filter.
+        health_miss = Equipment.objects.create(
+            lab=self.lab, category=category, name=f"Unhealthy {special}", asset_code="SQLI03-NO-HEALTH",
+            status=Equipment.Status.SUSPECTED_FAULT, booking_open=False,
+        )
+        booking_miss = Equipment.objects.create(
+            lab=self.lab, category=category, name=f"Closed booking {special}", asset_code="SQLI03-NO-BOOKING",
+            status=Equipment.Status.AVAILABLE, booking_open=False,
+        )
+        effective_health_miss = Equipment.objects.create(
+            lab=self.lab, category=category, name=f"Open fault health {special}",
+            asset_code="SQLI03-OPEN-FAULT", status=Equipment.Status.AVAILABLE, booking_open=True,
+        )
+        member_membership = LabMembership.objects.get(lab=self.lab, user=self.member)
+        open_fault = FaultReport.objects.create(
+            equipment=effective_health_miss, reporter=member_membership,
+            description="SQLI-03 open fault", occurrence_stage="OTHER", reported_at=timezone.now(),
+        )
+        ActiveFault.objects.create(equipment=effective_health_miss, fault=open_fault)
+        foreign_lab = Lab.objects.create(name="Foreign SQLI03 lab", created_by=self.outside)
+        foreign_category = EquipmentCategory.objects.create(lab=foreign_lab, name="Foreign optics")
+        foreign_device = Equipment.objects.create(
+            lab=foreign_lab, category=foreign_category, name=f"Foreign {special}",
+            asset_code="SQLI03-FOREIGN", status=Equipment.Status.AVAILABLE, booking_open=True,
+        )
+
+        before_rows = list(Equipment.objects.order_by("pk").values_list(
+            "lab_id", "category_id", "asset_code", "name", "status", "booking_open",
+        ))
+        response = self.member_client.get(self.root + "devices/", {
+            "q": special,
+            "category": category.pk,
+            "status": "AVAILABLE",
+            "booking": "open",
+        })
+
+        self.assertEqual(response.status_code, 200)
+        page = response.context["page_obj"]
+        self.assertEqual(page.paginator.count, 1)
+        self.assertEqual([row["id"] for row in page], [target.pk])
+        self.assertContains(response, target.asset_code)
+        for excluded in (
+            search_miss, category_miss, health_miss, booking_miss, effective_health_miss, foreign_device,
+        ):
+            self.assertNotContains(response, excluded.asset_code)
+
+        fault_response = self.member_client.get(self.root + "devices/", {
+            "q": special,
+            "category": category.pk,
+            "status": Equipment.Status.SUSPECTED_FAULT,
+            "booking": "closed",
+        })
+        self.assertEqual(fault_response.status_code, 200)
+        fault_page = fault_response.context["page_obj"]
+        self.assertEqual(fault_page.paginator.count, 1)
+        self.assertEqual([row["id"] for row in fault_page], [health_miss.pk])
+        self.assertContains(fault_response, health_miss.asset_code)
+        for excluded in (
+            target, search_miss, category_miss, booking_miss, effective_health_miss, foreign_device,
+        ):
+            self.assertNotContains(fault_response, excluded.asset_code)
+
+        self.assertEqual(
+            list(Equipment.objects.order_by("pk").values_list(
+                "lab_id", "category_id", "asset_code", "name", "status", "booking_open",
+            )),
+            before_rows,
+        )
+        target.refresh_from_db()
+        self.assertEqual((target.status, target.booking_open), (Equipment.Status.AVAILABLE, True))
+
+    def test_sqli_04_cross_lab_direct_list_access_denied_with_matching_search(self):
+        """SQLI-04: a lab member cannot search another lab's equipment list directly."""
+        special = "O'R\"illy \\ 50%_UV -- SELECT"
+        plain_name_marker = "SQLI04-PLAIN-NAME"
+        foreign_lab = Lab.objects.create(name="Foreign SQLI04 lab", created_by=self.outside)
+        foreign_category = EquipmentCategory.objects.create(lab=foreign_lab, name="Foreign SQLI04 optics")
+        foreign_device = Equipment.objects.create(
+            lab=foreign_lab, category=foreign_category,
+            name=f"{plain_name_marker} Foreign target {special}",
+            asset_code="SQLI04-FOREIGN", status=Equipment.Status.AVAILABLE, booking_open=True,
+        )
+        foreign_url = f"/labs/{foreign_lab.pk}/equipment/devices/"
+
+        self.assertFalse(self.member.is_staff)
+        self.assertFalse(self.member.is_superuser)
+        self.assertFalse(LabMembership.objects.filter(lab=foreign_lab, user=self.member).exists())
+        before_rows = list(Equipment.objects.order_by("pk").values_list(
+            "lab_id", "category_id", "asset_code", "name", "status", "booking_open",
+        ))
+
+        denied = self.member_client.get(foreign_url, {"q": special})
+        # Existing page contract hides an unauthorized lab resource as 404.
+        self.assertEqual(denied.status_code, 404)
+        denied_body = html.unescape(denied.content.decode("utf-8", errors="replace"))
+        self.assertNotIn(foreign_device.asset_code, denied_body)
+        self.assertNotIn(foreign_device.name, denied_body)
+        self.assertNotIn(plain_name_marker, denied_body)
+        self.assertNotIn(foreign_category.name, denied_body)
+
+        LabMembership.objects.create(lab=foreign_lab, user=self.outside, role="LEADER")
+        allowed = self.outside_client.get(foreign_url, {"q": special})
+        self.assertEqual(allowed.status_code, 200)
+        page = allowed.context["page_obj"]
+        self.assertEqual(page.paginator.count, 1)
+        self.assertEqual([row["id"] for row in page], [foreign_device.pk])
+        self.assertContains(allowed, foreign_device.asset_code)
+        allowed_body = html.unescape(allowed.content.decode("utf-8", errors="replace"))
+        self.assertIn(plain_name_marker, allowed_body)
+        self.assertIn(foreign_device.name, allowed_body)
+        self.assertIn(foreign_category.name, allowed_body)
+        self.assertEqual(
+            list(Equipment.objects.order_by("pk").values_list(
+                "lab_id", "category_id", "asset_code", "name", "status", "booking_open",
+            )),
+            before_rows,
+        )
 
     def test_occupation_privacy_pending_and_unknown(self):
         category = self.category()
