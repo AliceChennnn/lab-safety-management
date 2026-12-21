@@ -1,6 +1,6 @@
-# 数据字典（M4 第一轮修订初稿）
+# 数据字典（M4 发布版）
 
-依据 PR #85 合并提交 fe8930bde011f4c365702fa1899fa43193aa7503 的模型定义；25个自定义模型，保留 D13–D59、D68–D71 追溯。
+依据正式发布 SHA 2ee8d02b046a26c7cae873c3d11bb9f010035cce；#86/#88 未改变 #85 的业务模型或迁移；25个自定义模型，保留 D13–D59、D68–D71 追溯。
 null/blank 分别为数据库可空及 Django 校验允许空；默认“无”表示未声明 default。PK、UNIQUE、CHECK、索引为数据库约束或索引声明；validators、clean 为 Django 校验，跨表授权与状态转换由服务事务控制。
 
 ## User（accounts）

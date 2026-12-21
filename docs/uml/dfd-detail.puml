@@ -22,7 +22,7 @@ skinparam rectangle {
 ' 本图仅投影 ../threat/dfd-level1.puml 中已编号的图元与数据流。
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn / Django Web\n工作台与查询辅助 / 安全回执" as P1
+  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn 27.0.1 / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2

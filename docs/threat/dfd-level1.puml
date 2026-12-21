@@ -34,7 +34,7 @@ actor "E5 本实验室成员" as E5
 actor "E6 本实验室负责人" as E6
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn / Django Web\n工作台与查询辅助 / 安全回执" as P1
+  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn 27.0.1 / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2
@@ -208,9 +208,10 @@ P10 --> P9 : F116 经锁内重验的新增提醒计数或失败结果
 
 legend bottom
   E2、E5、E6 均使用 BUSINESS；E3 使用 ADMIN。当地负责人同时具备适用的当地成员权限。
-  TB1 圈示服务端部署与外部访问：浏览器经 HTTPS 到 P1，运维经受控 SSH 到 TB5 内的 P12。
-  Nginx 覆盖不可信转发头，经 127.0.0.1:8001 到 Gunicorn 23.0.0；Web 与任务以 lab-safety 非 root 用户运行。
+  TB1 圈示服务端部署与外部访问：课堂浏览器经本机18443与SSH隧道访问ECS回环443的HTTPS，运维经受控SSH到TB5内P12。
+  Nginx 覆盖不可信转发头，经 127.0.0.1:8001 到 Gunicorn 27.0.1；Web 与任务以 lab-safety 非 root 用户运行。
   TB2、TB3 标示逻辑判定位置，平台范围、实验室范围及本人范围按动作分别授权。
+  公网仅受控SSH；课堂CA限当前用户，Web审计来源为隧道回环。#86备份绑定、受管配置快照及显式reload回滚。
   TB4 内为同一回环 MySQL 的逻辑存储；应用、迁移、备份及隔离恢复账号分离。F98～F113 是整体备份恢复的数据范围。
   P9 两个每分钟 timer 分别进入 P10 处理到期和主动提醒。提醒锁外分页、锁内重验；Web 请求不得指定 SYSTEM。
   全局锁、账号行、会话及业务行依序取得，必要锁后取时。到期事实有独立的外层事务语义。

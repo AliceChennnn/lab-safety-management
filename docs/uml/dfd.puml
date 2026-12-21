@@ -28,7 +28,7 @@ actor "E5 本实验室成员" as E5
 actor "E6 本实验室负责人" as E6
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn / Django Web\n工作台与查询辅助 / 安全回执" as P1
+  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn 27.0.1 / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2
@@ -90,6 +90,6 @@ legend bottom
   完整流程、编号及信任边界以 docs/threat/dfd-level1.puml 为准。
   两个每分钟 systemd timer 分别处理到期和提醒；部署模板及隔离恢复仍待云端验收。
   仅展示浏览器和运维入口、系统任务及公共事务主干。业务处理与逻辑存储见 DFD-02。
-  公网 HTTPS 到 Nginx，经回环连接 Gunicorn；E4 经独立受控 SSH 到 P12。TB2、TB3 为逻辑边界。
+  课堂浏览器经本机18443与SSH隧道访问ECS回环443，再经Nginx转发至Gunicorn；E4受控SSH到P12。TB2、TB3 为逻辑边界。
 endlegend
 @enduml

@@ -4,13 +4,13 @@ NIS3368 安全开发模型及安全编程 · 小组项目
 
 平台支持多实验室组织管理、认证、设备与资格、预约、实际使用、故障、请假、公告通知及审计。
 
-**M3 已完成**，集成基点为 [PR #72](https://github.com/AliceChennnn/lab-safety-management/pull/72) 合并后的 `d4e07dd`。M4 计划完善工作台、设备发现与预约、推荐提醒和异常处置，并在华为云验证同一冻结版本。发布、恢复演练和最终验收均待执行。详见[实施计划](docs/PLAN.md)和[进度记录](docs/PROGRESS.md)。
+**M4 发布版本已冻结**为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）。Ubuntu 应用集成1637/1637通过，B线服务器环境READY，正式云端业务部署、恢复演练及运维验收未执行。[证据索引](docs/verification/evidence-index.md)。详见[实施计划](docs/PLAN.md)和[进度记录](docs/PROGRESS.md)。
 
-M4 产品与部署清单 V1.2 用于本阶段排期。仓库已冻结需求基线仍为 v1.2-MVP（PR #1），v1.3-MVP 候选及设计稿（PR #2）待全组正式评审。
+需求历史基线为 v1.2-MVP（PR #1），M4 产品与部署清单 V1.2 及评审结果体现在当前 SRS 和业务规则。正式发布 SHA 与文档归档提交分别管理。
 
 ## 技术路线
 
-Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 `requirements.txt` 为准。C 已完成 macOS arm64 的依赖安装及 MySQL 接入，部署环境仍待验证。[依赖清单](requirements.txt) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
+Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 `requirements.txt` 为准。C 已完成冻结版Ubuntu独立VM/MySQL全量，正式部署环境验收尚未执行。[依赖清单](requirements.txt) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
 
 ## 本地开发
 
@@ -120,15 +120,19 @@ M4 专项分工由 A 负责公共界面、工作台及验收汇总，B 负责设
 
 ## 文档索引
 
+- [测试计划](docs/test-plan.md)及[测试报告](docs/test-report.md)
+- [安全编码审查](docs/secure-coding-review.md)与[安全需求追溯](docs/security-traceability.md)
+- [部署手册](docs/deployment-guide.md)与[证据索引](docs/verification/evidence-index.md)
+
 - [项目章程](docs/charter.md)
 - [业务规则](docs/business-rules.md)：258原编号及24安全需求
 - [SRS](docs/SRS.md)：24正常用例、12滥用用例、24安全需求
 - [SDD](docs/SDD.md)：设计、事务及安全机制
-- [数据字典](docs/data-dictionary.md)：23个暂定模型
-- [接口约定](docs/interfaces.md)：公共接口候选
-- [威胁模型](docs/threat-model.md)：DFD 源、20条候选威胁与验证索引
-- [22 份 PlantUML 源文件](docs/uml/)及[对应的 22 张 SVG](docs/img/)。本轮修订的三张活动图和两张时序图已重新渲染，待成员核对。
-- [共享开发计划（待全组确认）](docs/PLAN.md)：任务、依赖与验收门槛；[进度与验收证据](docs/PROGRESS.md)
+- [数据字典](docs/data-dictionary.md)：25个自定义模型
+- [接口约定](docs/interfaces.md)：公共接口约定
+- [威胁模型](docs/threat-model.md)：DFD 源、21条威胁与验证索引
+- [22 份 PlantUML 源文件](docs/uml/)及[对应的 22 张 SVG](docs/img/)。图源及对应图片按文档引用管理。
+- [共享开发计划](docs/PLAN.md)：任务、依赖与验收门槛；[进度与验收证据](docs/PROGRESS.md)
 - [开发规范](AGENTS.md)
 - [工程开发指南](docs/development-guide.md)
 

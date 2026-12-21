@@ -1,6 +1,6 @@
 # DFD 补充：跨模块数据流（M4 第一轮）
 
-功能基线 PR #85 合并提交 `fe8930bde011f4c365702fa1899fa43193aa7503`。[完整一层 DFD](threat/dfd-level1.puml) 是权威源码，[DFD-01](img/dfd.svg) 和 [DFD-02](img/dfd-detail.svg) 为同一编号的辅助投影。完整图包含 E1–E6、P1–P12、DS1–DS9、TB1–TB5、F1–F116。F1–F114 原有方向及含义保留，F115/F116 为 M4 主动提醒调用和回执。图中 P3–P8 是既有模块，P10 协调，P11 管理公共事务；DS1–DS7 与 DS9 是同一 MySQL 的逻辑存储。新历史关联未创建独立数据库。
+功能基线 正式发布 SHA `2ee8d02b046a26c7cae873c3d11bb9f010035cce`。[完整一层 DFD](threat/dfd-level1.puml) 是权威源码，[DFD-01](img/dfd.svg) 和 [DFD-02](img/dfd-detail.svg) 为同一编号的辅助投影。完整图包含 E1–E6、P1–P12、DS1–DS9、TB1–TB5、F1–F116。F1–F114 原有方向及含义保留，F115/F116 为 M4 主动提醒调用和回执。图中 P3–P8 是既有模块，P10 协调，P11 管理公共事务；DS1–DS7 与 DS9 是同一 MySQL 的逻辑存储。新历史关联未创建独立数据库。
 
 ## 业务读取与联动
 
@@ -26,7 +26,7 @@
 
 | 数据流/边界 | 实现及待验收范围 |
 |---|---|
-| TB1、F1–3/F12–14/F23–26 | Nginx TLS、请求限制及代理头覆盖，经 127.0.0.1:8001 转发至 Gunicorn 23.0.0/Django。实际 HTTPS、证书、HSTS 及网络隔离待云端验收。 |
+| TB1、F1–3/F12–14/F23–26 | 课堂本机18443经受控SSH转发至ECS回环443，Nginx TLS、请求限制及代理头覆盖，经 127.0.0.1:8001 转发至 Gunicorn 27.0.1/Django。课堂临时HTTPS及网络机制已有EV-19，正式业务HTTPS、证书及HSTS验收未执行。 |
 | TB2/TB3 | 账号类型、实验室/对象及本人范围属于逻辑授权判定，不能从物理同机部署推导授权。 |
 | TB4、F60–73/F31–34 | 同一 MySQL/InnoDB 的 DS1–7、DS9 逻辑分类，独立应用、迁移、备份及隔离恢复账号；实际 grants 待核验。 |
 | TB5、F4/F15、F90–97 | E4 → P12 的受控 SSH；发布目录独立 app/venv，current 软链接，systemd 以 lab-safety 非 root 运行 Web 与定时任务，环境配置、journal 和 Nginx 日志受限；生产初始化另受显式 guard。 |

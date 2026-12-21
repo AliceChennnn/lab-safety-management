@@ -2,7 +2,7 @@
 
 ## 1. 版本与来源
 
-本索引汇集截至 2026-12-21 的分阶段证据。第一轮文档提交为 `b519d951db9b8413cc4a9cfd1f53fdd6a68b0590`，对应 PR #85 的功能范围；第二轮候选为 PR #86 合并提交 `01875bb37cecc5b9229310067d3cd274be440fcf`。PR #87 为开放草稿，head `cd3f717168ef44fcc13705abc921935a41b7229d`，base 为上述候选，仅归档测试与安全证据。原始证据通过固定 SHA 或 PR 引用。候选版本的完整发布验收尚未执行。
+本索引汇集截至 2026-12-22 的分阶段证据。第一轮文档提交 b519d95，历史测试基线为 #85、#86 等各自提交。A 确认正式发布 SHA 为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88 合并）；文档分支第二轮②基点 eb8dc8c。A 已批准合并 #87，实际查询时仍为开放草稿，head `d5105df14921e2c3c0f3786397661a24b9d4501d`，证据归档提交独立于正式发布版本。后续纯文档提交不改变发布 SHA。正式云端发布尚未执行。
 
 - [B13 模块验收记录](../B13_ACCEPTANCE.md)、[项目进度](../PROGRESS.md)、[计划](../PLAN.md)、[部署手册](../deployment-guide.md)为入库历史记录。
 - B 线交付包采用《00-B线技术材料总索引》《01-功能测试安全测试及验收记录》《02-安全编码检查与代码评审整改》《03-关键安全机制及代码落点》《04-静态分析与依赖安全检查》《05-部署技术材料及当前进度》材料07（云端验收证据清单）。下表中的 B 包路径以该包根目录为基准，脱敏附件保留在交接包中。
@@ -35,8 +35,11 @@
 | EV-18 | 2026-12-21 目标 ECS 准备，候选01875bb | 实际服务器环境操作与核验 | 重启、内核、swap、本机 MySQL、SSH/Nginx 基础和 Python 3.13.18 候选 venv 导入；服务器准备完成，正式 release 未创建 | B | B 包05、evidence/03-cloud-redacted/logs/52-post-reboot-audit.txt |
 | EV-19 | 2026-12-21 课堂访问准备 | 实际机制验证及离线配置检验 | 安全组与 SSH 加固、Windows hosts/CurrentUser CA/SSH 隧道验证；临时站点机制及配置快照、systemd drop-in 检查通过，正式业务 HTTPS 未运行 | B | B 包05、evidence/03-cloud-redacted/logs/60-security-group-change.txt、63-windows-tunnel-18443-verification.txt、70-ssh-post-reload-verification.txt、73-release-config-snapshot-validation.txt、74-systemd-dropin-rendered-verify.txt；脱敏截图 |
 | EV-20 | M4 人工页面反馈 | 人工验收/视觉检查 | A 确认简介效果及治理列表，B 报告设备列表、占用详情桌面及窄屏；C 的独立人工操作签字单未提供 | A、B 各自反馈 | [PROGRESS](../PROGRESS.md) 相关记录，C 交接§4，B 包01 |
+| EV-21 | ceaf810d00e9c51e8a0557678542e69cc1373a7e，历史专项（后由 #88 合并） | C 线专项自动化，MySQL 8.0.46/InnoDB | 20/20通过，0跳过，12.285秒；新增2项设备搜索测试，验证特殊字符按字面处理、SQL 参数绑定及实验室结果隔离。结果来自C执行方交接；此次核对了提交差异，未重新执行测试 | C | 用户提供的C线专项结果，[提交 ceaf810](https://github.com/AliceChennnn/lab-safety-management/commit/ceaf810d00e9c51e8a0557678542e69cc1373a7e)，equipment/test_discovery_mysql.py |
+| EV-22 | #88 历史专项 afdbc4c、98b161c、f213fde | B/C 独立真实 MySQL8.0.46/InnoDB | B 初始集成27/27（73.797秒），C 评审基线27/27（13.574秒），B 最终增量2/2（6.383秒），均按各自版本；SQLI-03变异验证预期失败，恢复原运行代码后通过；4项测试已合入冻结版 | C 实现SQLI-01/02、B实现SQLI-03/04，C评审 | [#88](https://github.com/AliceChennnn/lab-safety-management/pull/88)，[原始专项记录](m4-b/sql-injection-regression/README.md) |
+| EV-23 | 正式发布 2ee8d02b046a26c7cae873c3d11bb9f010035cce | C 在本机独立 Ubuntu 24.04.5 LTS aarch64 VM，Python3.13.18，Django5.2.20，MySQL8.0.46/InnoDB，REPEATABLE-READ | 全量1637/1637，206.170秒，0失败/错误/跳过；空库38项迁移及一致性通过；SQLI-01～04与Windows历史偶发项逐条ok | C 执行，A确认验收并冻结 | [固定归档](https://github.com/AliceChennnn/lab-safety-management/tree/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02)，#87 head d5105df |
 
-EV-11 至 EV-17 均对应同一候选代码，EV-12/13 为执行方反馈；不能将自动浏览器断言数量作为人工验收人数。Ubuntu 同版本全量与正式云端部署证据不在本次执行记录中。
+EV-11 至 EV-17 均对应同一候选代码，EV-12/13 为执行方反馈；不能将自动浏览器断言数量作为人工验收人数。Ubuntu正式发布 SHA 全量见 EV-23，目标ECS正式部署未执行。
 
 ### 候选版功能用例定位（表1-4）
 
@@ -69,6 +72,6 @@ EV-11 至 EV-17 均对应同一候选代码，EV-12/13 为执行方反馈；不�
 
 ## 3. 证据完整性与考核边界
 
-安全需求的原编号及代表测试对应见 [安全需求追溯](../security-traceability.md)；候选版24条应用层抽核见 EV-11 的 #87 README。原追溯文档的第一轮历史版本保持。课程表1-4的合格标准核对见[安全编码审查](../secure-coding-review.md)。证据包脱敏附件通过其 evidence/05-manifests 哈希清单和 redaction-scan 追溯；本轮仅引用，不复制主机标识、凭据或真实生产配置。
+安全需求的原编号及代表测试对应见 [安全需求追溯](../security-traceability.md)；候选版24条应用层抽核见 EV-11 的 #87 README。原追溯文档的第一轮历史版本保持。EV-21～23形成 SEC-REQ-12、ST-07 的设备搜索专项、评审增量与冻结版本复验链，结论限设备搜索入口。课程表1-4的历史核对见[安全编码审查](../secure-coding-review.md)，当前测试矩阵和执行结论见[测试计划](../test-plan.md)及[测试报告](../test-report.md)。证据包脱敏附件通过其 evidence/05-manifests 哈希清单和 redaction-scan 追溯；本轮仅引用，不复制主机标识、凭据或真实生产配置。
 
-独立证据缺口：Windows 原始执行日志、偶发失败根因、Ubuntu 全量、SQL 注入直接回归、人工签字式验收、完整测试计划/报告的用例矩阵及统计、90天审计留存、独立 pip-audit 原始报告、最终发布 SHA 与正式生产迁移/HTTPS/HSTS、systemd/timer、真实库权限、备份恢复和回滚演练。课堂临时证书有效期见 B 包05，跨有效期演示须重新验证。
+独立证据缺口：Windows 原始执行日志、偶发失败根因、其他查询入口的专项覆盖、人工签字式验收、90天审计留存、独立 pip-audit 原始报告、正式生产迁移/HTTPS/HSTS、systemd/timer、真实库权限、备份恢复和回滚演练。课堂临时证书有效期见 B 包05，跨有效期演示须重新验证。

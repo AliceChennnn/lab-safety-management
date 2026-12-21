@@ -2,13 +2,13 @@
 skinparam defaultFontName Microsoft YaHei
 skinparam shadowing false
 skinparam defaultFontSize 13
-title SD-08 PR #85 部署架构（云端待验收）
-actor 浏览器 as Client
+title SD-08 M4 发布部署架构（服务器READY）
+node "课堂 Windows 终端\n浏览器 / CurrentUser CA" as Client
 actor 部署人员 as Ops
 node "Ubuntu ECS" as ECS {
  node "Nginx / TLS / 限流" as N
  node "systemd / lab-safety 非 root" {
-  node "Gunicorn 23.0.0 / Django WSGI\n2 sync workers" as App
+  node "Gunicorn 27.0.1 / Django WSGI\n课堂 1 sync worker / 1 thread\n--no-control-socket" as App
   node "每分钟到期与提醒 timer" as S
   node "每日备份 timer" as B
  }
@@ -17,7 +17,7 @@ node "Ubuntu ECS" as ECS {
  artifact "受限环境配置 / journal" as Config
  artifact "受限备份目录 / 恢复验证库" as Backup
 }
-Client --> N : HTTPS 443
+Client --> N : HTTPS localhost:18443\n经受控 SSH 到 ECS 回环443
 Ops --> ECS : 受控 SSH
 N --> App : 127.0.0.1:8001
 App --> DB : 应用 DML 账号
@@ -30,7 +30,7 @@ S ..> Release
 App ..> Config
 Ops ..> Backup : 独立恢复验证
 note bottom of ECS
-开发 / 测试 / 生产隔离；保留 Lab4
-部署模板已入库，实际云端调度与恢复验收待完成
+开发 / 测试 / 生产隔离；旧实验项目独立保留
+课堂隧道与临时HTTPS机制验证完成\n正式业务部署及恢复验收未执行
 end note
 @enduml
