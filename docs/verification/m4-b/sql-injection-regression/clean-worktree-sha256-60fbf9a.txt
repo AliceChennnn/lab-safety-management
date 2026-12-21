@@ -1,0 +1,19 @@
+clean_worktree: C:\Users\admin\Documents\Codex\2026-12-11\https-github-com-alicechennnn-lab-safety\work\pr88-clean-60fbf9a18ede
+verified_head: 60fbf9a18ede92d7da50d874beba0e5c973d2a8b
+verified_at: 2026-12-21 22:39:28 +08:00
+--- git ls-files --eol ---
+i/lf    w/lf    attr/text eol=lf      	docs/verification/m4-b/sql-injection-regression/.gitattributes
+i/lf    w/lf    attr/text eol=lf      	docs/verification/m4-b/sql-injection-regression/README.md
+i/lf    w/lf    attr/text eol=lf      	docs/verification/m4-b/sql-injection-regression/SHA256SUMS-incremental.txt
+i/lf    w/lf    attr/text eol=lf      	docs/verification/m4-b/sql-injection-regression/SHA256SUMS.txt
+i/lf    w/lf    attr/text eol=lf      	docs/verification/m4-b/sql-injection-regression/git-diff-check.txt
+i/lf    w/lf    attr/text eol=lf      	docs/verification/m4-b/sql-injection-regression/mysql-discovery22-booking5-20261221.txt
+i/lf    w/lf    attr/text eol=lf      	docs/verification/m4-b/sql-injection-regression/mysql-sqli03-sqli04-incremental-20261221.txt
+--- sha256sum -c SHA256SUMS.txt ---
+README.md: OK
+mysql-discovery22-booking5-20261221.txt: OK
+git-diff-check.txt: OK
+MAIN_SHA256SUM_EXIT=0
+--- sha256sum -c SHA256SUMS-incremental.txt ---
+mysql-sqli03-sqli04-incremental-20261221.txt: OK
+INCREMENTAL_SHA256SUM_EXIT=0

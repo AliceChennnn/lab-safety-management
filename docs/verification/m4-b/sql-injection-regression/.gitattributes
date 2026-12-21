@@ -1,0 +1,5 @@
+# Evidence manifests and logs are checksummed from bytes stored in Git.
+# Keep this directory's text artifacts LF in both the index and clean checkouts.
+.gitattributes text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
