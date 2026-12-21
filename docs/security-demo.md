@@ -1,6 +1,6 @@
-# M4 安全证据链（内部汇报准备初稿）
+# M4 安全证据链与课堂演示
 
-功能基线为 PR #85 合并提交 `fe8930bde011f4c365702fa1899fa43193aa7503`。现场观察项均为预期；历史证据按原记录的代码版本、环境与实际覆盖陈述。在隔离演示库使用演示账号及设备，涉及真实 MySQL 双连接的场景使用测试库。演示页、测试输出和源代码应保留相同基线标识，隐藏会话标识、账号凭证与私人正文。[安全追溯矩阵](security-traceability.md) · [历史证据索引](threat-model.md#51-历史执行证据定位)
+正式发布 SHA `2ee8d02b046a26c7cae873c3d11bb9f010035cce`。冻结版 Ubuntu 1637/1637（EV-23）；目标ECS首发91/91 HTTPS黑盒、10组自动化浏览器（EV-27/28）均通过。云端验收无成功新业务写入，新增业务演示须由A授权并在适当环境执行。以下现场观察项是预期，实际历史及冻结版证据分别标明。在隔离演示库使用演示账号及设备，涉及真实 MySQL 双连接的场景使用测试库。演示页、测试输出和源代码应保留相同基线标识，隐藏会话标识、账号凭证与私人正文。[安全追溯矩阵](security-traceability.md) · [证据索引](verification/evidence-index.md) · [测试报告逐项定位](test-report.md)
 
 ## 主案例　故障上报、安全停用及恢复约束
 
@@ -15,7 +15,7 @@
 1. 在隔离库准备一台已开放预约、已有真实使用记录的演示设备。成员报告故障，展示同一设备变为疑似故障、暂停预约，实际占用仍保留；适用时出现使用异常，停止继续使用授权。
 2. 再次报告同一开放故障，展示原报告和首次通知、审计保留。负责人确认故障后，核对实际取消的未执行预约及该次处置回执；已开始的使用保持占用。
 3. 展示维修后仍然关闭预约，或使用测试断言演示仍有实际占用时合并维修并开放被拒绝。现场确认实际停止并登记结束后，负责人按正常流程开放预约。核对恢复历史仅记录实际发生的重开，取消预约及旧使用授权保持终态。
-4. 用历史测试断言展示失败分支。必要通知写入失败时，验证首报、停约、异常、成功审计和通知共同回滚，原实际占用保留。提交结果未知时说明应查询状态，设备安全处置仍需现场确认。
+4. 用冻结版测试断言展示失败分支。必要通知写入失败时，验证首报、停约、异常、成功审计和通知共同回滚，原实际占用保留，设备可能仍显示正常且预约继续开放。必须由现场人员安全停用并隔离；提交结果未知时查询状态，不盲目重放。
 
 **代码选段。** 首报与重复上报的分流在 `report_fault_in_transaction`，同一保存点内继续执行停约、适用异常、成功审计和通知。截取开头，以及随后 `mark_equipment_suspected_fault` 到 `notify_fault_recipients` 的调用链作讲解。[workflows/fault.py](../workflows/fault.py)
 
@@ -52,9 +52,9 @@
 | FirstFaultWorkflowMySQLTests.test_first_report_closes_booking_and_repeat_preserves_all_first_writes；同类 test_failure_of_required_notice_rolls_back_entire_report。[测试文件](../workflows/test_fault_mysql.py) | 首报停约与必要事件原子提交，重复报告保留第一次事实；注入必要通知失败回滚业务写入。 |
 | FirstReportResultsMySQLTests.test_before_use_report_keeps_approved_booking_without_starting。[测试文件](../fault/test_first_report_results_mysql.py) | 开始前发现故障的分支保留故障首报，保持待执行预约事实，没有正常使用记录；后续故障确认才处理取消。 |
 | FaultRepairLifecycleMySQLTests.test_confirmed_safe_stop_is_required_to_reopen_after_repair；同类 test_separate_repair_and_reopening_preserve_each_operator。[测试文件](../fault/test_repair_lifecycle_mysql.py) | 未结束使用阻止恢复开放；分步维修与实际开放各自保留正确操作者。 |
-| FaultReportServiceMySQLTests.test_two_connections_report_the_same_open_event。[测试文件](../fault/test_report_fault_mysql.py) | 双连接服务层仅生成一条开放故障；完整双入口竞争及全部首报通知、审计的组合仍待联验。 |
+| FaultReportServiceMySQLTests.test_two_connections_report_the_same_open_event。[测试文件](../fault/test_report_fault_mysql.py) | 双连接服务层仅生成一条开放故障；完整双入口竞争及全部首报通知、审计的组合缺少直接执行证据。 |
 
-**已有执行证据。** H4 的 M4 §09 记录实库定向 157/157，包含前三行所列模块。当时记录隔离级别为 REPEATABLE-READ。H5 的负责人流程走查另有实际浏览器证据。现场可展示已有观察和测试输出，若本次没有实跑，标记为历史记录。应用记录实际停止确认，物理状态由现场人员核实。[PROGRESS](PROGRESS.md)
+**已有执行证据。** EV-23 full.txt：L1456首报、L1455必要通知回滚、L530开始前异常、L549恢复门禁、L555分步恢复、L561双连接首报均为ok。H4 的 M4 §09 历史实库定向 157/157，包含前三行所列模块。当时记录MySQL环境值 REPEATABLE-READ；Django配置 READ COMMITTED，应用连接未独立实测。H5 的负责人流程走查另有实际浏览器证据。现场可展示已有观察和测试输出，现场引用已归档日志时注明执行版本与时间。应用记录实际停止确认，物理状态由现场人员核实。[PROGRESS](PROGRESS.md)
 
 ## 辅助案例　跨实验室对象级越权
 
@@ -84,7 +84,22 @@ def _start_scope(*, user_id, lab_id, reservation_id):
 | StartUsagePagesMySQLTests.test_cross_lab_start_url_cannot_report_through_a_foreign_reservation。[测试文件](../usage/test_start_pages_mysql.py) | 同一用户在另一实验室有成员关系，范围与预约不匹配时读写均为 404，未增加故障报告或使用记录。 |
 | LeaveWorkflowTests.test_rejoin_between_page_scope_and_rebooking_read_cannot_expose_a_live_link。[测试文件](../leave/test_workflows_mysql.py) | 退出并重入的新成员关系不能用旧历史恢复当前重新预约链接。 |
 
-**展示及已有证据。** 准备合法归属下的入口作为对照，再展示隔离测试的 404 与记录数断言；不要在共享或生产站点操作。H4 的 M4 §09 定向回归包含使用入口测试模块；H3 的 #84 定向复验 109/109 包含请假及周视图用例。覆盖聚合统计、所有对象与角色组合仍需冻结版复验。[PROGRESS](PROGRESS.md)
+**展示及已有证据。** 准备合法归属下的入口作为对照，再展示隔离测试的 404 与记录数断言；不要在共享或生产站点操作。H4 的 M4 §09 定向回归包含使用入口测试模块；H3 的 #84 定向复验 109/109 包含请假及周视图用例。EV-23 full.txt L1315跨实验室对象归属、L632旧成员历史链接及L759跨账号通知均为ok；EV-27/28云端真实越权拒绝及授权对照已验证。聚合统计与所有角色、对象、会话组合仍缺专项证据。[PROGRESS](PROGRESS.md)
+
+## 辅助案例　设备搜索 SQL 注入专项
+
+**推荐优先作为辅助案例，现场难度低。** 使用课堂隧道已授权设备列表展示普通搜索、带引号和通配符样式字符的字面搜索、健康与预约开放复合筛选，再用非当地成员进行跨实验室访问反例与本人实验室正向对照。不需要任何成功业务写入。
+
+**追溯。** UC-13 → MU-07 → SEC-REQ-12 → T-09 → SDD §4.1.2/5.3 → ST-07/S03 → SQLI-01～04 → EV-22/23。`equipment/views.py:equipment_list` 先调用 `_member`，以 Form 解析 q/category/status/booking，在 `equipment/selectors.py:list_equipment_in_lab` 限定范围，再执行 `Q(name__icontains=query) | Q(asset_code__icontains=query) | Q(model__icontains=query) | Q(location__icontains=query)`。Django ORM绑定参数，组合筛选取交集。
+
+| 专项 | 冻结版证据（EV-23 full.txt） | 课堂证据 |
+|---|---|---|
+| SQLI-01 特殊字符字面匹配 | L414 ok | EV-27 SQLI-SPECIAL-LITERAL-200；EV-28截图03 |
+| SQLI-02 绑定参数 | L413 ok | 黑盒不观察SQL参数，展示 `execute_wrapper` 测试断言即可 |
+| SQLI-03 组合筛选精确交集 | L418–419 ok | EV-27 SQLI03-HEALTH-FILTER-ONE-ROW及排除反例；EV-28截图02 |
+| SQLI-04 跨实验室拒绝及正向对照 | L420–421 ok | EV-27 SQLI04-CROSS-LAB-LIST/DETAIL-404；EV-28截图07/08 |
+
+源代码与测试：[equipment/views.py](../equipment/views.py)、[equipment/test_discovery_mysql.py](../equipment/test_discovery_mysql.py)。历史C/B专项20/20、27/27及2/2各自执行版本见EV-21/22。结论限设备搜索入口，其他查询入口需独立专项。跨账号通知与跨实验室对象归属另见测试报告 S01a/b（EV-23 L759、L1315）；课堂证书有效期至2026-12-28 16:27:51（UTC+8）。
 
 ## 备用案例　并发预约及实际占用一致性
 
@@ -124,4 +139,4 @@ class ActiveUsage(models.Model):
 | UsageMySQLTests.test_same_equipment_occupation_is_unique_across_connections。[测试文件](../usage/test_usage_mysql.py) | 双连接针对同设备的实际占用记录只能保留一条，覆盖数据库约束。 |
 | UsageLifecycleMySQLTests.test_prior_use_blocks_next_start_even_after_its_reservation_ends。[测试文件](../usage/test_usage_lifecycle_mysql.py) | 预约时间结束但前序仍占用时，下一次正常开始被拒绝。 |
 
-**已有执行证据。** H4 的 C13 定向 18/18 与合成 NOTICE 回归 201/201 分别记录在当时基线上，扩展批次包含使用模块。数据库唯一性测试、顺序开始门禁及双连接预约测试分别验证不同性质。两条独立待审预约并发批准、两个开始使用 workflow 竞争与提前结束后的并发再预约仍待补证。[PROGRESS](PROGRESS.md)
+**已有执行证据。** EV-23 full.txt L1631、L1339、L1324逐项ok。H4 的 C13 定向 18/18 与合成 NOTICE 回归 201/201 分别记录在当时基线上，扩展批次包含使用模块。数据库唯一性测试、顺序开始门禁及双连接预约测试分别验证不同性质。两条独立待审预约并发批准、两个开始使用 workflow 竞争与提前结束后的并发再预约缺少专项执行证据。[PROGRESS](PROGRESS.md)

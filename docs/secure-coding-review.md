@@ -4,7 +4,7 @@
 
 审查以 A 确认的正式发布 SHA `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）为当前版本；#86的01875bb为历史候选，以 M2、M3、M4 各次 PR 的整改记录和复测证据说明整改过程。沿用 SEC-REQ-01～24、T、ST、CT 原编号。证据批次、版本与环境统一见[验证证据索引](verification/evidence-index.md)。历史记录保持原样。
 
-安全检查结果包括代码静态核对、自动化断言、人工页面反馈和实际环境验证。候选 macOS 实库全量1633/1633通过，Bandit High 0。Windows 全量首轮1632/1633，原失败单项1/1、模块3/3复测通过，保留偶发记录，作为非独立发布阻断项。冻结版 Ubuntu 1637/1637、206.170秒、零失败错误跳过，SQLI-01～04及Windows历史偶发项通过。正式云端部署未执行。已合并的整改与尚未取得的环境证据分别记录。
+安全检查结果包括代码静态核对、自动化断言、人工页面反馈和实际环境验证。历史01875bb候选 macOS 实库全量1633/1633通过；同版本Bandit High 0（EV-17），冻结版未重新扫描。Windows 全量首轮1632/1633，原失败单项1/1、模块3/3复测通过，保留偶发记录，作为非独立发布阻断项。冻结版 Ubuntu 1637/1637、206.170秒、零失败错误跳过，SQLI-01～04及Windows历史偶发项通过。正式云端首次发布及91/91 HTTPS黑盒、10组浏览器自动化、生产备份与隔离恢复已完成（EV-24～31）；HSTS仍W004。已合并的整改与尚未取得的环境证据分别记录。
 
 ## 2. 安全编码检查表
 
@@ -16,7 +16,7 @@
 | 资格、时间与状态约束 | SEC-REQ-08/09/10/11/23，T-06～08/15 | qualification/selectors.py、reservation/services.py、usage/services.py、workflows/fault.py；完整区间、真实占用、故障暂停及状态转换 | EV-04/05/09/11；真实 MySQL 多连接及非法状态测试支持控制 |
 | 输入校验与 SQL | SEC-REQ-12/13/20，T-09/10 | equipment/views.py ORM 参数搜索，reservation/page_forms.py、prefill.py、org/forms.py 白名单及格式校验 | EV-07/08/11；搜索/范围/非法日期和字段已测，SQLI-01～04专项及冻结版Ubuntu复验通过（EV-21～23），限设备搜索入口 |
 | 输出转义与 CSRF | SEC-REQ-13/14，T-10/11 | Django 模板默认转义，common/page_responses.py、config/settings.py 的请求安全中间件和受保护方法 | EV-08/11；真实 DOM 自动走查及转义、CSRF 断言。本地测试范围明确，正式 HTTPS 同源/安全 Cookie 仍无验收证据 |
-| 凭据与部署最小权限 | SEC-REQ-16/22，T-16/21 | .gitignore、config/production_settings.py、deploy/mysql/、systemd 模板；回环、环境变量校验、非 root 运行、应用/迁移/备份账号隔离 | EV-10/16/18/19；配置契约、候选环境实际准备已执行，正式 production grants 未实测 |
+| 凭据与部署最小权限 | SEC-REQ-16/22，T-16/21 | .gitignore、config/production_settings.py、deploy/mysql/、systemd 模板；回环、环境变量校验、非 root 运行、应用/迁移/备份账号隔离 | EV-24～26/29/31；五类真实grants、权限拒绝、回环监听、配置与凭据文件元数据、隔离恢复验证；长期权限与凭据管理仍需持续执行 |
 | 日志与保留 | SEC-REQ-17/18，T-12/13 | audit/services.py、audit/selectors.py、common/client_ip.py；字段白名单、范围查询、访问审计、应用只追加 | EV-03/11；拒绝和范围实测，90天实际留存和高权限篡改边界单列 |
 | 事务、并发及事件一致性 | SEC-REQ-09/10/11/21/24，T-07/08/14/19 | common/transactions.py、workflows/c_context.py、notice/services.py、notice/models.py；锁序、唯一约束、保存点、独立到期、事务结果、通知去重 | EV-02/04/05/09/11；故障注入和真实多连接有证据，未把注入模拟为真实网络故障 |
 | 恢复、回滚及依赖 | SEC-REQ-22，T-16/21 | deploy/requirements-production.txt Gunicorn 27.0.1，deploy/scripts/lib/backup-verify.sh、rollback-release.sh、capture-incident-config.sh | EV-10/16；独立 Linux 实际请求链与脚本模拟结果分开记录，云端正式恢复无执行结果 |
@@ -47,7 +47,7 @@
 | 预约预填丢失及重复报障提示使用户误读业务状态 | reservation/views.py、prefill.py、故障页面及回执；保留合法选段、明确重复报告实际结果 | #80，155/155及19项自动浏览器断言，EV-06 | 流程整改及复测完成 |
 | 简介重复保存产生不必要成功审计，失权旧表单仍需复核 | workflows/org.py、org/services.py，锁内当前授权、仅 description 白名单，实际变更才记录审计 | #83，合流130/130，EV-08 | 已合并及复测 |
 | 请假取消影响不可核实、故障占用阻断恢复时定位困难 | leave/models.py、selectors.py、故障详情/恢复入口，历史关联和真实回执，不补造NULL旧值，提供受权使用入口 | #84，1588/1588及同步后109/109，EV-09 | 已合并，真实流程自动验证 |
-| 生产依赖升级、备份内容与校验清单绑定及回滚配置存在风险 | deploy/requirements-production.txt 固定 Gunicorn 27.0.1，deploy/scripts/lib/backup-verify.sh、rollback-release.sh、capture-incident-config.sh，严格绑定、显式 reload、独立事故现场 | #86，Linux配置29/29、模拟21组以及真实 Nginx/Gunicorn/Django HTTPS 定向回滚，EV-10 | 工程整改已合并；独立环境验证，目标 ECS 正式回滚未执行 |
+| 生产依赖升级、备份内容与校验清单绑定及回滚配置存在风险 | deploy/requirements-production.txt 固定 Gunicorn 27.0.1，deploy/scripts/lib/backup-verify.sh、rollback-release.sh、capture-incident-config.sh，严格绑定、显式 reload、独立事故现场 | #86，Linux配置29/29、模拟21组以及真实 Nginx/Gunicorn/Django HTTPS 定向回滚，EV-10 | 工程整改已合并；EV-31实际备份、隔离恢复及配置快照通过，首次发布无旧正式release，生产跨版本回滚未执行 |
 
 [PR #88](https://github.com/AliceChennnn/lab-safety-management/pull/88) 补齐设备搜索SQLI-01～04：C实现01/02，B实现03/04并按评审强化交集和解码断言，C独立复跑27/27，B最终增量2/2通过；冻结版Ubuntu四项ok（EV-21～23）。
 
@@ -67,31 +67,43 @@ Gunicorn 的 #86 安全版本升级、固定依赖及兼容性测试有实际证
 
 ## 6. 课程表1-4合格标准核对
 
-依据《小组作业考核内容及文档模板》表1-4及附录B.4，编码测试阶段包括可运行系统、安全编码检查与整改、测试计划及报告。候选证据的覆盖如下。
+依据《小组作业考核内容及文档模板》表1-4及附录B.4，编码测试阶段包括可运行系统、安全编码检查与整改、测试计划及报告。证据覆盖如下。
 
 | 合格标准 | 现有证据 | 覆盖结论 |
 |---|---|---|
 | 可运行系统覆盖认证、权限、组织、公告、请假五模块、可演示 | EV-02/08/09/11/15，候选全量及真实 HTTP 自动化链路；EV-20具名人工反馈 | 本地可运行与核心功能有实际证据；正式课堂演示尚无记录 |
 | 安全编码检查表问题整改闭环 | 第2～4节，PR #37/#44/#67～69/#72/#80～86，以及 EV-01～11 | 代表整改有代码落点、评审或复测证据；部署环境验证与偶发失败见独立缺口 |
-| Bandit 高危清零或书面说明 | EV-17实际 High 0、Medium负面输入及Low分类 | 高危清零标准有证据，保留告警复核说明 |
-| 功能用例 ≥20、测试计划与报告完整 | EV-11全量1633及20条明确功能用例定位，EV-15真实浏览器8项；C交接F01～F06代表结果 | 证据索引已逐项定位20条候选执行用例；[测试计划](test-plan.md)与[测试报告](test-report.md)已按B.4组织20条功能及10条安全场景 |
-| 安全用例 ≥5，包含水平越权、注入与XSS回归，结论明确 | EV-11与#87的SEC-REQ-01～24抽核；C交接S01～S05 | 水平/垂直越权、转义、非法状态迁移、通知回滚已有直接结果；设备搜索SQLI-01～04已合并且冻结版Ubuntu复验通过 |
-| 测试报告 B.4：单元、功能、安全扫描及人工验证，缺陷统计、遗留风险 | EV-11～17，跨平台记录、本文问题及复测；EV-20人工反馈 | 已建立证据索引，报告及人工验证归档仍有以下证据缺口 |
+| Bandit 高危清零或书面说明 | EV-17实际 High 0、Medium负面输入及Low分类 | 历史候选高危清零有证据；冻结版未重新扫描，保留告警复核说明 |
+| 功能用例 ≥20、测试计划与报告完整 | EV-11/23全量及20条明确功能用例定位，EV-15真实浏览器8项；EV-27/28云端自动化；C交接F01～F06代表结果 | 证据索引逐项定位20条历史及冻结版用例；[测试计划](test-plan.md)与[测试报告](test-report.md)已按B.4组织20条功能及10条安全场景 |
+| 安全用例 ≥5，包含水平越权、注入与XSS回归，结论明确 | EV-11/23、SEC-REQ-01～24抽核；EV-27/28真实云端 | 水平/垂直越权、转义、非法状态迁移、通知回滚已有直接结果；设备搜索SQLI-01～04已合并且冻结版Ubuntu复验通过 |
+| 测试报告 B.4：单元、功能、安全扫描及人工验证，缺陷统计、遗留风险 | EV-11～17、EV-23～31，跨平台及云端记录、问题及复测；EV-20人工反馈 | 已建立证据索引，报告及人工验证归档仍有以下证据缺口 |
 
 ### 五类安全效果证据定位
 
 | 类型 | 代表方法/实现 | 证据与结论 |
 |---|---|---|
-| 水平越权 | fault/test_report_fault_mysql.py 中 test_rejects_cross_lab_target_and_inactive_membership；notice/test_notification_pages_mysql.py 本人通知归属 | EV-11 直接反例，C 交接 S01 的两个账号角色不同；同角色甲乙的具名人工记录缺失 |
+| 水平越权 | fault/test_report_fault_mysql.py 中 test_rejects_cross_lab_target_and_inactive_membership；notice/test_notification_pages_mysql.py 本人通知归属 | EV-23 S01a/b及EV-27独立通知归属、跨实验室反例；历史通知用例涉及不同角色，同角色具名人工操作记录缺失 |
 | 垂直越权 | workflows/test_account_disable_mysql.py，test_permission_self_last_admin_and_repeated_transitions_are_denied | EV-11 目标未被非法禁用及管理员保护 |
-| SQL 注入 | equipment/views.py ORM 搜索，equipment/test_discovery_mysql.py test_search_filter_and_archived_detail | EV-11 搜索及范围测试，静态实现核对；EV-21～23直接验证字面匹配、参数绑定、组合筛选与越权隔离 |
-| XSS | notice/test_notification_pages_mysql.py 转义断言、简介页面实际DOM | EV-11、EV-08，特定字段和渲染位置有直接自动化证据 |
+| SQL 注入 | equipment/views.py ORM 搜索，equipment/test_discovery_mysql.py test_search_filter_and_archived_detail | EV-11 搜索及范围测试，静态实现核对；EV-21～23直接验证字面匹配、参数绑定、组合筛选与越权隔离，EV-27/28真实HTTPS搜索行为通过 |
+| XSS | notice/test_notification_pages_mysql.py 转义断言、简介页面实际DOM | EV-11/23、EV-08及EV-27搜索转义，特定字段和渲染位置有直接自动化证据 |
 | 非法状态迁移 | usage/test_usage_lifecycle_mysql.py test_start_window_is_half_open_and_single_use | EV-11，窗外拒绝、窗内首次成功，重复开始保留唯一占用 |
 
 ## 7. 独立证据缺口
 
 - Windows 偶发失败保留，单项和模块复测均通过，根因未明确。按发布口径不单独阻断准备，Ubuntu冻结版全量已通过，A已确认发布SHA。
 - 设备搜索专项已验证；其他查询入口专项、人工五类安全验证及同角色对象互换记录仍无直接证据。
-- 审计90天留存、独立 pip-audit 原始结果、人工验收人员与操作记录、最终截图及同版本证据。
-- 目标云端真实 systemd、MySQL迁移与权限、正式 HTTPS/HSTS/CSRF/Cookie、timer、资源、配置快照、生产备份恢复及回滚演练。B 线环境准备已完成，正式发布尚无执行记录。
+- 审计90天留存、独立 pip-audit 原始结果、具名人工验收人员与操作记录。云端自动化截图已有EV-28。
+- 目标云端已完成实际 systemd、MySQL迁移与五类权限、HTTPS/CSRF/Cookie、timer零事件、资源采样、配置快照、生产备份与隔离恢复（EV-24～31）。尚缺HSTS无警告、非零业务事件及成功业务写入人工验收、03:30首次自动备份、真实生产跨版本回滚及长期运行证据。
 - 设计文档已同步 #86 部署工程及 #88 测试增量。表1-4的证据覆盖结论以本节实际缺口为限。
+
+## 8. 文档交付分支配置契约检查（EV-32）
+
+2026-12-22，Windows 当前项目独立 `.venv`，以 `unittest.defaultTestLoader` 加载 `deploy.tests.test_deployment_config` 并运行完整29个独立配置契约测试。文档基点 `e0e299a` 及本地修订，业务及部署代码仍为冻结版本。运行10.037秒，26个方法通过、3个方法未通过（6个断言/子测试失败、1个错误、0跳过）。B 在冻结代码副本29/29的原始证据（EV-29）仍有效。文档分支这3个未通过的方法均为历史文字或段落位置断言，交由 B 在独立任务修订；测试代码保持原状。
+
+| 测试方法（DeploymentTemplateTests） | 对应手册位置及冲突 | 修正建议 |
+|---|---|---|
+| `test_versioned_static_and_background_quiesce_contract`（819～821行） | §2.4、§10、§11；旧Demo未确定状态、PR #82评审文字、历史验收标题 | 检查版本化静态资源、隔离规则、后台静默及验收项结构；允许已停用事实，移除对过时PR表述的断言 |
+| `test_guide_contains_pending_deployment_acceptance_checklist`（828、863～864行） | §11标题及六列17项已填写实际证据；固定旧章名及“待执行”“待填写”断言 | 按章节编号识别表格；检查必要验收项、合法状态及证据字段；允许通过、部分通过、未执行及未达标 |
+| `test_deployment_config_version_binding_and_rollback_contract`（1011～1031行） | §9.3/9.4与附录A；Gunicorn升级、CVE、pip-audit及独立验收证据已移至附录A | 继续核对实际回滚脚本安全顺序、版本配置绑定及强制校验；依赖证据检查范围扩至附录A，避免固定历史标题和措辞 |
+
+首次与升级发布顺序测试以及LF/敏感信息契约测试均通过。独立配置测试不连接真实MySQL、不启动服务器；结果只适用于文档交付分支当前内容。

@@ -4,13 +4,13 @@ NIS3368 安全开发模型及安全编程 · 小组项目
 
 平台支持多实验室组织管理、认证、设备与资格、预约、实际使用、故障、请假、公告通知及审计。
 
-**M4 发布版本已冻结**为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）。Ubuntu 应用集成1637/1637通过，B线服务器环境READY，正式云端业务部署、恢复演练及运维验收未执行。[证据索引](docs/verification/evidence-index.md)。详见[实施计划](docs/PLAN.md)和[进度记录](docs/PROGRESS.md)。
+**M4 发布版本已冻结**为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）。Ubuntu 应用集成1637/1637通过，B 已完成正式云端首次发布、91/91 HTTPS黑盒、10组浏览器自动化、生产备份与隔离恢复；HSTS无警告、人工业务写入及生产跨版本回滚仍有验收缺口。[证据索引](docs/verification/evidence-index.md)。详见[实施计划](docs/PLAN.md)和[进度记录](docs/PROGRESS.md)。
 
 需求历史基线为 v1.2-MVP（PR #1），M4 产品与部署清单 V1.2 及评审结果体现在当前 SRS 和业务规则。正式发布 SHA 与文档归档提交分别管理。
 
 ## 技术路线
 
-Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 `requirements.txt` 为准。C 已完成冻结版Ubuntu独立VM/MySQL全量，正式部署环境验收尚未执行。[依赖清单](requirements.txt) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
+Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 `requirements.txt` 为准。C 已完成冻结版Ubuntu独立VM/MySQL全量，正式部署证据见 EV-24～31。[依赖清单](requirements.txt) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
 
 ## 本地开发
 

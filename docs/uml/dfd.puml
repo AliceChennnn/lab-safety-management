@@ -28,7 +28,7 @@ actor "E5 本实验室成员" as E5
 actor "E6 本实验室负责人" as E6
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn 27.0.1 / Django Web\n工作台与查询辅助 / 安全回执" as P1
+  usecase "P1 请求入口与安全渲染\nNginx 回环80/443 / Gunicorn 回环8001\n27.0.1 单worker / 单线程 / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2
@@ -48,7 +48,7 @@ rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
 
   rectangle "TB5 受控 SSH 与运维资产（主机权限）" <<trust>> {
     usecase "P12 受控部署与维护\nSSH / 发布迁移 / 隔离备份恢复" as P12
-    database "DS8 受限配置 / 运行日志 / 备份\n独立 release / current / venv" as DS8
+    database "DS8 受限配置 / 运行日志 / 备份\n独立 release / current / venv / staticfiles" as DS8
   }
 }
 
@@ -88,8 +88,8 @@ P10 --> P9 : F116 经锁内重验的新增提醒计数或失败结果
 
 legend bottom
   完整流程、编号及信任边界以 docs/threat/dfd-level1.puml 为准。
-  两个每分钟 systemd timer 分别处理到期和提醒；部署模板及隔离恢复仍待云端验收。
+  两类每分钟 systemd timer 自动运行成功（0事件），隔离恢复通过；03:30自动备份未观察。
   仅展示浏览器和运维入口、系统任务及公共事务主干。业务处理与逻辑存储见 DFD-02。
-  课堂浏览器经本机18443与SSH隧道访问ECS回环443，再经Nginx转发至Gunicorn；E4受控SSH到P12。TB2、TB3 为逻辑边界。
+  课堂浏览器经本机18443与SSH隧道访问ECS回环443；Nginx回环80返回301，经HTTP转发至回环8001；E4受控SSH到P12。TB2、TB3 为逻辑边界。
 endlegend
 @enduml

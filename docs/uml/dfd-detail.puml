@@ -22,7 +22,7 @@ skinparam rectangle {
 ' 本图仅投影 ../threat/dfd-level1.puml 中已编号的图元与数据流。
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn 27.0.1 / Django Web\n工作台与查询辅助 / 安全回执" as P1
+  usecase "P1 请求入口与安全渲染\nNginx 回环80/443 / Gunicorn 回环8001\n27.0.1 单worker / 单线程 / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2
@@ -113,6 +113,6 @@ legend bottom
   展示分发、协调、到期/提醒、公共事务和 ORM 存储映射。请求入口与协调层的 F27、F28 见 DFD-01。
   详细撤权、故障、通知和审计事件见完整一层 DFD。
   TB1 圈示服务端部署；HTTPS 与受控 SSH 通道见 DFD-01。
-  TB2、TB3 为逻辑边界。TB4 的存储是同一回环 MySQL 的逻辑分类。
+  TB2、TB3 为逻辑边界。TB4 的存储是同一回环 MySQL (3306/33060) 的逻辑分类，五类数据库账号分离。
 endlegend
 @enduml

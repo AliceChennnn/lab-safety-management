@@ -2,7 +2,7 @@
 
 校园科研实验室安全与设备预约管理平台 | M4 系统设计 | 发布版本 2ee8d02
 
-正式发布基线为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）。保留 D01–D92 与 SEC-REQ 追溯。#86 修改部署工程，#88 补齐设备搜索专项测试，未改变业务数据模型及 M4 模块行为。具体字段见 [数据字典](data-dictionary.md)，接口和风险分别见 [interfaces.md](interfaces.md)、[threat-model.md](threat-model.md)。
+正式发布基线为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）。保留 D01–D92 与 SEC-REQ 追溯。#86 修改部署工程，#88 补齐设备搜索专项测试，未改变业务数据模型及 M4 模块行为。具体字段见 [数据字典](data-dictionary.md)，关键接口见 §4.1.2，风险见 [threat-model.md](threat-model.md)。
 
 ## 1 引言
 
@@ -24,7 +24,7 @@
 | Django / mysqlclient / Bandit | requirements.txt 固定 5.2.20 / 2.3.2 / 1.9.4 |
 | MySQL | 8.0/InnoDB、utf8mb4、READ COMMITTED |
 | 开发与测试 | Windows/macOS/Ubuntu 独立环境及数据库 |
-| 部署 | 目标 ECS Ubuntu 22.04，Gunicorn 27.0.1、Nginx、systemd，见 deploy/ |
+| 部署 | 实际 ECS Ubuntu 22.04.5 LTS x86_64，Gunicorn 27.0.1、Nginx、systemd，见 deploy/ |
 
 开发目录为 config、common、workflows、十个业务 App、templates、static、tests。View 负责入口授权、Form 解析与白名单验证、Selector 提供范围受限查询、Service 管理本模块写入、Workflow 协调多模块事务、Model 声明关系与约束。M4 工作台、设备发现、周视图、推荐及操作结果均复用这些层。
 
@@ -32,9 +32,9 @@
 
 ![SD-08 部署架构](img/deployment.svg)
 
-SD-08 描述正式发布的目标部署与课堂访问方案。Windows 浏览器访问 https://lab-safety.classroom.local:18443，本机 hosts 解析至127.0.0.1，通过受控 SSH 本地转发至 ECS 回环443；临时课堂 CA 仅装入当前用户证书存储，公网不开放Web/数据库端口。Nginx 负责 TLS、静态资源、登录限流及转发头清洗，经 127.0.0.1:8001 调用 Gunicorn（仓库通用配置2个 sync worker、1 thread；课堂受管 drop-in 覆盖为1个 worker、1 thread，保留 --no-control-socket），运行 Django WSGI。systemd 以 lab-safety 非 root 用户运行 Web 与任务。MySQL 仅本机连接，独立生产数据库，应用 DML 账号与迁移 DDL 账号分开；环境文件位于 /etc/lab-safety/，发布目录的 app 与 venv 由 /opt/lab-safety/current 软链接定位。开发、测试与恢复验证库隔离，保留系统 Python 及已有服务（如存在）。
+SD-08 描述2026-12-22实际首次发布及课堂访问架构。Windows 浏览器访问 https://lab-safety.classroom.local:18443，本机 hosts 解析至127.0.0.1，通过受控 SSH 本地转发至 ECS 回环443；临时课堂 CA 仅装入当前用户证书存储，公网不开放Web/数据库端口。Nginx 1.18.0 仅监听回环80/443，80返回301至HTTPS，负责 TLS、静态资源、登录限流及转发头清洗，经 127.0.0.1:8001 调用 Gunicorn（仓库通用配置2个 sync worker、1 thread；课堂受管 drop-in 覆盖为1个 worker、1 thread，保留 --no-control-socket），运行 Django WSGI。systemd 以 lab-safety 非 root 用户运行 Web 与任务。MySQL 仅监听回环3306/33060，独立生产数据库，应用 DML、迁移 DDL、备份、隔离恢复和只读恢复验证五类账号分开（EV-25/31）；环境文件位于 /etc/lab-safety/，发布目录的 app、venv 与 staticfiles 由 /opt/lab-safety/current 软链接定位。开发、测试与恢复验证库隔离，保留系统 Python；旧实验应用已停用、文件和数据隔离保留。
 
-systemd 每分钟分别运行到期、提醒任务，每日 03:30 进行逻辑备份，保留14日。进程 stdout/stderr 进入服务日志，备份受限目录 /var/backups/lab-safety；恢复使用独立账号与验证配置。课堂终端至SSH管理入口、隧道至Nginx、Nginx至回环应用、应用至数据库及备份各有信任边界。SSH隧道的Web审计来源为回环，不应冒充课堂终端公网IP。#86 的release配置快照、严格备份校验、事故现场独立捕获及跨版本rollback脚本保证旧代码、venv、静态资源和受管配置同步恢复；reload失败保持安全停服。B已验证服务器准备与临时HTTPS访问机制（EV-18/19），正式云端业务、定时器及恢复演练未执行。
+systemd 每分钟分别运行到期、提醒任务，每日 03:30 进行逻辑备份，保留14日。进程 stdout/stderr 进入服务日志，备份受限目录 /var/backups/lab-safety；恢复使用独立账号与验证配置。课堂终端至SSH管理入口、隧道至Nginx、Nginx至回环应用、应用至数据库及备份各有信任边界。SSH隧道的Web审计来源为回环，不应冒充课堂终端公网IP。#86 的release配置快照、严格备份校验、事故现场独立捕获及跨版本rollback脚本保证旧代码、venv、静态资源和受管配置同步恢复；reload失败保持安全停服。B 完成正式发布（EV-24～31）：真实课堂HTTPS91/91、浏览器自动化10组；两个每分钟timer自动触发成功、业务计数0；实际生产备份SHA256/gzip及隔离恢复通过。03:30备份timer尚未首次触发，生产无旧正式release，跨版本回滚未执行。HSTS初始关闭，security.W004仍存在。
 
 ## 3 数据设计（D13–D42 及 P0/P1 修正）
 
@@ -95,7 +95,7 @@ systemd 每分钟分别运行到期、提醒任务，每日 03:30 进行逻辑�
 | audit | B | 审计事件白名单、范围查询 |
 | common/workflows | A 统筹 | 锁/上下文/异常；按触发业务分文件协调 |
 
-精确接口见 [接口说明](interfaces.md)。
+关键功能与内部写入契约见 §4.1.2。
 
 ![SD-06 登录时序](img/seq-login.svg)
 
@@ -112,6 +112,23 @@ systemd 每分钟分别运行到期、提醒任务，每日 03:30 进行逻辑�
 - common/safety_results.py 的 render_safety_result 接收已确认的操作事实、服务端解析的授权返回链接，直接渲染当前 POST 结果；异常路径按第6节呈现。禁止从客户端推导事务成功。
 
 SD-02 描述账号及组织关系；SD-03 描述设备、策略快照及资格版本；SD-04 描述预约、实际占用、开放故障及恢复历史；SD-05 描述请假取消关联、公告版本、通知与审计。SD-06 展示认证锁、会话持久化与结果分支；SD-07 展示两种开始路径及事务结果。
+
+### 4.1.2 关键接口摘要
+
+下表为冻结源码中的代表性 HTTP 及服务接口。路径变量为 Django URL 整数参数；所有受保护 POST 均由当前 Session、CSRF、Form/字段校验及锁内授权保证合法状态转换。具体方法签名以对应源码为准。
+
+| 功能 | HTTP 路径 / 实现 | 关键输入、约束及结果 |
+|---|---|---|
+| 组织治理 | `GET /platform/labs/` → `org/governance_views.py:labs`；`org/selectors.py:active_lab_counts` | 平台管理授权；同一注解统计有效负责人和列表范围 |
+| 简介 | `org/views.py:edit_lab_description` → `workflows/org.py:edit_lab_description(request_ctx, lab_id, description)` | GET渲染、POST仅description；锁内重验本地负责人，返回 Lab；变更时审计 |
+| 设备搜索（UC-13） | `GET /labs/<lab_id>/equipment/devices/` → `equipment/views.py:equipment_list`；`equipment/selectors.py:list_equipment_in_lab` | `_member` 当前成员检查；`EquipmentFilterForm` 校验 q（最长100）、category/status/booking；Q 的四字段 icontains 参数化查询，Exists 判定预约开放，按条件交集分页。MU-07/SEC-REQ-12/T-09 → ST-07/S03 → SQLI-01～04（EV-22/23），实际查询行为EV-27/28。 |
+| 周视图与预约 | `GET /labs/<lab_id>/equipment/<equipment_id>/week/`；同设备前缀 `/reservations/new/` GET/POST → `reservation/views.py:week/create`；`workflows/reservation.py:submit_reservation(request_ctx, lab_id, equipment_id, start_at, end_at)` | 读取周投影、预填参数校验；提交重验完整区间、资格、请假、设备及冲突，返回 Reservation 或业务拒绝 |
+| 使用开始及结束 | `/labs/<lab_id>/my-reservations/<reservation_id>/start/`、`/labs/<lab_id>/my-usages/<usage_id>/finish/` → `usage/views.py:start/finish`；`workflows/usage.py:start_usage/finish_usage_with_result` | GET确认页、POST显式状态选择或停止确认；对象和本人绑定，实际占用在确认停止之后释放 |
+| 故障报告/处置 | `/labs/<lab_id>/faults/report/`、`/labs/<lab_id>/faults/<fault_id>/handle/` → `fault/views.py:report/handle`；`workflows/fault.py:report_fault`、`workflows/fault_lifecycle.py:apply_fault_decision` | 当前成员报告、负责人处置、锁内首报/重复判断及开放门禁；必要事件失败回滚，按已知提交结果反馈 |
+| 通知 | `GET /me/notifications/<notification_id>/`、`POST /me/notifications/<notification_id>/read/` → `notice/views.py:notification_detail/mark_read`；`notice/targets.py:resolve_notification_target` | 本人消息；目标访问重验当前权限，已读写入受CSRF保护 |
+| 公共事务 | `common/transactions.py:business_transaction/business_savepoint/lock_users`、`workflows/c_context.py:lab_operation` | RequestContext来自可信服务端，获取全局锁并按计划获取用户及对象锁，返回经验证操作上下文；事务回执区分COMMITTED/ROLLED_BACK/UNKNOWN |
+
+[公共接口工程协作记录](interfaces.md) 保留历史候选方案与当时评审状态，供工程追溯。
 
 ### 4.2 关键事务与锁顺序
 
@@ -139,9 +156,9 @@ SystemWriteLock 单行 id=1 由数据迁移初始化，缺失 fail closed。所�
 
 `process_due_events` 管理命令由系统调度每分钟运行一次，单次退出，分批持锁；重复运行幂等。预约待审/批准、资格、请假及超时使用在读路径按真实时间派生有效性，GET 不触发业务修改；关键写路径按范围处理相关到期。时间到达即失效，不依赖调度是否及时。异常 MVP 按 (usage,type) 去重，不恢复第一次授权终止；不同异常类型可分别记录。同一通知事件的键必须稳定，至少区分事件实体、发生版本/次数和通知用途；系统公告和接收人+事件键唯一。审计独立事件编号，不因重试重复报告成功。
 
-提醒命令 send_business_reminders 与到期命令独立。notice/reminder_sources.py 定义四种提醒：资格剩余 (1天,7天] 的周提醒、(0,1天] 的日提醒；批准预约开始前 (0,30分钟]；合法继续使用的结束前 (0,15分钟]。接收人为当前有效成员的启用 BUSINESS 账号。预约要求完整资格覆盖、无重叠批准请假、健康且开放、有开始时段且未使用；使用要求实际占用、健康、当前资格满足、未终止授权及无异常。停机错过周提醒时只发送仍在窗口内的日提醒。
+提醒命令 send_business_reminders 与到期命令独立。notice/reminder_sources.py 定义三类业务提醒、四个提醒节点：资格剩余 (1天,7天] 的周提醒、(0,1天] 的日提醒；批准预约开始前 (0,30分钟]；合法继续使用的结束前 (0,15分钟]。接收人为当前有效成员的启用 BUSINESS 账号。预约要求完整资格覆盖、无重叠批准请假、健康且开放、有开始时段且未使用；使用要求实际占用、健康、当前资格满足、未终止授权及无异常。停机错过周提醒时只发送仍在窗口内的日提醒。
 
-workflows/reminders.py 在锁外按主键有限分页，锁内重新查候选、锁接收人及目标、重新取时和校验资格；使用 target_type:target_id:1:purpose 稳定键与 Notification(recipient,event_key) 唯一性去重，验证通知写入回执。提醒不改变业务状态；两个 systemd timer 均配置每分钟运行，正式云端运行验收未执行。
+workflows/reminders.py 在锁外按主键有限分页，锁内重新查候选、锁接收人及目标、重新取时和校验资格；使用 target_type:target_id:1:purpose 稳定键与 Notification(recipient,event_key) 唯一性去重，验证通知写入回执。提醒不改变业务状态；两个 systemd timer 每分钟实际自动运行成功，处理计数均为0（EV-30）；非零事件及负载下行为无直接云端执行证据。
 
 ## 5 安全设计（D60–D82）
 
@@ -157,7 +174,7 @@ DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at�
 
 ### 5.3 安全需求落地与验证计划
 
-编号为 SEC-REQ，完整要求见需求基线，详细威胁及测试见 threat-model.md。下表列出实现落点与应核对的测试方向；本次文档修订未重新运行业务测试。
+编号为 SEC-REQ，完整要求见需求基线，威胁及测试见 threat-model.md，实际执行证据见 [安全需求追溯矩阵](security-traceability.md)。
 
 | 编号 | 主要落地 | 验证方向 |
 |---|---|---|
@@ -167,7 +184,8 @@ DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at�
 | 04、05、06、07 | accounts/permissions.py、org/permissions.py、org/selectors.py、common/workbench.py、各 selectors、workflows | 失权重验、跨实验室、账号类型、交叉审批 |
 | 08 | qualification/selectors.py、reservation/validation.py、reservation/recommendations.py、workflows/reservation.py、workflows/usage.py | 完整区间、当前授权、开始截止 |
 | 09、10、11 | common/transactions.py、reservation/usage/leave、workflows | 并发占用及请假联动 |
-| 12、13、14、20 | forms、services、templates、static、settings | 注入、XSS、CSRF、越权字段/跳转/迁移 |
+| 12 | equipment/views.py `equipment_list`、equipment/selectors.py `list_equipment_in_lab`、ORM Q/参数绑定 | UC-13、MU-07、T-09、ST-07/S03、SQLI-01～04；EV-22/23及云端搜索EV-27/28 |
+| 13、14、20 | forms、services、templates、static、settings | XSS、CSRF、越权字段/跳转/迁移 |
 | 15 | common/workbench.py、reservation/weekly.py、notice/targets.py、leave/selectors.py、audit/selectors.py | 私人对象与历史范围 |
 | 16、22 | config/settings.py、config/production_settings.py、deploy/、.gitignore | 凭证隔离、HTTPS、非root、备份恢复 |
 | 17、18、21 | audit/services.py、audit/selectors.py、common/transactions.py、common/safety_results.py、workflows | 白名单、日志范围、事务回滚 |
@@ -176,7 +194,7 @@ DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at�
 
 ### 5.4 配置及可用性
 
-开发/测试/部署隔离，秘密从环境变量读取；生产 DEBUG=False、ALLOWED_HOSTS 明确、HttpOnly、SameSite=Lax、HTTPS Secure Cookie，CSRF Cookie Secure；不对公网暴露数据库，不信任未经可信代理清洗的转发 IP。部署模板 Nginx 对登录端点限流、限制请求体及超时，评估校园共享 IP 的误伤；限制输入、事务长度和到期任务批次。账号锁定可被滥用、故障报告可被恶意触发、全局锁串行影响可用性，保留剩余风险，见威胁模型。部署验证使用 check --deploy、人工审查及 Bandit；本轮未重新执行扫描、部署验收或负载测试。
+开发/测试/部署隔离，秘密从环境变量读取；生产 DEBUG=False、ALLOWED_HOSTS 明确、HttpOnly、SameSite=Lax、HTTPS Secure Cookie，CSRF Cookie Secure；不对公网暴露数据库，不信任未经可信代理清洗的转发 IP。部署模板 Nginx 对登录端点限流、限制请求体及超时，评估校园共享 IP 的误伤；限制输入、事务长度和到期任务批次。账号锁定可被滥用、故障报告可被恶意触发、全局锁串行影响可用性，保留剩余风险，见威胁模型。部署验证使用 check --deploy、人工审查及 Bandit；冻结版Ubuntu全量及实际云端验收见EV-23～31；Bandit为历史候选证据，HSTS与负载相关风险保留。
 
 ## 6 错误处理与日志设计（D72–D75）
 
@@ -195,6 +213,6 @@ DB Session，登录轮换 ID，记录认证版本及服务器 last_activity_at�
 
 ## 评审与验证门槛
 
-D01–D92 为技术讨论编号；本稿以实现为依据保留追溯。真实 MySQL 多连接、会话并发、事务结果及通知原子性测试代码见 common/test_transactions_mysql.py、accounts/test_authentication_mysql.py、workflows/test_proactive_reminders_mysql.py、workflows/test_usage_c13_mysql.py 等；历史执行证据见 PROGRESS.md。本轮仅核对文档，未重新运行测试或云端验收。必要通知失败必须使对应业务事务回滚，故障首报回滚或提交未知时需线下安全处置并查询实际结果；系统不能保证物理设备已停机。
+D01–D92 为技术讨论编号；以实际实现为依据保留追溯。真实 MySQL 多连接、会话并发、事务结果及通知原子性测试代码见 common/test_transactions_mysql.py、accounts/test_authentication_mysql.py、workflows/test_proactive_reminders_mysql.py、workflows/test_usage_c13_mysql.py 等；历史执行证据见 PROGRESS.md。冻结版Ubuntu及云端技术验收执行证据见 EV-23～31。必要通知失败必须使对应业务事务回滚，故障首报回滚后可能仍显示正常、预约仍开放；现场人员须实际停用、隔离并报告，核对提交结果后再处理。未知结果需查询当前状态，软件不控制物理设备。
 
 需求、模型、接口及业务规则以当前模块实现为依据。#86只调整部署及回滚工程，#88仅增加设备搜索测试和证据，25个模型与既有接口及M4状态规则未受影响。威胁模型保留21条及原编号，SQLI-01～04和冻结版Ubuntu全量见EV-23；目标环境实际权限、调度、审计留存、备份恢复及HTTPS验收仍无正式执行记录。

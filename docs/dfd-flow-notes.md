@@ -1,4 +1,4 @@
-# DFD 补充：跨模块数据流（M4 第一轮）
+# DFD 补充：跨模块数据流（M4 发布）
 
 功能基线 正式发布 SHA `2ee8d02b046a26c7cae873c3d11bb9f010035cce`。[完整一层 DFD](threat/dfd-level1.puml) 是权威源码，[DFD-01](img/dfd.svg) 和 [DFD-02](img/dfd-detail.svg) 为同一编号的辅助投影。完整图包含 E1–E6、P1–P12、DS1–DS9、TB1–TB5、F1–F116。F1–F114 原有方向及含义保留，F115/F116 为 M4 主动提醒调用和回执。图中 P3–P8 是既有模块，P10 协调，P11 管理公共事务；DS1–DS7 与 DS9 是同一 MySQL 的逻辑存储。新历史关联未创建独立数据库。
 
@@ -24,15 +24,15 @@
 
 ## 部署与信任边界
 
-| 数据流/边界 | 实现及待验收范围 |
+| 数据流/边界 | 实现及验证边界 |
 |---|---|
-| TB1、F1–3/F12–14/F23–26 | 课堂本机18443经受控SSH转发至ECS回环443，Nginx TLS、请求限制及代理头覆盖，经 127.0.0.1:8001 转发至 Gunicorn 27.0.1/Django。课堂临时HTTPS及网络机制已有EV-19，正式业务HTTPS、证书及HSTS验收未执行。 |
+| TB1、F1–3/F12–14/F23–26 | 课堂本机18443经受控SSH转发至ECS回环443，Nginx仅回环80（301）/443（TLS）、请求限制及代理头覆盖，经 127.0.0.1:8001 转发至 Gunicorn 27.0.1/Django。实际课堂HTTPS/TLS1.3已验证（EV-26/27/28）；HSTS W004、真实代理伪造专项仍有缺口。 |
 | TB2/TB3 | 账号类型、实验室/对象及本人范围属于逻辑授权判定，不能从物理同机部署推导授权。 |
-| TB4、F60–73/F31–34 | 同一 MySQL/InnoDB 的 DS1–7、DS9 逻辑分类，独立应用、迁移、备份及隔离恢复账号；实际 grants 待核验。 |
-| TB5、F4/F15、F90–97 | E4 → P12 的受控 SSH；发布目录独立 app/venv，current 软链接，systemd 以 lab-safety 非 root 运行 Web 与定时任务，环境配置、journal 和 Nginx 日志受限；生产初始化另受显式 guard。 |
-| F93/F55–56/F115–116 | systemd 两个每分钟独立 timer，Web 请求无 SYSTEM 身份选择权。到期任务有批次上限，提醒逐目标锁内复核。实际定时器与资源竞争待验收。 |
-| F98–113、F90/91 | 同一项目库事务一致性备份和整体恢复范围；每日备份及独立隔离恢复验证配置已入库，恢复前后安全状态核对及实际演练待完成。恢复流标示设计要求，脚本仅导入隔离库并初步核验。 |
+| TB4、F60–73/F31–34 | 同一 MySQL/InnoDB 的 DS1–7、DS9 逻辑分类，独立应用、迁移、备份及隔离恢复账号；五类账号实际grants、应用DDL拒绝及恢复验证账号隔离已验证（EV-25/31）。 |
+| TB5、F4/F15、F90–97 | E4 → P12 的受控 SSH；发布目录独立 app/venv/staticfiles，current 软链接，systemd 以 lab-safety 非 root 运行 Web 与定时任务，环境配置、journal 和 Nginx 日志受限；生产初始化另受显式 guard。 |
+| F93/F55–56/F115–116 | systemd 两个每分钟独立 timer，Web 请求无 SYSTEM 身份选择权。到期任务有批次上限，提醒逐目标锁内复核。两个timer每分钟实际成功，业务计数0（EV-30）；非零事件与资源竞争仍有缺口。 |
+| F98–113、F90/91 | 同一项目库事务一致性备份和整体恢复范围；每日备份已配置，手动systemd备份和SHA256/gzip校验及实际隔离恢复已完成（EV-30/31）；恢复库33表/38迁移、关键计数一致、生产未受影响。真实生产恢复复服的权限和设备状态复核、首次03:30自动触发及跨版本回滚无执行证据。 |
 
-M1 的 `threat/decisions.json`、`threat/threat-register.json`、`threat/threats-candidates.csv`、`threat/threats-triage.csv` 及 PNG 是历史分诊快照；当时 114 个 F 编号、453 个候选及 T-01～T-21 均可追溯。本轮两条新流及细化内容在 [威胁建模报告](threat-model.md) 归入已有威胁，避免修改历史候选行和哈希；图源与三张 SVG 为当前范围。部署模板及 DFD 不表示实际云端部署完成。
+M1 的 `threat/decisions.json`、`threat/threat-register.json`、`threat/threats-candidates.csv`、`threat/threats-triage.csv` 及 PNG 是历史分诊快照；当时 114 个 F 编号、453 个候选及 T-01～T-21 均可追溯。M4两条新增流及细化内容在 [威胁建模报告](threat-model.md) 归入已有威胁，避免修改历史候选行和哈希；图源与三张 SVG 为当前范围。正式课堂发布的运行及恢复证据见EV-24～31；真实生产跨版本回滚尚无执行记录。
 
 图源：[DFD-01](uml/dfd.puml)、[DFD-02](uml/dfd-detail.puml)。完整 SVG：[一层 DFD](threat/dfd-level1.svg)。

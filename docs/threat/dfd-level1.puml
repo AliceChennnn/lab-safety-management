@@ -34,7 +34,7 @@ actor "E5 本实验室成员" as E5
 actor "E6 本实验室负责人" as E6
 
 rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
-  usecase "P1 请求入口与安全渲染\nNginx / Gunicorn 27.0.1 / Django Web\n工作台与查询辅助 / 安全回执" as P1
+  usecase "P1 请求入口与安全渲染\nNginx 回环80/443 / Gunicorn 回环8001\n27.0.1 单worker / 单线程 / Django Web\n工作台与查询辅助 / 安全回执" as P1
 
   rectangle "TB2 账号类型 / 身份与角色（逻辑）" <<trust>> {
     usecase "P2 认证与 Session\naccounts" as P2
@@ -66,7 +66,7 @@ rectangle "TB1 服务端部署与外部访问边界" <<trust>> {
 
   rectangle "TB5 受控 SSH 与运维资产（主机权限）" <<trust>> {
     usecase "P12 受控部署与维护\nSSH / 发布迁移 / 隔离备份恢复" as P12
-    database "DS8 受限配置 / 运行日志 / 备份\n独立 release / current / venv" as DS8
+    database "DS8 受限配置 / 运行日志 / 备份\n独立 release / current / venv / staticfiles" as DS8
   }
 }
 
@@ -208,7 +208,7 @@ P10 --> P9 : F116 经锁内重验的新增提醒计数或失败结果
 
 legend bottom
   E2、E5、E6 均使用 BUSINESS；E3 使用 ADMIN。当地负责人同时具备适用的当地成员权限。
-  TB1 圈示服务端部署与外部访问：课堂浏览器经本机18443与SSH隧道访问ECS回环443的HTTPS，运维经受控SSH到TB5内P12。
+  TB1 圈示服务端部署与外部访问：课堂浏览器经本机18443与SSH隧道访问ECS回环443的HTTPS；回环80仅301跳转，公网业务端口关闭，运维经受控SSH到TB5内P12。
   Nginx 覆盖不可信转发头，经 127.0.0.1:8001 到 Gunicorn 27.0.1；Web 与任务以 lab-safety 非 root 用户运行。
   TB2、TB3 标示逻辑判定位置，平台范围、实验室范围及本人范围按动作分别授权。
   公网仅受控SSH；课堂CA限当前用户，Web审计来源为隧道回环。#86备份绑定、受管配置快照及显式reload回滚。
@@ -221,7 +221,7 @@ legend bottom
   已证实的失败审计在事务结束后独立尽力记录；站内通知目标经请求入口重新授权。
   提醒读取复用 P3～P6 当前授权事实（F38/F40/F42/F44），经 F79/F80 写入接收人唯一通知。
   工作台及预约辅助复用 F6～F11 与返回流；最终写入仍经 F27/F28。
-  PR #85 部署模板已入库，生产服务、网络、调度及隔离恢复待云端验收。
+  正式部署服务、HTTPS、真实权限、每分钟调度（0事件）及备份隔离恢复已有证据；HSTS、03:30自动备份和生产跨版本回滚无完整验证。
   P1 到 P8 的两条单向流：F11 授权审计查询范围与筛选条件；F89 入口已核实拒绝事实与受限拒绝审计上下文。
 endlegend
 @enduml
