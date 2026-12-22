@@ -95,20 +95,60 @@ def is_markdown_table_separator(line):
     ) is not None
 
 
+def is_markdown_table_list_start(line):
+    """Recognize a GFM/CommonMark list block that can terminate a table."""
+    return re.match(
+        r"^ {0,3}(?:"
+        r"[-*+](?:[ \t]+|$)"
+        r"|\d{1,9}[.)](?:[ \t]+|$)"
+        r")",
+        line,
+    ) is not None
+
+
+def is_markdown_html_block_start(line):
+    """Recognize HTML block start types that can interrupt a table body."""
+    if re.match(r"^ {0,3}(?:<!--|<\?|<!\[CDATA\[|<![A-Z])", line):
+        return True
+    block_tags = (
+        "address|article|aside|base|basefont|blockquote|body|caption|center|"
+        "col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|"
+        "figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|"
+        "legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|"
+        "param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|"
+        "track|ul"
+    )
+    return re.match(
+        r"^ {0,3}</?(?:script|pre|style)(?:\s|>|$)"
+        r"|^ {0,3}</?(?:" + block_tags + r")(?:\s|>|/>)",
+        line,
+    ) is not None
+
+
 def is_markdown_table_block_boundary(line, next_line=None):
-    """Recognize blocks that must not be absorbed into the acceptance table."""
+    """Recognize GFM table-ending blank lines and new block structures.
+
+    ``next_line`` is accepted for compatibility with archived verification
+    scripts, but a following delimiter alone is not a table boundary: without
+    a blank line, GFM absorbs that header/delimiter-looking pair as body rows.
+    """
     if not line.strip():
         return True
-    if re.match(r"^\s{0,3}#{1,6}(?:\s|$)", line):
+    # Table rows permit only 0-3 leading spaces; four spaces start an indented
+    # code block and terminate the table.
+    if re.match(r"^(?: {4,}|\t)", line):
         return True
-    if re.match(r"^\s{0,3}(?:```|~~~)", line):
+    if re.match(r"^ {0,3}#{1,6}(?:[ \t]+|$)", line):
         return True
-    if re.match(r"^\s{0,3}>", line):
+    if re.match(r"^ {0,3}(?:`{3,}|~{3,})", line):
         return True
-    if re.match(r"^\s{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$", line):
+    if re.match(r"^ {0,3}>", line):
         return True
-    # A header line immediately followed by its delimiter starts another table.
-    if next_line is not None and is_markdown_table_separator(next_line):
+    if re.match(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$", line):
+        return True
+    if is_markdown_table_list_start(line):
+        return True
+    if is_markdown_html_block_start(line):
         return True
     return False
 
@@ -174,11 +214,11 @@ def normalize_markdown_cell(cell):
 def parse_acceptance_table(section):
     """Parse every data row of the section 11 Markdown table.
 
-    Rows are not pre-filtered by a numeric first cell or by mandatory outer
-    pipes. The table region follows its header/delimiter pair and continues
-    through contiguous table-like lines until a blank line or another block
-    boundary. Malformed and extra rows therefore reach the structural
-    assertions and fail instead of being silently ignored.
+    Rows are not pre-filtered by a numeric first cell, mandatory outer pipes,
+    or the presence of an internal pipe. Following GFM table semantics, the
+    body continues through nonblank lines until the first blank line or a
+    genuinely new block-level structure. Pipe-free and incomplete rows are
+    still collected so the six-column acceptance contract can reject them.
     """
     lines = section.splitlines()
     header_index = None
@@ -211,11 +251,10 @@ def parse_acceptance_table(section):
         next_line = lines[index + 1] if index + 1 < len(lines) else None
         if is_markdown_table_block_boundary(line, next_line):
             break
-        # A row in this six-column table retains unescaped internal column
-        # delimiters even when both optional outer pipes are omitted. A
-        # pipe-free nonblank line after the table is ordinary prose.
-        if not _unescaped_pipe_positions(line):
-            break
+        # Do not stop for a missing pipe, a non-numeric first cell, or too few
+        # columns. GFM treats such a contiguous line as table body content
+        # (autocompleting missing display cells), while this strict acceptance
+        # parser preserves its raw cell count and reports the contract error.
         data_lines.append(line)
 
     if not data_lines:
