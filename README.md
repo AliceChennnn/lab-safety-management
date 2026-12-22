@@ -4,13 +4,13 @@ NIS3368 安全开发模型及安全编程 · 小组项目
 
 平台支持多实验室组织管理、认证、设备与资格、预约、实际使用、故障、请假、公告通知及审计。
 
-**M4 发布版本已冻结**为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）。Ubuntu 应用集成1637/1637通过，B 已完成正式云端首次发布、91/91 HTTPS黑盒、10组浏览器自动化、生产备份与隔离恢复；HSTS无警告、人工业务写入及生产跨版本回滚仍有验收缺口。[证据索引](docs/verification/evidence-index.md)。详见[实施计划](docs/PLAN.md)和[进度记录](docs/PROGRESS.md)。
+**M4 发布版本已冻结**为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）。Ubuntu 应用集成1637/1637通过，B 已完成正式云端首次发布、91/91 HTTPS黑盒、10组浏览器自动化、生产备份与隔离恢复；HSTS无警告及首次自动备份复验通过（EV-33/34）；人工业务写入及生产跨版本回滚仍有验收缺口。[证据索引](docs/verification/evidence-index.md)。详见[实施计划](docs/PLAN.md)和[进度记录](docs/PROGRESS.md)。
 
 需求历史基线为 v1.2-MVP（PR #1），M4 产品与部署清单 V1.2 及评审结果体现在当前 SRS 和业务规则。正式发布 SHA 与文档归档提交分别管理。
 
 ## 技术路线
 
-Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 `requirements.txt` 为准。C 已完成冻结版Ubuntu独立VM/MySQL全量，正式部署证据见 EV-24～31。[依赖清单](requirements.txt) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
+Django 单体、MySQL 8.0/InnoDB、Django Templates + HTML/CSS/JS。开发使用 Python 3.13.x，依赖版本以 `requirements.txt` 为准。C 已完成冻结版Ubuntu独立VM/MySQL全量，正式部署证据见 EV-24～31、EV-33/34。[依赖清单](requirements.txt) · [M1 验收证据](docs/PROGRESS.md#7-m1-骨架验收证据)
 
 ## 本地开发
 
@@ -120,6 +120,8 @@ M4 专项分工由 A 负责公共界面、工作台及验收汇总，B 负责设
 
 ## 文档索引
 
+- [正式交付稿导航](deliverables/README.md)
+
 - [测试计划](docs/test-plan.md)及[测试报告](docs/test-report.md)
 - [安全编码审查](docs/secure-coding-review.md)与[安全需求追溯](docs/security-traceability.md)
 - [部署手册](docs/deployment-guide.md)与[证据索引](docs/verification/evidence-index.md)
@@ -136,4 +138,4 @@ M4 专项分工由 A 负责公共界面、工作台及验收汇总，B 负责设
 - [开发规范](AGENTS.md)
 - [工程开发指南](docs/development-guide.md)
 
-首版不包含物理设备控制、活动考勤、在线培训考试、维修工单、实时通信。计划策略变更、线上管理员密码重置和可视化预约日历延后。最终验收目标包括 10 个模块、24 项安全需求可追踪、STRIDE 六类覆盖、至少 20 项功能测试及 5 项安全测试、Bandit 高危整改和部署检查。
+本系统不包含物理设备控制、活动考勤、在线培训考试、维修工单、实时通信。计划策略变更、线上管理员密码重置和多设备单日视图不在本系统功能范围。最终验收目标包括 10 个模块、24 项安全需求可追踪、STRIDE 六类覆盖、至少 20 项功能测试及 5 项安全测试、Bandit 高危整改和部署检查。

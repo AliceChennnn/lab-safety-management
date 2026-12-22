@@ -29,6 +29,240 @@ def section_between(text, start_marker, end_marker=None):
     return text[start:end]
 
 
+# Section 11 has carried the same 17 acceptance items in frozen 2ee8d02 and
+# docs/m4-final-revision a7a6296. Adding/removing an item is a contract change
+# and should update this explicit set rather than weakening the table check.
+ACCEPTANCE_EXPECTED_NUMBERS = tuple(str(number) for number in range(1, 18))
+ACCEPTANCE_EXPECTED_HEADERS = (
+    "序号",
+    "验收项",
+    "命令/操作",
+    "预期结果",
+    "实际结果",
+    "证据位置/时间",
+)
+ACCEPTANCE_STATUS_RULES = {
+    "待执行": ("",),
+    "通过": ("", "所测范围", "采样检查", "隔离恢复"),
+    "部分通过": ("",),
+    "未执行": ("", "真实跨版本回滚"),
+    "未达最终合格标准": ("",),
+}
+
+
+def _unescaped_pipe_positions(line):
+    positions = []
+    index = 0
+    while index < len(line):
+        if line[index] == "\\" and index + 1 < len(line):
+            index += 2
+            continue
+        if line[index] == "|":
+            positions.append(index)
+        index += 1
+    return positions
+
+
+def split_markdown_table_row(line):
+    """Split a Markdown table row while respecting escaped pipes.
+
+    Outer leading/trailing pipes are optional in common GFM-style tables.
+    Remove them only when they are actual unescaped delimiters at the edge.
+    """
+    text = line.strip()
+    positions = _unescaped_pipe_positions(text)
+    if positions and positions[0] == 0:
+        text = text[1:]
+
+    positions = _unescaped_pipe_positions(text)
+    if positions and positions[-1] == len(text) - 1:
+        text = text[:-1]
+
+    cells = []
+    start = 0
+    for position in _unescaped_pipe_positions(text):
+        cells.append(text[start:position])
+        start = position + 1
+    cells.append(text[start:])
+    return [cell.replace("\\|", "|").strip() for cell in cells]
+
+
+def is_markdown_table_separator(line):
+    return re.match(
+        r"^\s{0,3}\|?\s*:?-{3,}:?\s*"
+        r"(?:\|\s*:?-{3,}:?\s*){5}\|?\s*$",
+        line,
+    ) is not None
+
+
+def is_markdown_table_list_start(line):
+    """Recognize a GFM/CommonMark list block that can terminate a table."""
+    return re.match(
+        r"^ {0,3}(?:"
+        r"[-*+](?:[ \t]+|$)"
+        r"|\d{1,9}[.)](?:[ \t]+|$)"
+        r")",
+        line,
+    ) is not None
+
+
+def is_markdown_html_block_start(line):
+    """Recognize HTML block start types that can interrupt a table body."""
+    if re.match(r"^ {0,3}(?:<!--|<\?|<!\[CDATA\[|<![A-Z])", line):
+        return True
+    block_tags = (
+        "address|article|aside|base|basefont|blockquote|body|caption|center|"
+        "col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|"
+        "figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|"
+        "legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|"
+        "param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|"
+        "track|ul"
+    )
+    return re.match(
+        r"^ {0,3}</?(?:script|pre|style)(?:\s|>|$)"
+        r"|^ {0,3}</?(?:" + block_tags + r")(?:\s|>|/>)",
+        line,
+    ) is not None
+
+
+def is_markdown_table_block_boundary(line, next_line=None):
+    """Recognize GFM table-ending blank lines and new block structures.
+
+    ``next_line`` is accepted for compatibility with archived verification
+    scripts, but a following delimiter alone is not a table boundary: without
+    a blank line, GFM absorbs that header/delimiter-looking pair as body rows.
+    """
+    if not line.strip():
+        return True
+    # Table rows permit only 0-3 leading spaces; four spaces start an indented
+    # code block and terminate the table.
+    if re.match(r"^(?: {4,}|\t)", line):
+        return True
+    if re.match(r"^ {0,3}#{1,6}(?:[ \t]+|$)", line):
+        return True
+    if re.match(r"^ {0,3}(?:`{3,}|~{3,})", line):
+        return True
+    if re.match(r"^ {0,3}>", line):
+        return True
+    if re.match(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$", line):
+        return True
+    if is_markdown_table_list_start(line):
+        return True
+    if is_markdown_html_block_start(line):
+        return True
+    return False
+
+
+def parse_acceptance_status(cell):
+    """Validate a controlled status prefix and optional explanation.
+
+    Returns ``(status, explanation)``; returns ``(None, reason)`` for an
+    unknown status or malformed explanation. Ordinary text after the status
+    colon remains free-form, while the leading status/short qualifier is fixed.
+    """
+    value = cell.strip()
+    for status in sorted(ACCEPTANCE_STATUS_RULES, key=len, reverse=True):
+        if value == status:
+            return status, ""
+        if not value.startswith(status):
+            continue
+
+        tail = value[len(status):].strip()
+        qualifiers = sorted(ACCEPTANCE_STATUS_RULES[status], key=len, reverse=True)
+        for qualifier in qualifiers:
+            if qualifier:
+                if not tail.startswith(qualifier):
+                    continue
+                remainder = tail[len(qualifier):]
+            else:
+                remainder = tail
+
+            if not remainder or remainder[0] not in "：:":
+                continue
+            explanation = remainder[1:].strip()
+            if explanation:
+                return status, explanation
+
+    return None, "非法或缺少说明的验收结果状态: " + value[:80]
+
+
+def normalize_markdown_cell(cell):
+    """Remove only a complete outer inline Markdown emphasis/code wrapper."""
+    text = cell.strip()
+    wrappers = (
+        ("**", "**"),
+        ("__", "__"),
+        ("`", "`"),
+        ("*", "*"),
+        ("_", "_"),
+    )
+    changed = True
+    while changed:
+        changed = False
+        for left, right in wrappers:
+            if (
+                len(text) >= len(left) + len(right)
+                and text.startswith(left)
+                and text.endswith(right)
+            ):
+                text = text[len(left):len(text) - len(right)].strip()
+                changed = True
+                break
+    return text.strip()
+
+
+def parse_acceptance_table(section):
+    """Parse every data row of the section 11 Markdown table.
+
+    Rows are not pre-filtered by a numeric first cell, mandatory outer pipes,
+    or the presence of an internal pipe. Following GFM table semantics, the
+    body continues through nonblank lines until the first blank line or a
+    genuinely new block-level structure. Pipe-free and incomplete rows are
+    still collected so the six-column acceptance contract can reject them.
+    """
+    lines = section.splitlines()
+    header_index = None
+    for index, line in enumerate(lines):
+        if index + 1 >= len(lines):
+            continue
+        if not is_markdown_table_separator(lines[index + 1]):
+            continue
+        header_cells = [
+            normalize_markdown_cell(cell)
+            for cell in split_markdown_table_row(line)
+        ]
+        if header_cells == list(ACCEPTANCE_EXPECTED_HEADERS):
+            header_index = index
+            break
+
+    if header_index is None:
+        return None, "未找到第 11 节验收清单表头"
+
+    separator_index = header_index + 1
+    if (
+        separator_index >= len(lines)
+        or not is_markdown_table_separator(lines[separator_index])
+    ):
+        return None, "验收清单表头后缺少合法的六列 Markdown 分隔行"
+
+    data_lines = []
+    for index in range(separator_index + 1, len(lines)):
+        line = lines[index]
+        next_line = lines[index + 1] if index + 1 < len(lines) else None
+        if is_markdown_table_block_boundary(line, next_line):
+            break
+        # Do not stop for a missing pipe, a non-numeric first cell, or too few
+        # columns. GFM treats such a contiguous line as table body content
+        # (autocompleting missing display cells), while this strict acceptance
+        # parser preserves its raw cell count and reports the contract error.
+        data_lines.append(line)
+
+    if not data_lines:
+        return None, "验收清单没有数据行"
+
+    return [split_markdown_table_row(line) for line in data_lines], None
+
+
 class ProductionSettingsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -816,20 +1050,31 @@ class DeploymentTemplateTests(unittest.TestCase):
         self.assertIn("### 2.4 既有应用处置决策流程", guide)
         self.assertIn("未经明确确认不得覆盖、删除、卸载既有应用或数据库", guide)
         self.assertIn("停用不等于删除", guide)
-        self.assertIn("既有应用（若存在，可能为旧课程 Demo", guide)
-        self.assertIn("不作为 PR #82 代码评审合并的前置条件", guide)
-        self.assertIn("正式上线前必需验收项", guide)
+        # Do not lock parenthesis placement, “若存在” word order, or one
+        # historical sentence. The stable contract is that a pre-existing /
+        # legacy app is identified, isolated, and handled through the decision
+        # flow rather than overwritten or deleted.
+        self.assertIn("既有应用", guide)
+        self.assertRegex(guide, r"旧\s*(?:课程\s*)?Demo|旧实验项目")
+        self.assertRegex(guide, r"隔离|共存方案|不得复用")
+        self.assertIn("旧实验项目", guide)
+        self.assertIn("不删除数据库或账号", guide)
         self.assertNotIn("Lab4 的实际 systemd 单元名", guide)
         self.assertNotIn("不复用 Lab4 目录", guide)
         self.assertNotIn("复测 Lab4", guide)
 
-    def test_guide_contains_pending_deployment_acceptance_checklist(self):
+    def test_guide_contains_deployment_acceptance_checklist(self):
         guide = read_text(GUIDE)
-        checklist = section_between(
+        section_match = re.search(
+            r"(?ms)^## 11\.\s+部署验收清单[^\n]*\n(?P<body>.*?)"
+            r"(?=^## 12\.\s+本地可重复检查)",
             guide,
-            "## 11. 部署验收清单（维护窗口逐项执行并填写）",
-            "## 12. 本地可重复检查（非云端验收）",
         )
+        self.assertIsNotNone(
+            section_match,
+            "missing section 11 deployment acceptance checklist",
+        )
+        checklist = section_match.group("body")
         required_terms = (
             "注册",
             "登录",
@@ -856,12 +1101,69 @@ class DeploymentTemplateTests(unittest.TestCase):
         for term in required_terms:
             with self.subTest(term=term):
                 self.assertIn(term, checklist)
-        rows = [line for line in checklist.splitlines() if re.match(r"^\|\s*\d+\s*\|", line)]
-        self.assertGreaterEqual(len(rows), 16)
-        for row in rows:
-            with self.subTest(row=row[:40]):
-                self.assertIn("待执行", row)
-                self.assertIn("待填写", row)
+        rows, table_error = parse_acceptance_table(checklist)
+        self.assertIsNone(table_error, table_error)
+
+        numbers = []
+        for row_index, cells in enumerate(rows, start=1):
+            with self.subTest(row=row_index):
+                self.assertEqual(
+                    len(cells),
+                    6,
+                    f"验收清单第 {row_index} 行必须保持 6 列",
+                )
+                number = normalize_markdown_cell(cells[0])
+                self.assertRegex(
+                    number,
+                    r"^\d+$",
+                    f"验收清单第 {row_index} 行编号必须为数字，实际为 {number!r}",
+                )
+                numbers.append(number)
+
+                for column_index in range(1, 4):
+                    self.assertTrue(
+                        normalize_markdown_cell(cells[column_index]),
+                        f"验收项 {number} 第 {column_index + 1} 列不得为空",
+                    )
+
+                status_text = normalize_markdown_cell(cells[4])
+                status, explanation = parse_acceptance_status(status_text)
+                self.assertIsNotNone(status, explanation)
+
+                evidence = normalize_markdown_cell(cells[5])
+                self.assertTrue(
+                    evidence,
+                    f"验收项 {number} 的证据位置不得为空",
+                )
+                # 初始文档允许“待填写”占位；执行后应替换为真实证据位置。
+                # 归一化外围 Markdown 格式，避免 **待填写** 或 `待填写` 绕过检查。
+                if status != "待执行":
+                    self.assertNotEqual(
+                        evidence,
+                        "待填写",
+                        f"已填写结果的验收项 {number} 必须给出实际证据位置",
+                    )
+
+        self.assertEqual(
+            len(numbers),
+            len(ACCEPTANCE_EXPECTED_NUMBERS),
+            "验收编号数量与已核查的 17 项契约不一致",
+        )
+        self.assertEqual(
+            len(numbers),
+            len(set(numbers)),
+            f"验收编号不得重复: {numbers}",
+        )
+        self.assertEqual(
+            set(numbers),
+            set(ACCEPTANCE_EXPECTED_NUMBERS),
+            "验收编号集合必须完整，不得缺号或出现非法编号",
+        )
+        self.assertEqual(
+            numbers,
+            list(ACCEPTANCE_EXPECTED_NUMBERS),
+            "验收清单应按 1–17 的稳定顺序排列",
+        )
 
     def test_nginx_has_isolated_server_security_headers_and_login_limits(self):
         text = read_text(DEPLOY / "nginx" / "lab-safety.conf")
@@ -1021,14 +1323,25 @@ class DeploymentTemplateTests(unittest.TestCase):
             "systemctl reload nginx.service",
             "17 步",
             "unit/timer/drop-in/Nginx",
-            "9.4 Gunicorn 27.0.1",
+        ):
+            with self.subTest(section="9.3", fragment=fragment):
+                self.assertIn(fragment, rollback_guide)
+
+        # Dependency assessment and independent-environment evidence may live
+        # in 9.4 or an appendix after final documentation reorganization. Check
+        # stable identifiers across the whole guide instead of locking them to
+        # one historical subsection title or Markdown emphasis placement.
+        normalized_guide = guide.replace("**", "")
+        for fragment in (
+            "9.4",
+            "Gunicorn 27.0.1",
             "pip-audit",
             "CVE-2026-134820",
             "CVE-2026-134821",
-            "不替代**正式云端验收",
+            "不替代正式云端验收",
         ):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, rollback_guide)
+            with self.subTest(section="dependency-evidence", fragment=fragment):
+                self.assertIn(fragment, normalized_guide)
 
     def test_deployment_files_are_lf_and_contain_no_real_secrets(self):
         files = [

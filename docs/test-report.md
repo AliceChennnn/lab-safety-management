@@ -2,9 +2,9 @@
 
 ## 1. 测试概述与结论
 
-本报告按课程附录B.4整理已执行结果，测试场景采用[测试计划](test-plan.md)的 F01～F20、S01～S10 编号，执行证据引用[验证证据索引](verification/evidence-index.md)。历史 macOS、Windows 测试代码为 `01875bb37cecc5b9229310067d3cd274be440fcf`；macOS + MySQL 全量1633/1633通过。Windows 同版本首轮1632/1633，原失败单项1/1、模块3/3均通过，偶发根因尚无定论，按发布口径不单独作为发布准备阻断项。C 线 ceaf810 专项20/20、B/C #88 初始与评审专项27/27、B最终增量2/2通过，均属于各自版本。A 已确认正式冻结 2ee8d02b046a26c7cae873c3d11bb9f010035cce，C 在该版本 Ubuntu 独立 VM 上1637/1637通过，SQLI-01～04及Windows历史偶发项均为ok。
+本报告记录已执行结果，测试场景采用[测试计划](test-plan.md)的 F01～F20、S01～S10 编号，执行证据引用[验证证据索引](verification/evidence-index.md)。历史 macOS、Windows 测试代码为 `01875bb37cecc5b9229310067d3cd274be440fcf`；macOS + MySQL 全量1633/1633通过。Windows 同版本首轮1632/1633，原失败单项1/1、模块3/3均通过，偶发根因尚无定论，按发布口径不单独作为发布准备阻断项。C 线 ceaf810 专项20/20、B/C #88 初始与评审专项27/27、B最终增量2/2通过，均属于各自版本。A 已确认正式冻结 2ee8d02b046a26c7cae873c3d11bb9f010035cce，C 在该版本 Ubuntu 独立 VM 上1637/1637通过，SQLI-01～04及Windows历史偶发项均为ok。
 
-不同证据版本及执行环境的结果分别列示。正式发布 SHA 的 Ubuntu 应用集成已验收，目标 ECS 已完成首次正式发布、真实 HTTPS 只读与拒绝探测、备份及隔离恢复（EV-24～31）。成功业务写入人工验收仍无完整记录。#87归档 head d5105df14921e2c3c0f3786397661a24b9d4501d，A已批准合并，实际仍为开放草稿。后续纯文档提交不改变发布SHA。
+不同证据版本及执行环境的结果分别列示。正式发布 SHA 的 Ubuntu 应用集成已验收，目标 ECS 已完成首次正式发布、真实 HTTPS 只读与拒绝探测、备份及隔离恢复（EV-24～31）。成功业务写入人工验收仍无完整记录。PR #87 已合并（head d5105df14921e2c3c0f3786397661a24b9d4501d，merge 3ebced1528e5daff047567edd83e973b00ff8fe9），原始执行记录已归档。后续纯文档提交不改变发布SHA。
 
 ## 2. 单元、集成及环境验证结果
 
@@ -30,9 +30,13 @@
 | 2ee8d02 目标ECS | 真实HTTPS黑盒自动化 | 91/91断言；登录/退出及读取、拒绝探测；无成功新业务写入 | EV-27 |
 | 2ee8d02 Windows课堂隧道 | Chromium真实浏览器自动化 | 10组场景、9张截图；无成功新业务写入 | EV-28 |
 | 2ee8d02 冻结部署副本 | 配置自动化、Shell模拟 | 29/29（5.692秒），21组模拟；与应用测试分别统计 | EV-29 |
-| 2ee8d02 目标ECS | 真实服务、调度、备份与隔离恢复 | verify-deployment rc=0，check --deploy 仍W004；两个每分钟timer成功（业务0）；手动备份与恢复通过 | EV-26/30/31 |
+| 2ee8d02 目标ECS | 真实服务、调度、备份与隔离恢复 | verify-deployment rc=0，首次check --deploy记录W004；两个每分钟timer成功（业务0）；手动备份与恢复通过 | EV-26/30/31 |
+| 2ee8d02 目标ECS补充验收 | 正式HSTS、生产配置与Windows隧道 | check --deploy 无警告、rc=0；HSTS响应头与登录、CSS、CSRF退出、权限跳转复验通过 | EV-33 |
+| 2ee8d02 目标ECS补充验收 | 真实backup timer | 03:30:00自动触发，03:30:01完成；Result=success，ExecMainStatus=0，权限、SHA256、gzip通过 | EV-34 |
+| #89 最终测试维护提交 ad95215 | 独立配置契约测试 | 同一最终测试在冻结版、a7a6296文档版及PR最终HEAD分别29/29（33.247、33.828、33.545秒）；正反例20/20、历史16/16与18/18，渲染对照18/18 | EV-35 |
+| ④-C文档集成工作区 | Windows Python3.13.1，#89最终测试文件 | 29/29，24.076秒，0失败/错误/跳过，rc=0 | EV-36 |
 
-文档交付分支独立配置契约复核26/29，3个方法存在固定文字/章节冲突（EV-32），由B处理测试契约，冻结版 EV-29 的29/29仍按原版本记录。历史数据按各版本和范围列示，普通、全量和定向结果不相加。EV-23 migration.txt 的 REPEATABLE-READ 是 MySQL 环境检查值，Django 配置 OPTIONS.isolation_level 为 read committed；无应用连接实际隔离级别独立测量日志。EV-11 的普通单元、业务及真实MySQL用例包含于全量1633内，报告未另行推算候选单元测试子集数量。
+文档分支曾出现26/29方法通过（6断言/子测试失败、1错误，EV-32）。#89已解除固定标题、章节与临时验收状态的耦合，保留1～17编号、状态和证据字段及安全契约强断言（EV-35）；冻结版 EV-29 的29/29仍按原版本记录。历史数据按各版本和范围列示，普通、全量和定向结果不相加。EV-23 migration.txt 的 REPEATABLE-READ 是 MySQL 环境检查值，Django 配置 OPTIONS.isolation_level 为 read committed；无应用连接实际隔离级别独立测量日志。EV-11 的普通单元、业务及真实MySQL用例包含于全量1633内，报告未另行推算候选单元测试子集数量。
 
 ## 3. 功能测试执行统计
 
@@ -40,26 +44,26 @@
 
 | 编号 | 测试目标 | 实际结果 | 结论及证据 |
 |---|---|---|---|
-| F01 | 登录轮换会话 | 新会话可认证，旧会话删除，成功登录审计2条 | 通过，EV-11 日志第87行；[EV-23 L86](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L86)（ok） |
-| F02 | 修改密码撤销会话 | 旧会话均拒绝，版本升至2 | 通过，EV-11 日志第81行；[EV-23 L80](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L80)（ok） |
-| F03 | 创建实验室 | 申请和批准的审计及通知范围正确 | 通过，EV-11 日志第1519行；[EV-23 L1527](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1527)（ok） |
-| F04 | 加入实验室 | 通知接收者及批准归属正确 | 通过，EV-11 日志第1526行；[EV-23 L1534](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1534)（ok） |
-| F05 | 编辑实验室简介 | 编辑、取消、保存及审计断言通过 | 通过，EV-11 日志第975行；[EV-23 L981](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L981)（ok） |
-| F06 | 治理筛选及统计 | 筛选、数量和权限断言通过 | 通过，EV-11 日志第284行；[EV-23 L283](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L283)（ok） |
-| F07 | 设备策略申请与审批 | 策略申请、审批、历史和页面权限通过 | 通过，EV-11 日志第477行；[EV-23 L482](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L482)（ok） |
-| F08 | 资格申请及授予 | 申请及授予数据合法，可预约 | 通过，EV-11 日志第1192行；[EV-23 L1199](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1199)（ok） |
-| F09 | 自动预约 | APPROVED/AUTO，两时段，重复申请冲突 | 通过，EV-11 日志第1634行；[EV-23 L1642](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1642)（ok） |
-| F10 | 人工预约审批 | 人工审批、时段及审计通知范围正确 | 通过，EV-11 日志第1620行；[EV-23 L1628](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1628)（ok） |
-| F11 | 取消预约 | 本人和代取消原因、时段释放及审计正确 | 通过，EV-11 日志第1622行；[EV-23 L1630](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1630)（ok） |
-| F12 | 使用开始与结束 | IN_USE及结束状态、时段截止和审计正确 | 通过，EV-11 日志第1647行；[EV-23 L1655](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1655)（ok） |
-| F13 | 故障首报及重复报告 | 同一开放故障，原报告及首次事件保持 | 通过，EV-11 日志第1448行；[EV-23 L1456](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1456)（ok） |
-| F14 | 分步维修及恢复 | 维修后未立即开放，两阶段操作者正确 | 通过，EV-11 日志第549行；[EV-23 L555](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L555)（ok） |
-| F15 | 请假批准与取消关联 | 范围、快照、真实取消影响及不恢复断言通过 | 通过，EV-11 日志第608行；[EV-23 L614](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L614)（ok） |
-| F16 | 请假取消及提前结束 | 截止时间及终止时点正确 | 通过，EV-11 日志第611行；[EV-23 L617](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L617)（ok） |
-| F17 | 公告管理及范围 | 角色/范围拒绝及合法公告管理断言通过 | 通过，EV-11 日志第691行；[EV-23 L697](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L697)（ok） |
-| F18 | 个人通知及已读 | 本人已读、归属及CSRF断言通过 | 通过，EV-11 日志第753行；[EV-23 L759](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L759)（ok） |
-| F19 | 平台审计查询 | 三个范围记录可见并有访问留痕 | 通过，EV-11 日志第209行；[EV-23 L208](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L208)（ok） |
-| F20 | 主动提醒与去重 | 三类业务提醒、四个提醒节点与分页重复执行断言通过 | 通过，EV-11 日志第1546行；[EV-23 L1554](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1554)（ok） |
+| F01 | 登录轮换会话 | 新会话可认证，旧会话删除，成功登录审计2条 | 通过，EV-11 日志第87行；[EV-23 L86](verification/m4-c01/2ee8d02/full.txt#L86)（ok） |
+| F02 | 修改密码撤销会话 | 旧会话均拒绝，版本升至2 | 通过，EV-11 日志第81行；[EV-23 L80](verification/m4-c01/2ee8d02/full.txt#L80)（ok） |
+| F03 | 创建实验室 | 申请和批准的审计及通知范围正确 | 通过，EV-11 日志第1519行；[EV-23 L1527](verification/m4-c01/2ee8d02/full.txt#L1527)（ok） |
+| F04 | 加入实验室 | 通知接收者及批准归属正确 | 通过，EV-11 日志第1526行；[EV-23 L1534](verification/m4-c01/2ee8d02/full.txt#L1534)（ok） |
+| F05 | 编辑实验室简介 | 编辑、取消、保存及审计断言通过 | 通过，EV-11 日志第975行；[EV-23 L981](verification/m4-c01/2ee8d02/full.txt#L981)（ok） |
+| F06 | 治理筛选及统计 | 筛选、数量和权限断言通过 | 通过，EV-11 日志第284行；[EV-23 L283](verification/m4-c01/2ee8d02/full.txt#L283)（ok） |
+| F07 | 设备策略申请与审批 | 策略申请、审批、历史和页面权限通过 | 通过，EV-11 日志第477行；[EV-23 L482](verification/m4-c01/2ee8d02/full.txt#L482)（ok） |
+| F08 | 资格申请及授予 | 申请及授予数据合法，可预约 | 通过，EV-11 日志第1192行；[EV-23 L1199](verification/m4-c01/2ee8d02/full.txt#L1199)（ok） |
+| F09 | 自动预约 | APPROVED/AUTO，两时段，重复申请冲突 | 通过，EV-11 日志第1634行；[EV-23 L1642](verification/m4-c01/2ee8d02/full.txt#L1642)（ok） |
+| F10 | 人工预约审批 | 人工审批、时段及审计通知范围正确 | 通过，EV-11 日志第1620行；[EV-23 L1628](verification/m4-c01/2ee8d02/full.txt#L1628)（ok） |
+| F11 | 取消预约 | 本人和代取消原因、时段释放及审计正确 | 通过，EV-11 日志第1622行；[EV-23 L1630](verification/m4-c01/2ee8d02/full.txt#L1630)（ok） |
+| F12 | 使用开始与结束 | IN_USE及结束状态、时段截止和审计正确 | 通过，EV-11 日志第1647行；[EV-23 L1655](verification/m4-c01/2ee8d02/full.txt#L1655)（ok） |
+| F13 | 故障首报及重复报告 | 同一开放故障，原报告及首次事件保持 | 通过，EV-11 日志第1448行；[EV-23 L1456](verification/m4-c01/2ee8d02/full.txt#L1456)（ok） |
+| F14 | 分步维修及恢复 | 维修后未立即开放，两阶段操作者正确 | 通过，EV-11 日志第549行；[EV-23 L555](verification/m4-c01/2ee8d02/full.txt#L555)（ok） |
+| F15 | 请假批准与取消关联 | 范围、快照、真实取消影响及不恢复断言通过 | 通过，EV-11 日志第608行；[EV-23 L614](verification/m4-c01/2ee8d02/full.txt#L614)（ok） |
+| F16 | 请假取消及提前结束 | 截止时间及终止时点正确 | 通过，EV-11 日志第611行；[EV-23 L617](verification/m4-c01/2ee8d02/full.txt#L617)（ok） |
+| F17 | 公告管理及范围 | 角色/范围拒绝及合法公告管理断言通过 | 通过，EV-11 日志第691行；[EV-23 L697](verification/m4-c01/2ee8d02/full.txt#L697)（ok） |
+| F18 | 个人通知及已读 | 本人已读、归属及CSRF断言通过 | 通过，EV-11 日志第753行；[EV-23 L759](verification/m4-c01/2ee8d02/full.txt#L759)（ok） |
+| F19 | 平台审计查询 | 三个范围记录可见并有访问留痕 | 通过，EV-11 日志第209行；[EV-23 L208](verification/m4-c01/2ee8d02/full.txt#L208)（ok） |
+| F20 | 主动提醒与去重 | 三类业务提醒、四个提醒节点与分页重复执行断言通过 | 通过，EV-11 日志第1546行；[EV-23 L1554](verification/m4-c01/2ee8d02/full.txt#L1554)（ok） |
 
 功能代表场景20/20在两个版本的全量中逐项通过，属于各次全量的子集。此外 EV-15 的真实HTTP自动走查验证两笔设备预约成功、负责人请假批准实际取消2笔、成员核对原设备与时段并重新预约等8项断言，供课堂演示链路参考。
 
@@ -71,21 +75,21 @@
 |---|---|---|---|
 | S01a | 水平越权：跨账号通知 | 本人可读；另一账号访问及代读404，未改变他人已读状态 | 通过，EV-11、EV-23 L759、EV-27 NOTIFICATION-INDEPENDENT-AUTHZ |
 | S01b | 水平越权：跨实验室对象归属 | GET/POST均404，无故障或使用记录新增 | 通过，EV-11、EV-23 L1315 |
-| S02 | 垂直越权 | 权限、自禁用及最后管理员保护断言通过 | 通过，EV-11；EV-23 [L1363](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1363)（ok） |
-| S03 | SQL 注入防护 | ceaf810 两项新增断言通过，专项20/20、0跳过；#88 扩展为四项，冻结版Ubuntu四项均ok；限设备搜索入口 | 通过，EV-21/22/23；EV-23 [L413](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L413)、[L414](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L414)、[L418](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L418)–419、[L420](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L420)–421（ok） |
-| S04 | XSS 输出转义 | 请假页面安全转义及字段校验通过；简介浏览器自动走查有独立历史证据 | 通过，EV-11、EV-08；EV-23 [L626](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L626)（ok） |
-| S05 | 非法状态迁移 | 窗外拒绝，重复开始失败且占用指向原记录 | 通过，EV-11；EV-23 [L1327](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1327)（ok） |
-| S06 | 预约并发一致性 | 仅一笔提交成功及一条相应成功审计 | 通过，EV-11；EV-23 [L1631](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1631)（ok） |
-| S07 | 实际占用并发约束 | 同设备占用唯一约束跨连接通过 | 通过，EV-11；EV-23 [L1339](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1339)（ok） |
-| S08 | 故障安全联动与恢复门禁 | 首报并发唯一及仍占用恢复拒绝断言通过 | 通过，EV-11；EV-23 [L549](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L549)、[L561](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L561)（ok） |
-| S09 | 故障首报事务原子性 | 必要通知故障注入触发回滚断言通过 | 通过，EV-11；EV-23 [L1455](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1455)（ok） |
-| S10 | CSRF 状态变更防护 | 四路缺失CSRF拒绝测试通过 | 通过，EV-11；EV-23 [L264](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L264)（ok） |
+| S02 | 垂直越权 | 权限、自禁用及最后管理员保护断言通过 | 通过，EV-11；EV-23 [L1363](verification/m4-c01/2ee8d02/full.txt#L1363)（ok） |
+| S03 | SQL 注入防护 | ceaf810 两项新增断言通过，专项20/20、0跳过；#88 扩展为四项，冻结版Ubuntu四项均ok；限设备搜索入口 | 通过，EV-21/22/23；EV-23 [L413](verification/m4-c01/2ee8d02/full.txt#L413)、[L414](verification/m4-c01/2ee8d02/full.txt#L414)、[L418](verification/m4-c01/2ee8d02/full.txt#L418)–419、[L420](verification/m4-c01/2ee8d02/full.txt#L420)–421（ok） |
+| S04 | XSS 输出转义 | 请假页面安全转义及字段校验通过；简介浏览器自动走查有独立历史证据 | 通过，EV-11、EV-08；EV-23 [L626](verification/m4-c01/2ee8d02/full.txt#L626)（ok） |
+| S05 | 非法状态迁移 | 窗外拒绝，重复开始失败且占用指向原记录 | 通过，EV-11；EV-23 [L1327](verification/m4-c01/2ee8d02/full.txt#L1327)（ok） |
+| S06 | 预约并发一致性 | 仅一笔提交成功及一条相应成功审计 | 通过，EV-11；EV-23 [L1631](verification/m4-c01/2ee8d02/full.txt#L1631)（ok） |
+| S07 | 实际占用并发约束 | 同设备占用唯一约束跨连接通过 | 通过，EV-11；EV-23 [L1339](verification/m4-c01/2ee8d02/full.txt#L1339)（ok） |
+| S08 | 故障安全联动与恢复门禁 | 首报并发唯一及仍占用恢复拒绝断言通过 | 通过，EV-11；EV-23 [L549](verification/m4-c01/2ee8d02/full.txt#L549)、[L561](verification/m4-c01/2ee8d02/full.txt#L561)（ok） |
+| S09 | 故障首报事务原子性 | 必要通知故障注入触发回滚断言通过 | 通过，EV-11；EV-23 [L1455](verification/m4-c01/2ee8d02/full.txt#L1455)（ok） |
+| S10 | CSRF 状态变更防护 | 四路缺失CSRF拒绝测试通过 | 通过，EV-11；EV-23 [L264](verification/m4-c01/2ee8d02/full.txt#L264)（ok） |
 
 S01拆为两个子场景，仍计一条安全用例。S01～S10所列代表方法均在冻结版 EV-23 原始日志逐项定位为 ok；S03经历史专项和增量验证。S03现包含4个测试方法，S08由首报并发与恢复门禁两个方法组成。场景统计不作为同一版本完整回归通过的替代指标。
 
 ### 4.2 代表性断言定位
 
-EV-23 指 [full.txt](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt) 的原始1基行号，SQLI-03/04 的描述及 ok 在紧邻下一行；S01a/b 分别见 [L759](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L759)、[L1315](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L1315)。Windows原失败同方法 `notice.test_reminder_contract_mysql.ReminderNotificationMySQLTests.test_each_reminder_links_only_to_the_owners_current_authorized_detail` 在 [L829](https://github.com/AliceChennnn/lab-safety-management/blob/d5105df14921e2c3c0f3786397661a24b9d4501d/docs/verification/m4-c01/2ee8d02/full.txt#L829) 为 ok。
+EV-23 指 [full.txt](verification/m4-c01/2ee8d02/full.txt) 的原始1基行号，SQLI-03/04 的描述及 ok 在紧邻下一行；S01a/b 分别见 [L759](verification/m4-c01/2ee8d02/full.txt#L759)、[L1315](verification/m4-c01/2ee8d02/full.txt#L1315)。Windows原失败同方法 `notice.test_reminder_contract_mysql.ReminderNotificationMySQLTests.test_each_reminder_links_only_to_the_owners_current_authorized_detail` 在 [L829](verification/m4-c01/2ee8d02/full.txt#L829) 为 ok。
 
 | 编号 | 原始测试方法（类和方法名） |
 |---|---|
@@ -138,4 +142,8 @@ A 负责组织、公告、请假、公共工作台等测试及人工验收，承
 
 候选 macOS 实库和部分跨平台证据支持所测范围内功能、安全条件及跨模块一致性；Windows 偶发失败原始记录保留，该用例在冻结版Ubuntu已通过；SQL 注入四项亦在冻结版Ubuntu通过。实际设备安全停止依靠使用者或负责人确认；必要通知失败可导致故障首报事务整体回滚，设备可能继续显示正常且预约仍开放，故障尚未形成有效记录；必须提示失败、现场停用及隔离设备，核对当前状态后再提交，未知结果不得直接重放。系统依靠人员执行实际安全停止。保留单全局写锁竞争、真实网络故障、审计留存、管理员串通及运维高权限风险。
 
-Ubuntu同版本回归与首次正式云端发布已完成；B 执行的云端成果见 EV-24～31。真实业务状态写入人工验收、实际连接隔离级别、HSTS（W004尚存）、非零到期/提醒、03:30自动备份首次触发、生产跨版本回滚、长期留存与压力测试无完整证据。证书有效期至2026-12-28 16:27:51（UTC+8）。
+冻结版应用回归及首次正式云端发布已完成（EV-23～31）。HSTS零警告与首次自动备份已补充验收（EV-33/34），证书有效期至2026-12-28 16:27:51（UTC+8），满足当日上午课堂汇报。真实业务状态写入人工验收、应用实际连接隔离级别独立测量、非零到期/提醒、生产跨版本回滚、长期留存与负载测试仍缺完整证据。
+
+### 人工业务及安全验收补录
+
+已有 EV-20 记录的具名页面反馈按原范围保留，EV-27/28 和 EV-33 的自动化、浏览器及拒绝探测结果按各自执行范围引用。A/C 的完整人工业务写入与五类安全验证的具名记录尚未提供。现场演示排练完成后，由实际执行成员按执行人、日期、版本与环境、步骤、预期结果、实际结果及证据位置补录，当前不将缺失记录填写为通过。

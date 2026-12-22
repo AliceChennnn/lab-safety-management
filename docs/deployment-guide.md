@@ -1,6 +1,6 @@
 # M4 华为云部署与运维手册
 
-正式发布 SHA：`2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88 合并）。Ubuntu 独立VM全量1637/1637通过（EV-23）。B 于2026-12-22完成首次正式发布，38项迁移、真实课堂HTTPS、安全黑盒、备份和隔离恢复均有执行证据（EV-24～31）。完整人工业务写入验收、HSTS无警告及实际生产跨版本回滚仍未完成。本手册规定维护窗口操作与验收方法，发布执行须按授权窗口开展。
+正式发布 SHA：`2ee8d02b046a26c7cae873c3d11bb9f010035cce`。Ubuntu 独立VM全量1637/1637通过（EV-23）。2026-12-22完成首次正式发布，38项迁移、真实课堂HTTPS、安全黑盒、备份和隔离恢复、HSTS及首次自动备份均有记录（EV-24～31、EV-33/34）。本手册规定维护窗口操作与验收方法，发布执行须按授权窗口开展。
 
 [验证证据索引](verification/evidence-index.md) · [历史部署工程记录（#86固定版本）](https://github.com/AliceChennnn/lab-safety-management/blob/01875bb37cecc5b9229310067d3cd274be440fcf/docs/deployment-guide.md)
 
@@ -16,9 +16,9 @@
 | 实际运行时 | Python3.13.18、Django5.2.20、mysqlclient2.3.2、Gunicorn27.0.1已安装在发布独立venv，pip check通过（EV-24） |
 | 数据库 | MySQL8.0.46/InnoDB，Django配置READ COMMITTED；独立Ubuntu 24.04.5 LTS aarch64 的MySQL环境检查值 REPEATABLE-READ，应用连接隔离级别无独立实测日志 |
 | 课堂配置 | 实际使用1 sync worker、1 thread的受管drop-in；通用仓库模板2 worker，保留--no-control-socket |
-| 客户端 | Windows hosts受管块、CurrentUser根证书存储安装课堂CA，本机SSH隧道访问；临时证书有效期至北京时间2026-12-28 16:27:51，逾期前更换并重新核验 |
+| 客户端 | Windows hosts受管块、CurrentUser根证书存储安装课堂CA，本机SSH隧道访问；临时证书有效期至北京时间2026-12-28 16:27:51，覆盖2026-12-28上午课堂汇报，逾期前更换并重新核验 |
 
-证书私钥、密码、生产密钥及真实服务器标识均由受控渠道管理。B 线材料05、EV-18/19保留环境准备及访问验证证据。实际首发证据 EV-24～31；EV-10/16/23 分别对应独立Linux、历史候选配置检查及冻结版Ubuntu集成。
+证书私钥、密码、生产密钥及真实服务器标识均由受控渠道管理。B 线材料05、EV-18/19保留环境准备及访问验证证据。实际首发及补充验收证据 EV-24～31、EV-33/34；EV-10/16/23 分别对应独立Linux、历史候选配置检查及冻结版Ubuntu集成。
 
 ## 1. 部署目标、路径契约与隔离边界
 
@@ -78,7 +78,7 @@
 2. 固定 SHA 已核对，release 目录和独立 venv 创建完成，`pip check` 通过，旧版本 release/venv 保留。
 3. 生产环境文件、systemd 配置和数据库权限已核对；数据库迁移账号与应用账号分离。
 4. 迁移前备份已生成并校验通过（首次部署确认目标库为空并留存空库基线备份；升级必须留存生产库备份）。
-5. 迁移、`check --database default`、静态资源收集成功；`check --deploy` 的 W004 已记录，课程要求最终无错误、无警告。
+5. 迁移、`check --database default`、静态资源收集成功；`check --deploy` 的 W004 已记录，正式环境后续复验须达到无错误、无警告，EV-33已通过。
 6. 首次发布在生产配置检查后、迁移前建立 `current`，保持 Web/timer 停止；升级在迁移和静态资源完成后切换旧 `current`，先确认回滚目标及数据库兼容性。Web 启动后完成 Nginx/HTTPS 冒烟。
 7. Nginx 验证通过后才启用定时任务；发布后只读核验、调度幂等性检查和既有应用复测通过。
 8. 备份/隔离恢复演练输出已脱敏保存；任何失败记录在证据表并保留现场。
@@ -460,7 +460,7 @@ sudo systemctl daemon-reload
 
 课堂首次发布采用经 A 授权的 `seed_acceptance_data --cloud-demo` 作为替代初始化路径（先不要单独创建管理员，以免非空库拒绝）。命令要求生产设置、专用生产库、完整迁移及显式一次性 `LAB_SAFETY_ACCEPTANCE_SEED=cloud-demo` guard；经受限一次性环境文件注入 `LAB_SAFETY_ACCEPTANCE_PASSWORD`，保持 Web/timers 停止，命令使用应用账号及业务服务生成账号和演示事实。完成标志和既有业务数据检查防止重复初始化。若失败须保留现场并检查，禁止覆盖非空库。实际生成12用户、4实验室、16设备、7预约；管理员由seed创建，1个演示账号禁用、11个启用（EV-25）。一次性环境文件已删除且运行时环境无seed变量。
 
-演示账号依用途由 B 通过受控渠道交付 A/C；共享演示口令只适用于受控课堂数据，服务器凭据副本 root:root 0600，Windows副本限制ACL。不在命令行、日志、截图、文档或聊天中记录密码、Session或CSRF值；课堂结束按授权管理演示账号及凭据，关闭隧道。使用受控SSH别名启动 `ssh -N -L 127.0.0.1:18443:127.0.0.1:443 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 lab-safety-cloud`，Windows hosts 和 CurrentUser CA 由维护人员核验后配置，登录页正常方可演示。有效期至2026-12-28 16:27:51（UTC+8），若课堂晚于此时先续期及复验。
+演示账号依用途由 B 通过受控渠道交付 A/C；共享演示口令只适用于受控课堂数据，服务器凭据副本 root:root 0600，Windows副本限制ACL。不在命令行、日志、截图、文档或聊天中记录密码、Session或CSRF值；课堂结束按授权管理演示账号及凭据，关闭隧道。使用受控SSH别名启动 `ssh -N -L 127.0.0.1:18443:127.0.0.1:443 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 lab-safety-cloud`，Windows hosts 和 CurrentUser CA 由维护人员核验后配置，登录页正常方可演示。证书有效期至2026-12-28 16:27:51（UTC+8），满足2026-12-28上午课堂汇报；后续使用须在到期前续签并重新核验信任链。
 
 ## 6. systemd 与 Gunicorn（先启动 Web，不同时启用定时器）
 
@@ -707,17 +707,17 @@ Gunicorn 27.0.1及跨版本配置回滚的独立 Linux 真实请求链、模拟 
 
 ## 11. 部署验收清单与实际结果
 
-以下为 B 执行的首次正式发布验收记录（2026-12-22，冻结SHA）。分项列出实际结果与证据；课程要求 check --deploy 无错误、无警告，当前实际 security.W004 仍未消除。
+以下为2026-12-22首次正式发布及补充验收记录，使用冻结版代码。分项列出实际结果与证据。
 
 | 序号 | 验收项 | 命令/操作 | 预期结果 | 实际结果 | 证据位置/时间 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 只读基线与固定 SHA | `preflight-readonly.sh`、`git rev-parse HEAD` | 记录端口/服务/资源及既有应用/旧 Demo（若存在）；SHA 与评审一致 | 部分通过：冻结SHA与发布一致，既有项目停用/隔离，完整首次只读预检单未随包提供 | EV-18/24/25，local-verification/00、04 |
 | 2 | 发布路径与 venv | `readlink -f /opt/lab-safety/current`、`pip check`、`current/app/manage.py` | current 指向 releases/<SHA>；独立 Python 3.13 venv 可用 | 通过：current指向冻结release；pip check通过 | EV-24，state/current-realpath.txt、logs/06～10 |
 | 3 | 数据库权限与迁移 | `SHOW GRANTS`、迁移账号 `migrate --noinput`、应用账号 `check --database default` | 独立库/最小权限/InnoDB/迁移数已记录 | 通过：五类grants及负例；38迁移、33表均InnoDB | EV-25，logs/12～29 |
-| 4 | 生产配置检查 | `check --deploy --settings=config.production_settings` | 最终 `check --deploy` 无错误、无警告 | 未达最终合格标准：无错误但有1条警告 security.W004（HSTS=0） | EV-26，logs/23；课程要求无错误、无警告 |
+| 4 | 生产配置检查 | `check --deploy --settings=config.production_settings` | 最终 `check --deploy` 无错误、无警告 | 通过：最终 System check identified no issues (0 silenced).，rc=0，HSTS实测生效；初期W004、W005、W021保留历史 | EV-26，logs/23；EV-33，server-logs/20、23、24 |
 | 5 | systemd/Gunicorn | `systemctl status`、`journalctl`、`ss -ltnp` | 非 root、回环 8001、日志正常 | 通过：非root，单worker/线程，回环8001，Web active/enabled | EV-26，logs/41、45～47、94 |
-| 6 | Nginx/HTTPS 与版本化静态资源 | `nginx -t`、HTTPS 响应头、HTTP 301、`verify-deployment.sh`、`current/staticfiles/` 权限与版本核对、伪造 `X-Lab-Safety-Client-IP` 审计来源 IP 验证 | 独立域名/证书，安全响应头、静态资源 200 且随 release 切换；仅可信 Nginx 可提供客户端 IP，非可信伪造头不改变审计来源 IP | 部分通过：回环80/443、301/200、安全头及静态200；verify-deployment rc=0；真实代理伪造来源专项及跨release静态切换无证据 | EV-26，logs/53～59、74～75、93、95 |
-| 7 | 注册、登录、退出及 Session | 浏览器/HTTP 冒烟，检查 Cookie 与失效 | 注册/登录/退出正常；Cookie Secure/HttpOnly/SameSite=Lax | 部分通过：登录/退出、Cookie属性和禁用拒绝；未实测成功注册 | EV-27，logs/92 |
+| 6 | Nginx/HTTPS 与版本化静态资源 | `nginx -t`、HTTPS 响应头、HTTP 301、`verify-deployment.sh`、`current/staticfiles/` 权限与版本核对、伪造 `X-Lab-Safety-Client-IP` 审计来源 IP 验证 | 独立域名/证书，安全响应头、静态资源 200 且随 release 切换；仅可信 Nginx 可提供客户端 IP，非可信伪造头不改变审计来源 IP | 部分通过：回环80/443、301/200、安全头及静态200；verify-deployment rc=0；HSTS及Windows隧道复验通过；真实代理伪造来源专项及跨release静态切换无证据 | EV-26，logs/53～59、74～75、93、95；EV-33 |
+| 7 | 注册、登录、退出及 Session | 浏览器/HTTP 冒烟，检查 Cookie 与失效 | 注册/登录/退出正常；Cookie Secure/HttpOnly/SameSite=Lax | 部分通过：登录/退出、Cookie属性和禁用拒绝；Windows隧道CSRF退出复验通过；未实测成功注册 | EV-27，logs/92；EV-33 |
 | 8 | 角色权限隔离 | 普通成员、实验室负责人、平台管理员分别访问 | 页面入口和服务端权限按角色隔离，越权被拒绝 | 通过所测范围：成员、负责人、管理员与跨实验室/通知归属拒绝 | EV-27/28，logs/92、浏览器摘要 |
 | 9 | 核心业务 | EQUIP、QUAL、RES、USAGE、FAULT 核心流程 | 关键流程成功，冲突/校验/审计保持服务端约束 | 部分通过：业务页面、只读筛选及拒绝探测；无成功新业务写入人工验收 | EV-27/28，目标业务自动化；EV-23独立应用测试 |
 | 10 | 审计与通知 | AUDIT 查询/记录、NOTICE 公告/提醒关键行为 | 应用入口无审计改删功能，通知与已读状态正确 | 部分通过：审计/公告/通知读取、归属拒绝；无成功业务写入及实际已读变更验收 | EV-27/28 |
@@ -725,11 +725,13 @@ Gunicorn 27.0.1及跨版本配置回滚的独立 Linux 真实请求链、模拟 
 | 12 | 定时任务幂等性 | 重复执行 `process_due_events`、`send_business_reminders` | 不重复产生到期事实/提醒，不覆盖已读或业务状态 | 部分通过：重复手动调用成功、计数0；真实非零事件去重无云端证据 | EV-30，logs/65～68；EV-23应用测试 |
 | 13 | 资源与数据库连接 | `free -h`、`df -h`、MySQL 连接/锁等待、`systemctl show` | CPU/内存/磁盘/连接数稳定；既有应用（若存在）无异常 | 通过采样检查：未发现失败单元、5xx或OOM；长期资源与锁等待未压测 | EV-26，logs/77、94～95 |
 | 14 | 既有应用隔离复测 | 维护前/后只读探针、systemd、Nginx、数据库账户（若存在既有应用） | 网站/服务/数据库无回归，目录/用户/端口/库隔离 | 部分通过：旧应用已停用，旧库/备份保留，恢复账号拒绝旧库；无在运旧站点探针 | EV-18/25/31，logs/19、22、85、89 |
-| 15 | 备份与隔离恢复 | `backup-mysql.sh`、`restore-verify.sh`、恢复验证配置 `showmigrations` | 备份可解压校验；校验文件与恢复文件绑定；恢复库 InnoDB 且不影响生产；只读验证账号可核验迁移记录 | 通过隔离恢复：手动systemd备份、SHA256/gzip、恢复33表/38迁移，生产计数不变；每日03:30自动备份未到首次触发 | EV-30/31，logs/69～73、80～89、95 |
+| 15 | 备份与隔离恢复 | `backup-mysql.sh`、`restore-verify.sh`、恢复验证配置 `showmigrations` | 备份可解压校验；校验文件与恢复文件绑定；恢复库 InnoDB 且不影响生产；只读验证账号可核验迁移记录 | 通过隔离恢复：手动systemd备份、SHA256/gzip、恢复33表/38迁移，生产计数不变；每日03:30首次自动备份成功，文件权限、校验绑定及gzip通过 | EV-30/31，logs/69～73、80～89、95；EV-34，server-logs/21 |
 | 16 | 应用版本回滚、依赖与静态资源回滚及数据库恢复条件 | 固定旧 SHA/旧 venv/旧 staticfiles、静默脚本超时行为、迁移兼容性、数据库恢复演练 | 能按 9.3 回滚并验证代码/依赖/静态同步恢复；后台任务未结束时停止发布；不兼容时停止并由维护负责人决定恢复路径 | 未执行真实跨版本回滚：首次发布无旧正式release；独立Linux及Shell模拟证据保留 | EV-10/29/31 |
 | 17 | 配置版本绑定与跨版本 systemd/Nginx 回滚 | `snapshot-deployment-config.sh`、`verify-config-snapshot.sh`、`rollback-release.sh`、配置缺失/损坏拒绝、回滚顺序与 daemon-reload/nginx -t/启动验证、首次部署失败 `withdraw-first-deployment.sh` | 每个 release 有受限配置快照；仅切 current 不兼容可被脚本完整恢复；失败保留现场且 timer 不提前恢复；无历史版本时不虚构回滚目标 | 部分通过：配置快照10文件校验通过；跨版本回滚和撤回仅模拟 | EV-31，logs/43～44；EV-29 Shell21组 |
 
-上表为截至2026-12-22 00:40（UTC+8）的实际记录；历史准备证据EV-18/19独立保留。课程表1-5的无错误、无警告要求尚未满足；W004不能以 verify-deployment 成功或其他 Django check 成功抵消。
+首次发布历史记录与补充验收日期均为2026-12-22。初始 HSTS=0 时，check --deploy 报 W004；第一次修改脚本失败，配置保持原值。修正后设置3600秒，W004消失，但出现W005（includeSubDomains）及W021（preload）。最终设置 SECURE_HSTS_SECONDS=3600、SECURE_HSTS_INCLUDE_SUBDOMAINS=True、SECURE_HSTS_PRELOAD=True，HTTPS响应含 max-age=3600; includeSubDomains; preload，check --deploy 输出 System check identified no issues (0 silenced).（rc=0）。课堂私有域名未提交公共HSTS preload列表。Windows经SSH隧道登录、静态资源、CSRF退出及匿名权限跳转复验通过（EV-33）。
+
+首次自动备份由 backup timer 于2026-12-22 03:30:00（UTC+8）触发，03:30:01完成，Result=success、ExecMainStatus=0，文件及校验文件为0600且属于服务账号，SHA256与文件名绑定及gzip检查通过（EV-34）。首次正式部署手动备份及隔离数据库恢复仍以 EV-30/31 为证据，此次自动备份未另行恢复。完整人工业务写入证据待现场演示排练后由执行成员补录，本表保留已有自动化和拒绝探测结果。首次正式发布没有上一正式版本，真实生产跨版本回滚未执行。
 
 ## 12. 本地可重复检查（非云端验收）
 
