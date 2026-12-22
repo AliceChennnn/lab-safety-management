@@ -1,0 +1,31 @@
+规则,级别,文件,行号,复核结论
+B105,LOW,./accounts/test_account_pages_mysql.py,27,测试常量或合成输入
+B106,LOW,./accounts/test_authentication.py,64,测试常量或合成输入
+B105,LOW,./accounts/test_authentication.py,209,测试常量或合成输入
+B105,LOW,./accounts/test_authentication_mysql.py,33,测试常量或合成输入
+B106,LOW,./accounts/test_authentication_mysql.py,87,测试常量或合成输入
+B106,LOW,./accounts/test_authentication_mysql.py,103,测试常量或合成输入
+B106,LOW,./accounts/test_authentication_mysql.py,110,测试常量或合成输入
+B106,LOW,./accounts/test_authentication_mysql.py,227,测试常量或合成输入
+B105,LOW,./accounts/test_proxy_ip_mysql.py,17,测试常量或合成输入
+B106,LOW,./accounts/test_transaction_outcome.py,71,测试常量或合成输入
+B105,LOW,./accounts/tests.py,72,测试常量或合成输入
+B105,LOW,./audit/services.py,41,审计动作名称
+B105,LOW,./audit/test_query_pages_mysql.py,36,测试常量或合成输入
+B105,LOW,./audit/tests.py,40,测试常量或合成输入
+B105,LOW,./common/test_ui_components.py,144,测试常量或合成输入
+B404,LOW,./deploy/tests/test_deployment_config.py,9,部署测试导入 subprocess
+B105,LOW,./deploy/tests/test_deployment_config.py,51,测试常量或合成输入
+B105,LOW,./deploy/tests/test_deployment_config.py,59,测试常量或合成输入
+B603,LOW,./deploy/tests/test_deployment_config.py,76,部署测试运行固定 Python 子进程
+B104,MEDIUM,./deploy/tests/test_deployment_config.py,222,生产配置拒绝非回环 MySQL 地址的测试输入
+B105,LOW,./deploy/tests/test_deployment_config.py,264,测试常量或合成输入
+B105,LOW,./deploy/tests/test_deployment_config.py,267,测试常量或合成输入
+B603,LOW,./deploy/tests/test_deployment_config.py,286,部署测试运行固定 Python 子进程
+B105,LOW,./deploy/tests/test_deployment_config.py,302,测试常量或合成输入
+B105,LOW,./deploy/tests/test_deployment_config.py,344,测试常量或合成输入
+B105,LOW,./deploy/tests/test_deployment_config.py,366,测试常量或合成输入
+B105,LOW,./deploy/tests/test_deployment_config.py,367,测试常量或合成输入
+B105,LOW,./org/test_lab_description.py,39,测试常量或合成输入
+B105,LOW,./workflows/test_account_disable_mysql.py,33,测试常量或合成输入
+B105,LOW,./workflows/test_equipment_policy_mysql.py,525,测试常量或合成输入
