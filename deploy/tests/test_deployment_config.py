@@ -29,6 +29,64 @@ def section_between(text, start_marker, end_marker=None):
     return text[start:end]
 
 
+# Section 11 has carried the same 17 acceptance items in frozen 2ee8d02 and
+# docs/m4-final-revision a7a6296. Adding/removing an item is a contract change
+# and should update this explicit set rather than weakening the table check.
+ACCEPTANCE_EXPECTED_NUMBERS = tuple(str(number) for number in range(1, 18))
+ACCEPTANCE_STATUS_RULES = {
+    "待执行": ("",),
+    "通过": ("", "所测范围", "采样检查", "隔离恢复"),
+    "部分通过": ("",),
+    "未执行": ("", "真实跨版本回滚"),
+    "未达最终合格标准": ("",),
+}
+
+
+def split_markdown_table_row(line):
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith("\\|"):
+        stripped = stripped[:-1]
+    return [
+        cell.replace("\\|", "|").strip()
+        for cell in re.split(r"(?<!\\)\|", stripped)
+    ]
+
+
+def parse_acceptance_status(cell):
+    """Validate a controlled status prefix and optional explanation.
+
+    Returns ``(status, explanation)``; returns ``(None, reason)`` for an
+    unknown status or malformed explanation. Ordinary text after the status
+    colon remains free-form, while the leading status/short qualifier is fixed.
+    """
+    value = cell.strip()
+    for status in sorted(ACCEPTANCE_STATUS_RULES, key=len, reverse=True):
+        if value == status:
+            return status, ""
+        if not value.startswith(status):
+            continue
+
+        tail = value[len(status):].strip()
+        qualifiers = sorted(ACCEPTANCE_STATUS_RULES[status], key=len, reverse=True)
+        for qualifier in qualifiers:
+            if qualifier:
+                if not tail.startswith(qualifier):
+                    continue
+                remainder = tail[len(qualifier):]
+            else:
+                remainder = tail
+
+            if not remainder or remainder[0] not in "：:":
+                continue
+            explanation = remainder[1:].strip()
+            if explanation:
+                return status, explanation
+
+    return None, "非法或缺少说明的验收结果状态: " + value[:80]
+
+
 class ProductionSettingsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -816,20 +874,31 @@ class DeploymentTemplateTests(unittest.TestCase):
         self.assertIn("### 2.4 既有应用处置决策流程", guide)
         self.assertIn("未经明确确认不得覆盖、删除、卸载既有应用或数据库", guide)
         self.assertIn("停用不等于删除", guide)
-        self.assertIn("既有应用（若存在，可能为旧课程 Demo", guide)
-        self.assertIn("不作为 PR #82 代码评审合并的前置条件", guide)
-        self.assertIn("正式上线前必需验收项", guide)
+        # The parenthetical wording may evolve after the first deployment; the
+        # stable contract is that a pre-existing/legacy Demo must be identified
+        # and isolated rather than overwritten or deleted.
+        self.assertRegex(
+            guide,
+            r"既有应用（若存在[，;；][^）]*旧\s*(?:课程\s*)?Demo",
+        )
+        self.assertIn("旧实验项目", guide)
+        self.assertIn("不删除数据库或账号", guide)
         self.assertNotIn("Lab4 的实际 systemd 单元名", guide)
         self.assertNotIn("不复用 Lab4 目录", guide)
         self.assertNotIn("复测 Lab4", guide)
 
-    def test_guide_contains_pending_deployment_acceptance_checklist(self):
+    def test_guide_contains_deployment_acceptance_checklist(self):
         guide = read_text(GUIDE)
-        checklist = section_between(
+        section_match = re.search(
+            r"(?ms)^## 11\.\s+部署验收清单[^\n]*\n(?P<body>.*?)"
+            r"(?=^## 12\.\s+本地可重复检查)",
             guide,
-            "## 11. 部署验收清单（维护窗口逐项执行并填写）",
-            "## 12. 本地可重复检查（非云端验收）",
         )
+        self.assertIsNotNone(
+            section_match,
+            "missing section 11 deployment acceptance checklist",
+        )
+        checklist = section_match.group("body")
         required_terms = (
             "注册",
             "登录",
@@ -856,12 +925,57 @@ class DeploymentTemplateTests(unittest.TestCase):
         for term in required_terms:
             with self.subTest(term=term):
                 self.assertIn(term, checklist)
-        rows = [line for line in checklist.splitlines() if re.match(r"^\|\s*\d+\s*\|", line)]
-        self.assertGreaterEqual(len(rows), 16)
-        for row in rows:
-            with self.subTest(row=row[:40]):
-                self.assertIn("待执行", row)
-                self.assertIn("待填写", row)
+        row_lines = [
+            line
+            for line in checklist.splitlines()
+            if re.match(r"^\|\s*\d+\s*\|", line)
+        ]
+        rows = []
+        for row_line in row_lines:
+            cells = split_markdown_table_row(row_line)
+            with self.subTest(row=row_line[:40]):
+                self.assertEqual(len(cells), 6, "验收清单每行必须保持 6 列")
+            rows.append(cells)
+
+        numbers = [row[0] for row in rows]
+        self.assertEqual(
+            len(numbers),
+            len(ACCEPTANCE_EXPECTED_NUMBERS),
+            "验收编号数量与已核查的 17 项契约不一致",
+        )
+        self.assertEqual(
+            len(numbers),
+            len(set(numbers)),
+            f"验收编号不得重复: {numbers}",
+        )
+        self.assertEqual(
+            set(numbers),
+            set(ACCEPTANCE_EXPECTED_NUMBERS),
+            "验收编号集合必须完整，不得缺号或出现非法编号",
+        )
+        self.assertEqual(
+            numbers,
+            list(ACCEPTANCE_EXPECTED_NUMBERS),
+            "验收清单应按 1–17 的稳定顺序排列",
+        )
+
+        for cells in rows:
+            number = cells[0]
+            with self.subTest(number=number):
+                status, explanation = parse_acceptance_status(cells[4])
+                self.assertIsNotNone(status, explanation)
+                self.assertTrue(
+                    cells[5].strip(),
+                    f"验收项 {number} 的证据位置不得为空",
+                )
+                # 初始文档允许“待填写”占位；执行后应替换为真实证据位置。
+                # 这里只强制结构非空，不把“待填写”误当成已有验收证据。
+                if status != "待执行":
+                    self.assertNotEqual(
+                        cells[5].strip(),
+                        "待填写",
+                        f"已填写结果的验收项 {number} 必须给出实际证据位置",
+                    )
 
     def test_nginx_has_isolated_server_security_headers_and_login_limits(self):
         text = read_text(DEPLOY / "nginx" / "lab-safety.conf")
@@ -1021,14 +1135,25 @@ class DeploymentTemplateTests(unittest.TestCase):
             "systemctl reload nginx.service",
             "17 步",
             "unit/timer/drop-in/Nginx",
-            "9.4 Gunicorn 27.0.1",
+        ):
+            with self.subTest(section="9.3", fragment=fragment):
+                self.assertIn(fragment, rollback_guide)
+
+        # Dependency assessment and independent-environment evidence may live
+        # in 9.4 or an appendix after final documentation reorganization. Check
+        # stable identifiers across the whole guide instead of locking them to
+        # one historical subsection title or Markdown emphasis placement.
+        normalized_guide = guide.replace("**", "")
+        for fragment in (
+            "9.4",
+            "Gunicorn 27.0.1",
             "pip-audit",
             "CVE-2026-134820",
             "CVE-2026-134821",
-            "不替代**正式云端验收",
+            "不替代正式云端验收",
         ):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, rollback_guide)
+            with self.subTest(section="dependency-evidence", fragment=fragment):
+                self.assertIn(fragment, normalized_guide)
 
     def test_deployment_files_are_lf_and_contain_no_real_secrets(self):
         files = [
