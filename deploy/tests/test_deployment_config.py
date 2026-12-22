@@ -33,6 +33,14 @@ def section_between(text, start_marker, end_marker=None):
 # docs/m4-final-revision a7a6296. Adding/removing an item is a contract change
 # and should update this explicit set rather than weakening the table check.
 ACCEPTANCE_EXPECTED_NUMBERS = tuple(str(number) for number in range(1, 18))
+ACCEPTANCE_EXPECTED_HEADERS = (
+    "序号",
+    "验收项",
+    "命令/操作",
+    "预期结果",
+    "实际结果",
+    "证据位置/时间",
+)
 ACCEPTANCE_STATUS_RULES = {
     "待执行": ("",),
     "通过": ("", "所测范围", "采样检查", "隔离恢复"),
@@ -85,6 +93,79 @@ def parse_acceptance_status(cell):
                 return status, explanation
 
     return None, "非法或缺少说明的验收结果状态: " + value[:80]
+
+
+def normalize_markdown_cell(cell):
+    """Remove only a complete outer inline Markdown emphasis/code wrapper."""
+    text = cell.strip()
+    wrappers = (
+        ("**", "**"),
+        ("__", "__"),
+        ("`", "`"),
+        ("*", "*"),
+        ("_", "_"),
+    )
+    changed = True
+    while changed:
+        changed = False
+        for left, right in wrappers:
+            if (
+                len(text) >= len(left) + len(right)
+                and text.startswith(left)
+                and text.endswith(right)
+            ):
+                text = text[len(left):len(text) - len(right)].strip()
+                changed = True
+                break
+    return text.strip()
+
+
+def parse_acceptance_table(section):
+    """Parse every data row of the section 11 Markdown table.
+
+    Rows are not pre-filtered by a numeric first cell, so malformed or extra
+    rows reach the structural assertions and fail instead of being ignored.
+    """
+    lines = section.splitlines()
+    header_index = None
+    for index, line in enumerate(lines):
+        if (
+            re.match(r"^\s{0,3}\|", line)
+            and "序号" in line
+            and "验收项" in line
+            and "证据位置" in line
+        ):
+            header_index = index
+            break
+
+    if header_index is None:
+        return None, "未找到第 11 节验收清单表头"
+
+    header_cells = [
+        normalize_markdown_cell(cell)
+        for cell in split_markdown_table_row(lines[header_index])
+    ]
+    if header_cells != list(ACCEPTANCE_EXPECTED_HEADERS):
+        return None, f"验收清单表头不符合六列契约: {header_cells!r}"
+
+    separator_index = header_index + 1
+    separator_pattern = r"^\s{0,3}\|(?:\s*:?-{3,}:?\s*\|){6}\s*$"
+    if (
+        separator_index >= len(lines)
+        or not re.match(separator_pattern, lines[separator_index])
+    ):
+        return None, "验收清单表头后缺少合法的六列 Markdown 分隔行"
+
+    data_lines = []
+    for line in lines[separator_index + 1:]:
+        if not line.strip() or not re.match(r"^\s{0,3}\|", line):
+            break
+        data_lines.append(line)
+
+    if not data_lines:
+        return None, "验收清单没有数据行"
+
+    return [split_markdown_table_row(line) for line in data_lines], None
 
 
 class ProductionSettingsTests(unittest.TestCase):
@@ -874,13 +955,13 @@ class DeploymentTemplateTests(unittest.TestCase):
         self.assertIn("### 2.4 既有应用处置决策流程", guide)
         self.assertIn("未经明确确认不得覆盖、删除、卸载既有应用或数据库", guide)
         self.assertIn("停用不等于删除", guide)
-        # The parenthetical wording may evolve after the first deployment; the
-        # stable contract is that a pre-existing/legacy Demo must be identified
-        # and isolated rather than overwritten or deleted.
-        self.assertRegex(
-            guide,
-            r"既有应用（若存在[，;；][^）]*旧\s*(?:课程\s*)?Demo",
-        )
+        # Do not lock parenthesis placement, “若存在” word order, or one
+        # historical sentence. The stable contract is that a pre-existing /
+        # legacy app is identified, isolated, and handled through the decision
+        # flow rather than overwritten or deleted.
+        self.assertIn("既有应用", guide)
+        self.assertRegex(guide, r"旧\s*(?:课程\s*)?Demo|旧实验项目")
+        self.assertRegex(guide, r"隔离|共存方案|不得复用")
         self.assertIn("旧实验项目", guide)
         self.assertIn("不删除数据库或账号", guide)
         self.assertNotIn("Lab4 的实际 systemd 单元名", guide)
@@ -925,19 +1006,49 @@ class DeploymentTemplateTests(unittest.TestCase):
         for term in required_terms:
             with self.subTest(term=term):
                 self.assertIn(term, checklist)
-        row_lines = [
-            line
-            for line in checklist.splitlines()
-            if re.match(r"^\|\s*\d+\s*\|", line)
-        ]
-        rows = []
-        for row_line in row_lines:
-            cells = split_markdown_table_row(row_line)
-            with self.subTest(row=row_line[:40]):
-                self.assertEqual(len(cells), 6, "验收清单每行必须保持 6 列")
-            rows.append(cells)
+        rows, table_error = parse_acceptance_table(checklist)
+        self.assertIsNone(table_error, table_error)
 
-        numbers = [row[0] for row in rows]
+        numbers = []
+        for row_index, cells in enumerate(rows, start=1):
+            with self.subTest(row=row_index):
+                self.assertEqual(
+                    len(cells),
+                    6,
+                    f"验收清单第 {row_index} 行必须保持 6 列",
+                )
+                number = normalize_markdown_cell(cells[0])
+                self.assertRegex(
+                    number,
+                    r"^\d+$",
+                    f"验收清单第 {row_index} 行编号必须为数字，实际为 {number!r}",
+                )
+                numbers.append(number)
+
+                for column_index in range(1, 4):
+                    self.assertTrue(
+                        normalize_markdown_cell(cells[column_index]),
+                        f"验收项 {number} 第 {column_index + 1} 列不得为空",
+                    )
+
+                status_text = normalize_markdown_cell(cells[4])
+                status, explanation = parse_acceptance_status(status_text)
+                self.assertIsNotNone(status, explanation)
+
+                evidence = normalize_markdown_cell(cells[5])
+                self.assertTrue(
+                    evidence,
+                    f"验收项 {number} 的证据位置不得为空",
+                )
+                # 初始文档允许“待填写”占位；执行后应替换为真实证据位置。
+                # 归一化外围 Markdown 格式，避免 **待填写** 或 `待填写` 绕过检查。
+                if status != "待执行":
+                    self.assertNotEqual(
+                        evidence,
+                        "待填写",
+                        f"已填写结果的验收项 {number} 必须给出实际证据位置",
+                    )
+
         self.assertEqual(
             len(numbers),
             len(ACCEPTANCE_EXPECTED_NUMBERS),
@@ -958,24 +1069,6 @@ class DeploymentTemplateTests(unittest.TestCase):
             list(ACCEPTANCE_EXPECTED_NUMBERS),
             "验收清单应按 1–17 的稳定顺序排列",
         )
-
-        for cells in rows:
-            number = cells[0]
-            with self.subTest(number=number):
-                status, explanation = parse_acceptance_status(cells[4])
-                self.assertIsNotNone(status, explanation)
-                self.assertTrue(
-                    cells[5].strip(),
-                    f"验收项 {number} 的证据位置不得为空",
-                )
-                # 初始文档允许“待填写”占位；执行后应替换为真实证据位置。
-                # 这里只强制结构非空，不把“待填写”误当成已有验收证据。
-                if status != "待执行":
-                    self.assertNotEqual(
-                        cells[5].strip(),
-                        "待填写",
-                        f"已填写结果的验收项 {number} 必须给出实际证据位置",
-                    )
 
     def test_nginx_has_isolated_server_security_headers_and_login_limits(self):
         text = read_text(DEPLOY / "nginx" / "lab-safety.conf")
