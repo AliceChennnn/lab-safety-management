@@ -50,16 +50,67 @@ ACCEPTANCE_STATUS_RULES = {
 }
 
 
+def _unescaped_pipe_positions(line):
+    positions = []
+    index = 0
+    while index < len(line):
+        if line[index] == "\\" and index + 1 < len(line):
+            index += 2
+            continue
+        if line[index] == "|":
+            positions.append(index)
+        index += 1
+    return positions
+
+
 def split_markdown_table_row(line):
-    stripped = line.strip()
-    if stripped.startswith("|"):
-        stripped = stripped[1:]
-    if stripped.endswith("|") and not stripped.endswith("\\|"):
-        stripped = stripped[:-1]
-    return [
-        cell.replace("\\|", "|").strip()
-        for cell in re.split(r"(?<!\\)\|", stripped)
-    ]
+    """Split a Markdown table row while respecting escaped pipes.
+
+    Outer leading/trailing pipes are optional in common GFM-style tables.
+    Remove them only when they are actual unescaped delimiters at the edge.
+    """
+    text = line.strip()
+    positions = _unescaped_pipe_positions(text)
+    if positions and positions[0] == 0:
+        text = text[1:]
+
+    positions = _unescaped_pipe_positions(text)
+    if positions and positions[-1] == len(text) - 1:
+        text = text[:-1]
+
+    cells = []
+    start = 0
+    for position in _unescaped_pipe_positions(text):
+        cells.append(text[start:position])
+        start = position + 1
+    cells.append(text[start:])
+    return [cell.replace("\\|", "|").strip() for cell in cells]
+
+
+def is_markdown_table_separator(line):
+    return re.match(
+        r"^\s{0,3}\|?\s*:?-{3,}:?\s*"
+        r"(?:\|\s*:?-{3,}:?\s*){5}\|?\s*$",
+        line,
+    ) is not None
+
+
+def is_markdown_table_block_boundary(line, next_line=None):
+    """Recognize blocks that must not be absorbed into the acceptance table."""
+    if not line.strip():
+        return True
+    if re.match(r"^\s{0,3}#{1,6}(?:\s|$)", line):
+        return True
+    if re.match(r"^\s{0,3}(?:```|~~~)", line):
+        return True
+    if re.match(r"^\s{0,3}>", line):
+        return True
+    if re.match(r"^\s{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$", line):
+        return True
+    # A header line immediately followed by its delimiter starts another table.
+    if next_line is not None and is_markdown_table_separator(next_line):
+        return True
+    return False
 
 
 def parse_acceptance_status(cell):
@@ -123,42 +174,47 @@ def normalize_markdown_cell(cell):
 def parse_acceptance_table(section):
     """Parse every data row of the section 11 Markdown table.
 
-    Rows are not pre-filtered by a numeric first cell, so malformed or extra
-    rows reach the structural assertions and fail instead of being ignored.
+    Rows are not pre-filtered by a numeric first cell or by mandatory outer
+    pipes. The table region follows its header/delimiter pair and continues
+    through contiguous table-like lines until a blank line or another block
+    boundary. Malformed and extra rows therefore reach the structural
+    assertions and fail instead of being silently ignored.
     """
     lines = section.splitlines()
     header_index = None
     for index, line in enumerate(lines):
-        if (
-            re.match(r"^\s{0,3}\|", line)
-            and "序号" in line
-            and "验收项" in line
-            and "证据位置" in line
-        ):
+        if index + 1 >= len(lines):
+            continue
+        if not is_markdown_table_separator(lines[index + 1]):
+            continue
+        header_cells = [
+            normalize_markdown_cell(cell)
+            for cell in split_markdown_table_row(line)
+        ]
+        if header_cells == list(ACCEPTANCE_EXPECTED_HEADERS):
             header_index = index
             break
 
     if header_index is None:
         return None, "未找到第 11 节验收清单表头"
 
-    header_cells = [
-        normalize_markdown_cell(cell)
-        for cell in split_markdown_table_row(lines[header_index])
-    ]
-    if header_cells != list(ACCEPTANCE_EXPECTED_HEADERS):
-        return None, f"验收清单表头不符合六列契约: {header_cells!r}"
-
     separator_index = header_index + 1
-    separator_pattern = r"^\s{0,3}\|(?:\s*:?-{3,}:?\s*\|){6}\s*$"
     if (
         separator_index >= len(lines)
-        or not re.match(separator_pattern, lines[separator_index])
+        or not is_markdown_table_separator(lines[separator_index])
     ):
         return None, "验收清单表头后缺少合法的六列 Markdown 分隔行"
 
     data_lines = []
-    for line in lines[separator_index + 1:]:
-        if not line.strip() or not re.match(r"^\s{0,3}\|", line):
+    for index in range(separator_index + 1, len(lines)):
+        line = lines[index]
+        next_line = lines[index + 1] if index + 1 < len(lines) else None
+        if is_markdown_table_block_boundary(line, next_line):
+            break
+        # A row in this six-column table retains unescaped internal column
+        # delimiters even when both optional outer pipes are omitted. A
+        # pipe-free nonblank line after the table is ordinary prose.
+        if not _unescaped_pipe_positions(line):
             break
         data_lines.append(line)
 
