@@ -1,5 +1,13 @@
 # 项目进度与任务跟踪
 
+## 2026-12-22 M4最终证据补录与文档定稿（④-C）
+
+- 正式发布 SHA 为 `2ee8d02b046a26c7cae873c3d11bb9f010035cce`。#87 head d5105df、merge 3ebced1，C的冻结版 Ubuntu 全量1637/1637、206.170秒、零失败/错误/跳过，证据已入库。#89 head ad95215、merge d2a8ec3，唯一修改部署配置测试；最终三环境复测29/29，B记录四轮边界整改及C提出的评审问题。
+- B正式环境补充验收：EV-33生产HSTS配置生效、check --deploy 无警告且rc=0，Windows隧道复验通过，课堂证书覆盖2026-12-28上午汇报。EV-34首次自动备份在03:30:00触发、03:30:01成功完成，权限、SHA256和gzip均校验通过。EV-24～31仍记录首次正式部署、手动备份和隔离恢复；此次自动备份未重新恢复。补充zip校验39/39，首次部署解包清单186/186。详见[证据索引](verification/evidence-index.md)。
+- ④-C保留A人工编辑后的正式稿，在本地 docs/m4-final-revision 分支同步main至待提交合并状态并修订文档。正式版本未发生业务变更。A/C具名人工业务验收记录未提供，预留测试及验收补录位置；待排练时按真实结果填写。现有阶段记录均保留。
+- **独立部署配置测试EV-36（TESTED）**：Windows Python3.13.1，项目venv执行 `python -m unittest -v deploy.tests.test_deployment_config`，29/29，24.076秒，rc=0，无失败/错误/跳过。实际终端输出见[EV-36](verification/m4-final-revision/deployment-config.txt)。
+
+
 ## 2026-12-21 A-3 平台治理指标与筛选列表（TESTED，待 PR 评审）
 
 - 人工验收发现无有效负责人指标无法定位具体实验室。基于当前 `feature/m4-acceptance-seed` 的 `447802e` 工作区补充只读治理表格，展示实验室名称、有效负责人数、治理状态和负责人管理入口。使用 A-1 公共表格、筛选、状态和分页组件。

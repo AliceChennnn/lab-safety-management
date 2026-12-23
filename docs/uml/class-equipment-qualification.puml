@@ -5,7 +5,7 @@ skinparam classAttributeIconSize 0
 skinparam defaultFontSize 13
 hide empty methods
 
-title class-equipment-qualification
+title SD-03 设备与资格
 class EquipmentCategory {
   id : PK
   lab : FK
@@ -31,6 +31,9 @@ class EquipmentPolicyRequest {
   requested_by : FK
   target_type : Char(24)
   expected_policy_version : PositiveBigInteger
+  expected_category_version : PositiveBigInteger
+  expected_target_category_version : PositiveBigInteger
+  comparison_snapshot : JSON (nullable)
   status : Char(16)
   reviewed_by : FK
 }
@@ -90,7 +93,6 @@ enum EquipmentPolicyRequestStatus {
   APPROVED
   REJECTED
   INVALIDATED
-  CANCELLED
 }
 EquipmentPolicyRequest ..> EquipmentPolicyRequestStatus
 enum QualificationStatus {

@@ -20,16 +20,22 @@ rectangle "校园科研实验室安全与设备预约管理平台" {
   usecase "UC-04 申请加入" as u04
   usecase "UC-04 加入审批 / 移除" as u04b
   usecase "UC-04 退出实验室" as u04c
-  usecase "UC-07 查询授权信息 / 本人历史" as u07
+  usecase "UC-07 查询工作台 / 授权信息 / 本人历史" as u07
+  usecase "UC-07 编辑当地实验室简介" as u07b
   usecase "UC-20 管理全局公告" as u20
   usecase "UC-20 管理本地公告" as u20b
   usecase "UC-20 查看授权公告" as u20c
-  usecase "UC-21 查看本人通知 / 已读" as u21
+  usecase "UC-21 查看本人通知 / 已读（含提醒）" as u21
   usecase "UC-24 查询授权审计" as u24
 }
 R -- u04
 M -- u04c
 R -- u07
+L -- u07
+L -- u07b
+note right of u07
+本人全局；当地管理须当前负责人身份
+end note
 R -- u20c
 R -- u21
 L -- u04b

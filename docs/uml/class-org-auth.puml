@@ -5,19 +5,21 @@ skinparam classAttributeIconSize 0
 skinparam defaultFontSize 13
 hide empty methods
 
-title class-org-auth
+title SD-02 认证与组织
 class User {
   id : PK
   username : Char(150)
   password : Char(128)
   account_type : Char(16)
   is_active : Boolean
+  failed_login_count : PositiveInteger
   locked_until : DateTime
   session_version : PositiveBigInteger
 }
 class Lab {
   id : PK
   name : Char(100)
+  description : Text
   status : Char(16)
   created_by : FK
 }
@@ -55,7 +57,8 @@ LabJoinRequest "0..1" -- "0..1" LabMembership : result
 note bottom of LabMembership
 UNIQUE(user,lab,active_marker)
 ACTIVE => marker=1 非NULL
-管理账号禁止建立成员关系
+有效负责人：ACTIVE/LEADER、ACTIVE Lab、启用 BUSINESS
+临时登录锁不影响计数
 end note
 enum UserAccountType {
   BUSINESS

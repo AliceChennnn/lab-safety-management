@@ -2,27 +2,38 @@
 skinparam defaultFontName Microsoft YaHei
 skinparam shadowing false
 skinparam defaultFontSize 13
-skinparam componentStyle rectangle
-title SD-08 华为云候选部署
-actor "浏览器" as Client
-actor "部署人员" as Ops
-node "华为云 ECS Ubuntu 22.04.5\n1核 / 1.7 GiB / 40 GB" as ECS {
- node "Nginx" as N
- node "非root Django应用进程\nPython 3.13独立venv\nuWSGI候选" as App
- node "系统调度器\nprocess_due_events" as S
- database "MySQL InnoDB\n独立项目库和账号\n仅回环监听" as DB
- artifact "受限配置 / 备份 / 运行日志" as C
+title SD-08 M4 正式部署架构（2026-12-22）
+node "课堂 Windows 终端\n浏览器 / CurrentUser CA" as Client
+actor 部署人员 as Ops
+node "华为云 ECS\nUbuntu 22.04.5 LTS x86_64" as ECS {
+ node "Nginx 1.18.0 / TLS / 限流\n127.0.0.1:80/443\nHTTP 301 → HTTPS" as N
+ node "systemd / lab-safety 非 root" {
+  node "Gunicorn 27.0.1 / Django WSGI\n课堂 1 sync worker / 1 thread\n--no-control-socket" as App
+  node "每分钟到期与提醒 timer" as S
+  node "每日备份 timer" as B
+ }
+ database "MySQL 8.0.46 / InnoDB\n127.0.0.1:3306/33060\n独立生产库" as DB
+ artifact "current → releases/<SHA>\napp / venv / staticfiles" as Release
+ artifact "受限环境配置 / journal" as Config
+ artifact "受限备份目录 / 恢复验证库" as Backup
 }
-Client --> N : HTTPS 443（待配置）
-Ops --> ECS : 受控 SSH 22
-N --> App : Unix socket / loopback
-App --> DB : 本机3306 / ORM
-S --> DB : 同项目ORM / 公共锁
-App ..> C : 环境配置、日志
-Ops ..> C : 备份恢复 / 权限管理
+Client --> N : HTTPS localhost:18443\n经受控 SSH 到 ECS 回环443
+Ops --> ECS : 受控 SSH
+N --> App : HTTP 127.0.0.1:8001
+N ..> Release : 静态资源只读
+App --> DB : 应用 DML 账号
+S --> DB : 应用账号 / 公共锁
+B --> DB : 备份账号
+B --> Backup : 03:30 / 保留14日\n手动任务备份已验证
+Ops --> DB : 独立迁移 DDL 账号
+App ..> Release
+S ..> Release
+App ..> Config
+Ops ..> Backup : 独立恢复验证
+Ops --> DB : 隔离恢复 / 只读恢复验证账号
 note bottom of ECS
-保留 Lab4 和系统 Python 3.10
-不暴露公网3306；不以root运行应用
-部署及HTTPS尚未验证
+公网仅受控 SSH；旧实验项目停用并保留数据
+开发/测试/生产隔离
+课堂HTTPS及隔离恢复通过；两类每分钟timer已自动执行（0事件）\nHSTS W004、03:30自动备份、生产跨版本回滚无完整验证
 end note
 @enduml

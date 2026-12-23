@@ -19,7 +19,7 @@ rectangle "平台安全边界" {
   usecase "MU-10\n凭证泄露 / 不安全部署" as M10 <<misuse>> #FBECEF
   usecase "UC-01 认证与会话" as T10
   usecase "SEC-REQ-16 / 22\n配置隔离；\nHTTPS；\n关闭 DEBUG" as C10 <<security>> #E7F3EC
-  usecase "MU-11\n否认操作 / 篡改日志 / 伪造成功" as M11 <<misuse>> #FBECEF
+  usecase "MU-11\n否认操作 / 篡改日志\n伪造成功 / 重复或失效提醒" as M11 <<misuse>> #FBECEF
   usecase "UC-24 审计追溯" as T11
   usecase "SEC-REQ-17 / 18 / 21 / 24\n结构化审计；\n访问保护；\n事务与通知一致" as C11 <<security>> #E7F3EC
   usecase "MU-12\n故障停用绕过 / 重复报告" as M12 <<misuse>> #FBECEF

@@ -23,8 +23,8 @@ rectangle "平台安全边界" {
   usecase "UC-01 会话管理" as T02
   usecase "SEC-REQ-03 / 19\n更新 Session ID；\n超时、版本、锁内会话重验" as C02 <<security>> #E7F3EC
   usecase "MU-03\n跨实验室 / 篡改ID / 失权复用" as M03 <<misuse>> #FBECEF
-  usecase "UC-07 查询授权信息" as T03
-  usecase "SEC-REQ-04 / 05 / 15\n当前权限与对象范围；\n历史字段最小化" as C03 <<security>> #E7F3EC
+  usecase "UC-07 查询授权信息 / 工作台" as T03
+  usecase "SEC-REQ-04 / 05 / 15\n当前权限与对象范围；\n统计与历史范围过滤；\n历史字段最小化" as C03 <<security>> #E7F3EC
 }
 X01 -- M01
 M01 ..> T01 : <<threatens>>

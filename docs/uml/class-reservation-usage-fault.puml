@@ -5,7 +5,7 @@ skinparam classAttributeIconSize 0
 skinparam defaultFontSize 13
 hide empty methods
 
-title class-reservation-usage-fault
+title SD-04 预约、实际使用与故障
 class Reservation {
   id : PK
   membership : FK
@@ -29,6 +29,8 @@ class UsageRecord {
   started_at : DateTime
   ended_at : DateTime
   ended_by : FK
+  start_condition : Char
+  end_condition : Char
   authorization_ended_at : DateTime
 }
 class ActiveUsage {
@@ -55,6 +57,16 @@ class ActiveFault {
   equipment : OneToOne
   fault : OneToOne
 }
+class FaultBookingRecovery {
+  id : PK
+  fault : OneToOne
+  reopened_by : FK User
+  reopened_at : DateTime
+  with_repair : Boolean
+}
+class User <<reference>>
+FaultReport "1" -- "0..1" FaultBookingRecovery
+User "1" -- "0..*" FaultBookingRecovery
 class LabMembership <<reference>>
 class Equipment <<reference>>
 LabMembership "1" -- "0..*" Reservation

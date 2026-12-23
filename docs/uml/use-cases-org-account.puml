@@ -22,6 +22,7 @@ rectangle "校园科研实验室安全与设备预约管理平台" {
   usecase "UC-02 禁用 / 恢复账号" as u02
   usecase "UC-03 申请创建实验室" as u03
   usecase "UC-03 审批创建" as u03b
+  usecase "UC-05 查询平台治理工作台 / 筛选实验室" as u05q
   usecase "UC-05 任免 / 交接" as u05
   usecase "UC-06 解散实验室" as u06
 }
@@ -35,6 +36,10 @@ note right of u02
 禁止自我禁用或禁用最后有效管理账号
 end note
 A -- u03b
+A -- u05q
 A -- u05
+note right of u05q
+仅平台管理员；统一有效负责人数口径
+end note
 A -- u06
 @enduml

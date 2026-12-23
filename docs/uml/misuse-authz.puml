@@ -22,7 +22,7 @@ rectangle "平台安全边界" {
   usecase "MU-05\n绕过资格 / 请假 / 过期限制" as M05 <<misuse>> #FBECEF
   usecase "UC-15 开始使用" as T05
   usecase "SEC-REQ-08\n每阶段重验当前授权和时间条件" as C05 <<security>> #E7F3EC
-  usecase "MU-06\n并发重复预约 / 占用 / 请假绕过" as M06 <<misuse>> #FBECEF
+  usecase "MU-06\n旧页面 / 并发重复预约\n占用及请假绕过" as M06 <<misuse>> #FBECEF
   usecase "UC-13 提交预约" as T06
   usecase "SEC-REQ-09 / 10 / 11\n预约互斥；\n实际占用唯一；\n请假一致性" as C06 <<security>> #E7F3EC
 }

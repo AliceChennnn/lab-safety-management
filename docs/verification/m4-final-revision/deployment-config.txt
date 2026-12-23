@@ -1,0 +1,56 @@
+# ④-C 本地独立部署配置测试（工具终端执行输出转录）
+# 2026-12-22 Windows，Python 3.13.1，仓库 .venv
+# 命令：.\.venv\Scripts\python.exe -m unittest -v deploy.tests.test_deployment_config
+# HEAD：a7a6296769d0c478000fef8b769bfec4f6aa4089
+# MERGE_HEAD：3ebced1528e5daff047567edd83e973b00ff8fe9
+# 最终测试 blob：f7c3873f8206a8baa53d505bcd91b225baa1a520
+# 测试文件 SHA256：84332c11a7f824c030b63a72d305f06283cf7292610cf58a360081aa97dd493d
+# 被测 docs/deployment-guide.md 工作区 SHA256：211d096f2c0bdedb726a18368fadebeeab1d575b232b1395b2748f6716b52a3e
+# 首次命令误用 -v 2，unittest 参数解析退出2、未执行测试；改用 -v 后执行如下。
+# 工具终端捕获的测试执行记录如下（保留输出文本，非原始临时 Tee 文件）。
+
+test_deployment_config_version_binding_and_rollback_contract (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_deployment_config_version_binding_and_rollback_contract) ... ok
+test_deployment_files_are_lf_and_contain_no_real_secrets (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_deployment_files_are_lf_and_contain_no_real_secrets) ... ok
+test_environment_template_is_systemd_and_shell_compatible (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_environment_template_is_systemd_and_shell_compatible) ... ok
+test_first_deploy_and_upgrade_order_are_static_checked (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_first_deploy_and_upgrade_order_are_static_checked) ... ok
+test_guide_contains_deployment_acceptance_checklist (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_guide_contains_deployment_acceptance_checklist) ... ok
+test_management_commands_use_production_env_and_settings (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_management_commands_use_production_env_and_settings) ... ok
+test_mysql_templates_follow_least_privilege (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_mysql_templates_follow_least_privilege) ... ok
+test_nginx_has_isolated_server_security_headers_and_login_limits (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_nginx_has_isolated_server_security_headers_and_login_limits) ... ok
+test_release_directory_and_current_symlink_contract_is_consistent (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_release_directory_and_current_symlink_contract_is_consistent) ... ok
+test_release_venv_current_systemd_and_rollback_paths_match_contract (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_release_venv_current_systemd_and_rollback_paths_match_contract) ... ok
+test_restore_environment_template_is_independent_and_clean (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_restore_environment_template_is_independent_and_clean) ... ok
+test_systemd_services_are_non_root_hardened_and_use_real_commands (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_systemd_services_are_non_root_hardened_and_use_real_commands) ... ok
+test_trusted_proxy_ip_resolution_security_cases (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_trusted_proxy_ip_resolution_security_cases) ... ok
+test_versioned_static_and_background_quiesce_contract (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_versioned_static_and_background_quiesce_contract) ... ok
+test_missing_required_environment_variables_fail_explicitly (deploy.tests.test_deployment_config.ProductionSettingsTests.test_missing_required_environment_variables_fail_explicitly) ... ok
+test_rejects_any_enabled_debug_value (deploy.tests.test_deployment_config.ProductionSettingsTests.test_rejects_any_enabled_debug_value) ... ok
+test_rejects_development_or_lab4_database_and_unsafe_accounts (deploy.tests.test_deployment_config.ProductionSettingsTests.test_rejects_development_or_lab4_database_and_unsafe_accounts) ... ok
+test_rejects_unsafe_allowed_hosts (deploy.tests.test_deployment_config.ProductionSettingsTests.test_rejects_unsafe_allowed_hosts) ... ok
+test_rejects_unsafe_csrf_origins (deploy.tests.test_deployment_config.ProductionSettingsTests.test_rejects_unsafe_csrf_origins) ... ok
+test_rejects_unsafe_static_root (deploy.tests.test_deployment_config.ProductionSettingsTests.test_rejects_unsafe_static_root) ... ok
+test_rejects_unsafe_transport_and_hsts_settings (deploy.tests.test_deployment_config.ProductionSettingsTests.test_rejects_unsafe_transport_and_hsts_settings) ... ok
+test_rejects_weak_or_placeholder_secret (deploy.tests.test_deployment_config.ProductionSettingsTests.test_rejects_weak_or_placeholder_secret) ... ok
+test_restore_validation_settings_are_isolated (deploy.tests.test_deployment_config.ProductionSettingsTests.test_restore_validation_settings_are_isolated) ... ok
+test_restore_validation_settings_do_not_import_production_settings (deploy.tests.test_deployment_config.ProductionSettingsTests.test_restore_validation_settings_do_not_import_production_settings) ... ok
+test_restore_validation_settings_load_in_clean_environment (deploy.tests.test_deployment_config.ProductionSettingsTests.test_restore_validation_settings_load_in_clean_environment) ... ok
+test_restore_validation_settings_reject_secret_reuse_and_placeholders (deploy.tests.test_deployment_config.ProductionSettingsTests.test_restore_validation_settings_reject_secret_reuse_and_placeholders) ... ok
+test_restore_validation_settings_require_dedicated_variables (deploy.tests.test_deployment_config.ProductionSettingsTests.test_restore_validation_settings_require_dedicated_variables) ... ok
+test_trusted_proxy_setting_rejects_invalid_addresses (deploy.tests.test_deployment_config.ProductionSettingsTests.test_trusted_proxy_setting_rejects_invalid_addresses) ... ok
+test_valid_production_settings_load (deploy.tests.test_deployment_config.ProductionSettingsTests.test_valid_production_settings_load) ... ok
+
+----------------------------------------------------------------------
+Ran 29 tests in 24.076s
+
+OK
+TEST_EXIT_CODE=0
+
+# 记录全量配置测试结果后，PLAN/PROGRESS新增证据及状态。仅复验受影响的LF/凭据检查。
+# 命令：.\.venv\Scripts\python.exe -m unittest -v deploy.tests.test_deployment_config.DeploymentTemplateTests.test_deployment_files_are_lf_and_contain_no_real_secrets
+test_deployment_files_are_lf_and_contain_no_real_secrets (deploy.tests.test_deployment_config.DeploymentTemplateTests.test_deployment_files_are_lf_and_contain_no_real_secrets) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.028s
+
+OK
+TEST_EXIT_CODE=0
