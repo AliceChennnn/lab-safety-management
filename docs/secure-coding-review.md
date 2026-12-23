@@ -4,7 +4,7 @@
 
 审查以 A 确认的正式发布 SHA `2ee8d02b046a26c7cae873c3d11bb9f010035cce`（#88合并）为当前版本；#86的01875bb为历史候选，以 M2、M3、M4 各次 PR 的整改记录和复测证据说明整改过程。沿用 SEC-REQ-01～24、T、ST、CT 原编号。证据批次、版本与环境统一见[验证证据索引](verification/evidence-index.md)。历史记录保持原样。
 
-安全检查结果包括代码静态核对、自动化断言、人工页面反馈和实际环境验证。历史01875bb候选 macOS 实库全量1633/1633通过；同版本Bandit High 0（EV-17），冻结版未重新扫描。Windows 全量首轮1632/1633，原失败单项1/1、模块3/3复测通过，保留偶发记录，作为非独立发布阻断项。冻结版 Ubuntu 1637/1637、206.170秒、零失败错误跳过，SQLI-01～04及Windows历史偶发项通过。正式云端首次发布及91/91 HTTPS黑盒、10组浏览器自动化、生产备份与隔离恢复已完成（EV-24～31）；EV-33/34记录正式HSTS无警告及首次自动备份。已合并的整改与尚未取得的环境证据分别记录。
+安全检查结果包括代码静态核对、自动化断言、人工页面反馈和实际环境验证。历史01875bb候选 macOS 实库全量1633/1633通过；同版本Bandit High 0（EV-17），冻结版未重新扫描。Windows 全量首轮1632/1633，原失败单项1/1、模块3/3复测通过，保留偶发记录，作为非独立发布阻断项。冻结版 Ubuntu 1637/1637、206.170秒、零失败错误跳过，SQLI-01～04及Windows历史偶发项通过。正式云端首次发布及91/91 HTTPS黑盒、10组浏览器自动化、生产备份与隔离恢复已完成（EV-24～31）；EV-33/34记录正式HSTS无警告及首次自动备份。A于2026-12-23进行四类本地人工安全操作，记录及截图见[EV-37 本地人工安全验证](verification/m4-manual-local/README.md)。
 
 ## 2. 安全编码检查表
 
@@ -82,18 +82,18 @@ Gunicorn 的 #86 安全版本升级、固定依赖及兼容性测试有实际证
 
 | 类型 | 代表方法/实现 | 证据与结论 |
 |---|---|---|
-| 水平越权 | fault/test_report_fault_mysql.py 中 test_rejects_cross_lab_target_and_inactive_membership；notice/test_notification_pages_mysql.py 本人通知归属 | EV-23 S01a/b及EV-27独立通知归属、跨实验室反例；历史通知用例涉及不同角色，同角色具名人工操作记录缺失 |
-| 垂直越权 | workflows/test_account_disable_mysql.py，test_permission_self_last_admin_and_repeated_transitions_are_denied | EV-11 目标未被非法禁用及管理员保护 |
-| SQL 注入 | equipment/views.py ORM 搜索，equipment/test_discovery_mysql.py test_search_filter_and_archived_detail | EV-11 搜索及范围测试，静态实现核对；EV-21～23直接验证字面匹配、参数绑定、组合筛选与越权隔离，EV-27/28真实HTTPS搜索行为通过 |
-| XSS | notice/test_notification_pages_mysql.py 转义断言、简介页面实际DOM | EV-11/23、EV-08及EV-27搜索转义，特定字段和渲染位置有直接自动化证据 |
+| 水平越权 | fault/test_report_fault_mysql.py 中 test_rejects_cross_lab_target_and_inactive_membership；notice/test_notification_pages_mysql.py 本人通知归属 | EV-23 S01a/b及EV-27独立通知归属、跨实验室反例；EV-37本地预约详情GET 404（03/04），具体账号身份未记录 |
+| 垂直越权 | workflows/test_account_disable_mysql.py，test_permission_self_last_admin_and_repeated_transitions_are_denied | EV-11目标未被非法禁用及管理员保护；EV-37本地加入申请详情GET 403（01/02） |
+| SQL 注入 | equipment/views.py ORM 搜索，equipment/test_discovery_mysql.py test_search_filter_and_archived_detail | EV-11 搜索及范围测试，静态实现核对；EV-21～23直接验证字面匹配、参数绑定、组合筛选与越权隔离，EV-27/28真实HTTPS搜索行为通过；EV-37本地搜索200且无匹配设备（05/06） |
+| XSS | notice/test_notification_pages_mysql.py 转义断言、简介页面实际DOM | EV-11/23、EV-08及EV-27搜索转义，特定字段和渲染位置有直接自动化证据；EV-37本地简介显示脚本文字，未触发弹窗（07） |
 | 非法状态迁移 | usage/test_usage_lifecycle_mysql.py test_start_window_is_half_open_and_single_use | EV-11，窗外拒绝、窗内首次成功，重复开始保留唯一占用 |
 
-## 7. 独立证据缺口
+## 7. 验证范围与局限
 
 - Windows 偶发失败保留，单项和模块复测均通过，根因未明确。按发布口径不单独阻断准备，Ubuntu冻结版全量已通过，A已确认发布SHA。
-- 设备搜索专项已验证；其他查询入口专项、人工五类安全验证及同角色对象互换记录仍无直接证据。
-- 审计90天留存、独立 pip-audit 原始结果、具名人工验收人员与操作记录。云端自动化截图已有EV-28。
-- 目标云端已完成实际 systemd、MySQL迁移与五类权限、HTTPS/CSRF/Cookie、timer零事件、资源采样、配置快照、生产备份与隔离恢复（EV-24～31）。HSTS与03:30首次自动备份由EV-33/34完成；非零业务事件、成功业务写入人工验收、真实生产跨版本回滚及长期运行证据仍有缺口。
+- 设备搜索专项已验证。EV-37补充本地水平越权（预约详情GET 404）、垂直越权（加入申请详情GET 403）、设备搜索注入样式输入（200且无匹配设备）及简介XSS文本显示（未触发弹窗）的四项人工记录。非法状态迁移由EV-23 S05验证。其他查询入口及完整对象、角色、写入组合缺专项证据。
+- 审计90天留存及独立 pip-audit 原始结果无独立执行证据；云端自动化截图见EV-28，本地执行人为A，截图及日志见EV-37。
+- 目标云端已完成实际 systemd、MySQL迁移与五类权限、HTTPS/CSRF/Cookie、timer零事件、资源采样、配置快照、生产备份与隔离恢复（EV-24～31）。HSTS与03:30首次自动备份由EV-33/34完成；云端非零业务事件、成功业务写入、真实生产跨版本回滚及长期运行缺直接执行证据。业务写入及联动结论依据EV-23实际测试。
 
 ## 8. 文档交付分支配置契约检查（EV-32）
 
