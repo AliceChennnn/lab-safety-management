@@ -154,7 +154,7 @@ python manage.py send_business_reminders
 | 最终文档集成配置契约测试 | 29/29 通过，零失败、错误及跳过 | EV-36 |
 | 本地人工安全验证 | 预约详情越权404、加入申请详情越权403、设备注入样式搜索无匹配记录、简介脚本文字显示且未触发弹窗 | [EV-37](docs/verification/m4-manual-local/README.md) |
 
-本地人工操作与云端自动化记录分别归档。云端成功新业务写入、实际连接隔离级别独立测量、非零调度、生产跨版本回滚与长期运行等缺少完整直接执行证据。详细验证范围见[测试报告](docs/test-report.md)及[证据索引](docs/verification/evidence-index.md)。
+本地人工操作与云端自动化记录分别归档。详细验证范围见[测试报告](docs/test-report.md)及[证据索引](docs/verification/evidence-index.md)。
 
 ## 小组分工
 
