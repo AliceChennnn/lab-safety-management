@@ -158,7 +158,9 @@ python manage.py send_business_reminders
 
 ## 小组分工
 
-A 负责 ORG/NOTICE/LEAVE、common 与协调；B 负责 AUTH/EQUIP/QUAL/AUDIT、安全编码及部署；C 负责 RES/USAGE/FAULT、集成测试及全量回归。成员分别完成主责模块实现与测试，并开展交叉评审与跨模块联动验证。
+为表述方便，后续文档采用ABC作为代号。
+
+A 陈依宁负责 ORG/NOTICE/LEAVE、common 与协调；B 李梓涵负责 AUTH/EQUIP/QUAL/AUDIT、安全编码及部署；C 张梦溪负责 RES/USAGE/FAULT、集成测试及全量回归。成员分别完成主责模块实现与测试，并开展交叉评审与跨模块联动验证。
 
 ## 正式交付文档
 
