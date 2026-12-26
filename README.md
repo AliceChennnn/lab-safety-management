@@ -162,6 +162,8 @@ A 负责 ORG/NOTICE/LEAVE、common 与协调；B 负责 AUTH/EQUIP/QUAL/AUDIT、
 
 ## 正式交付文档
 
+Markdown 源稿为最新正式版本，包含最新的 AI 使用披露及来源标注。现有 PDF 保留为此前的排版归档版本，技术正文未发生变化。如 Markdown 与 PDF 存在差异，以最新 Markdown 源稿为准。
+
 | 编号 | PDF | 页数 |
 | --- | --- | ---: |
 | 01 | [项目章程](deliverables/pdf/01-项目章程.pdf) | 1 |
